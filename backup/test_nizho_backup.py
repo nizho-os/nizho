@@ -1674,6 +1674,109 @@ for s in json.load(sys.stdin): print("copy", s["hostname"][-2:] == "ff", s["time
         _, out, _ = self.run_cli("list")
         self.assertGreaterEqual(len(out.strip().splitlines()), 1)
 
+    def test_a_drive_that_went_away_between_two_files_is_not_a_finished_backup(self):
+        """restic then makes the missing folders in the empty place of the drive, when it may write there, and ends with 0."""
+        self.run_cli("setup", "--to", self.repo)
+        self.on_this_drive(f"""[ "$1" = backup ] && {{ "{RESTIC}" "$@"; code=$?; mv "{self.repo}/config" "{self.tmp}/config"; exit $code; }}""")
+        code, out, _ = self.run_cli("now")
+        self.assertEqual((code, "Backup finished" in out), (1, False))
+        said = json.loads(self.run_cli("status", "--json")[1])
+        self.assertEqual((said["last_ok"], said["problem"]["kind"]), (None, "missing"))
+        self.assertEqual(self.run_cli("now", "--quiet")[0], 0)
+        self.assertIsNone(json.loads(self.run_cli("status", "--json")[1])["last_ok"])
+
+
+    def test_a_backup_inside_the_home_folder_does_not_hold_itself(self):
+        repo = os.path.join(self.home, "my [backups]", "b")
+        self.run_cli("setup", "--to", repo, "--allow-home")
+        for _ in range(2):
+            self.assertEqual(self.run_cli("now")[0], 0)
+        self.assertEqual(json.loads(self.run_cli("ls", "--json", "my [backups]")[1]), [])
+
+    def test_settings_copied_into_an_account_with_another_name_save_that_account(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        new = os.path.join(self.tmp, "another name")
+        os.rename(self.home, new)
+        os.environ.update(HOME=new, XDG_CONFIG_HOME=os.path.join(new, ".config"))
+        with open(os.path.join(new, "later.txt"), "w") as f:
+            f.write("later")
+        code, _, err = self.run_cli("now")
+        self.assertEqual(code, 0, err)
+        self.assertIn("later.txt", self.run_cli("ls")[1])
+
+    def test_a_drive_that_was_given_another_name_is_still_the_backup_drive(self):
+        def at(place, uuid="AB12"):
+            with open(os.path.join(self.tmp, "findmnt"), "w") as f:
+                f.write(f"""#!/bin/sh\necho '{{"filesystems": [{{"source": "/dev/sdz1", "target": "{place}", "fstype": "exfat", "uuid": "{uuid}"}}]}}'\n""")
+            os.chmod(f.name, 0o755)
+        os.environ["PATH"] = self.tmp + os.pathsep + os.environ["PATH"]
+        at(self.drive)
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        first = nb.load_config()["last_ok"]
+        new = os.path.join(self.tmp, "PHOTOS")
+        os.rename(self.drive, new)
+        at(new, "CD34")
+        self.assertFalse(json.loads(self.run_cli("status", "--json")[1])["connected"], "another drive with a folder of that name")
+        at(new)
+        with open(nb.key_path()) as f:
+            key = f.read()
+        with open(nb.key_path(), "w") as f:
+            f.write("another\n")
+        self.assertFalse(json.loads(self.run_cli("status", "--json")[1])["connected"], "our key does not open it")
+        with open(nb.key_path(), "w") as f:
+            f.write(key)
+        time.sleep(1.1)
+        self.assertEqual(self.run_cli("now", "--quiet", "--scheduled")[0], 0)
+        said = json.loads(self.run_cli("status", "--json")[1])
+        self.assertEqual((said["connected"], said["repo"]), (True, os.path.join(new, "nizho-backup")))
+        self.assertGreater(said["last_ok"], first)
+
+    def letter(self, text, when, zone="Asia/Kolkata"):
+        """The daily run at WHEN, by the clock of a computer in ZONE, after TEXT was written."""
+        with open(os.path.join(self.home, "letter.txt"), "w") as f:
+            f.write(text)
+        self.on_this_drive(f"""[ "$1" = backup ] && exec "{RESTIC}" "$@" --time "{when}" """)
+        with mock.patch.dict(os.environ, TZ=zone):
+            self.assertEqual(self.run_cli("now", "--quiet", "--scheduled")[0], 0, when)
+            code, out, err = self.run_cli("tidy", "--scheduled")
+            self.assertEqual(code, 0, err)
+            return out
+
+    def newest_letter(self):
+        target = tempfile.mkdtemp(dir=self.tmp)
+        code, _, err = self.run_cli("restore", "letter.txt", "--to", target)
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(target, "letter.txt")) as f:
+            return f.read()
+
+    def test_the_newest_copy_is_the_one_made_last_in_every_time_zone(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.letter("before the flight", "2026-12-20 23:00:00")
+        self.letter("after the flight", "2026-12-20 14:00:00", "America/New_York")  # an hour and a half later
+        cfg = nb.load_config()
+        cfg.pop("last_id", None)  # as an older version left it: by the time alone
+        nb.save_config(cfg)
+        self.assertEqual(self.newest_letter(), "after the flight")
+        self.assertEqual([x["time"][11:13] for x in json.loads(self.run_cli("snapshots", "--json")[1])], ["14", "23"])
+
+    def test_a_wrong_clock_does_not_make_an_old_copy_the_newest_or_remove_the_newest(self):
+        self.run_cli("setup", "--to", self.repo)
+        # As many copies as the rule keeps, so that one with an earlier time has no place any more.
+        for day in [f"{month:02}-01" for month in range(7, 12)] + [f"12-0{day}" for day in range(1, 8)]:
+            self.letter(day, f"2026-{day} 09:00:00")
+        for day in (1, 2):  # an empty clock battery
+            said = self.letter(f"clock back {day}", f"2020-01-0{day} 09:00:00")
+            self.assertEqual(self.newest_letter(), f"clock back {day}")
+        self.assertIn("No backup was removed", said)
+        self.letter("clock ahead", "2031-01-01 09:00:00")
+        self.letter("day 8", "2026-12-08 09:00:00")
+        self.assertEqual(self.newest_letter(), "day 8")
+        times = [x["time"][:10] for x in json.loads(self.run_cli("snapshots", "--json")[1])]
+        self.assertEqual(times[:3], ["2026-12-08", "2031-01-01", "2026-12-07"])
+        self.assertNotIn("2020-01-01", times, "the usual tidying goes on")
+
 
 @unittest.skipUnless(RESTIC, "needs a real restic (set NIZHO_RESTIC)")
 class Browse(Env):

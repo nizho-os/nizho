@@ -345,6 +345,11 @@ def low_battery():
     return full > 0 and round(100 * sum(n for n, _ in levels) / full) <= LOW_PERCENT
 
 
+def moment(text):
+    """A time as restic writes it, as a number. As text 23:00+05:30 would come after 14:00-05:00, which is later."""
+    return dt.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", text).replace("Z", "+00:00")).timestamp()
+
+
 class Busy(Fail):
     pass
 
@@ -641,6 +646,7 @@ def need_config():
     cfg = load_config()
     if not cfg:
         raise Fail("Backups are not set up yet. Run: nizho-backup setup --to FOLDER")
+    follow_drive(cfg)
     return cfg
 
 
@@ -732,6 +738,25 @@ def seen_drive(cfg):
         return {}
     good = isinstance(seen, dict) and seen.get("repo") == cfg["repo"] and isinstance(seen.get("name"), str) and seen["name"]
     return seen if good else {}
+
+
+def follow_drive(cfg):
+    """The same drive can be at another place: it was given a new name, or two drives have the same one. Then the daily
+    backup would skip it for good. Only the same file system counts, with a backup in the same folder that our key opens."""
+    old = seen_drive(cfg)
+    at, uuid = old.get("at"), old.get("id")
+    if drive_connected(cfg) or not isinstance(at, str) or not isinstance(uuid, str) or "/" in uuid:
+        return
+    inside = os.path.relpath(cfg["repo"], at)
+    found = asked(["findmnt", "-J", "-v", "-l", "-o", "TARGET,UUID"]).get("filesystems")
+    for fs in found if isinstance(found, list) and inside.split(os.sep)[0] != os.pardir else []:
+        if isinstance(fs, dict) and fs.get("uuid") == uuid and isinstance(fs.get("target"), str) and fs["target"] != at:
+            new = dict(cfg, repo=os.path.normpath(os.path.join(fs["target"], inside)))
+            with contextlib.suppress(Fail, OSError):
+                if holds_backup(new["repo"]) and restic_process(new, ["cat", "config", "--no-lock"], capture=True):
+                    cfg["repo"] = new["repo"]
+                    save_config(cfg)
+                    return
 
 
 def drive_now(cfg):
@@ -1006,6 +1031,8 @@ def cmd_now(a):
         return
     if a.quiet and not drive_connected(cfg):
         return
+    if len(cfg["paths"]) == 1 and not os.access(cfg["paths"][0], os.R_OK | os.X_OK):
+        cfg["paths"] = [os.path.expanduser("~")]  # settings copied here from an account with another name
     # Written before restic starts, so that a backup cut off by a power loss is told as one.
     rec = read_record()
     rec["running"] = {"pid": os.getpid(), "start": process_start(os.getpid()), "when": now_text(), "scheduled": a.quiet}
@@ -1026,6 +1053,7 @@ def cmd_now(a):
     # restic code 3 means the backup was saved but some files could not be read (a file that
     # changed or vanished while it was read). The saved backup is real, so it counts.
     partial = p.returncode == 3
+    cfg["last_id"] = saved_id(p.stdout)
     told, new = rec.get("told") or {}, {}
     if partial:
         new["unsaved"] = not_saved(p.stderr, cfg["paths"][0])
@@ -1099,6 +1127,10 @@ def save_files(cfg):
     args = ["backup", "--host", own_id(cfg), "--json", "--quiet", "--tag", "nizho", "--exclude-caches", "--one-file-system"]
     for e in EXCLUDES:
         args += ["--exclude", e]
+    for path in cfg["paths"]:  # with --allow-home the backup would hold all of itself again, each time
+        inside = os.path.relpath(os.path.realpath(repo), os.path.realpath(path))
+        if inside.split(os.sep)[0] != os.pardir:
+            args += ["--exclude", glob_escape(os.path.join(path, inside))]
     try:
         p = restic_process(cfg, args + cfg["paths"], capture=True, ok=(0, 3))
     except ResticFail as e:
@@ -1107,14 +1139,42 @@ def save_files(cfg):
     # restic also ends with 3 when it could not read its own older data; that is not about your files.
     if p.returncode == 3 and classify(3, said(p.stderr), repo) == "damaged":
         raise Problem("damaged", f"restic stopped with an error (code 3).\n{said(p.stderr)}")
+    # A drive that went away between two files is no error for restic when it may write to the folder that is left in
+    # its place: it makes what is missing there and ends well.
+    if not drive_connected(cfg):
+        raise Problem("missing", f"The drive went away while the backup was made. There is no backup in {repo}.")
     return p
 
 
+def saved_id(stdout):
+    """The id of the copy that restic has just made, or None if it did not say it."""
+    for line in reversed((stdout or "").splitlines()):
+        with contextlib.suppress(ValueError, AttributeError):
+            said = json.loads(line).get("snapshot_id")
+            if isinstance(said, str) and re.fullmatch(r"[0-9a-f]{8,64}", said):
+                return said
+    return None
+
+
+def last_made(cfg, snap):
+    """Whether SNAP is the copy that this installation made last. The clock can have been wrong then or before."""
+    return bool(known_id(cfg) and cfg.get("last_id")) and snap["id"].startswith(cfg["last_id"])
+
+
 def snapshots(cfg):
+    """The saved copies, the newest first."""
     try:
-        return json.loads(read_restic(cfg, ["snapshots", "--json"]) or "[]")
-    except ValueError:
+        snaps = json.loads(read_restic(cfg, ["snapshots", "--json"]) or "[]")
+        snaps.sort(key=lambda x: moment(x["time"]), reverse=True)
+    except (ValueError, TypeError, KeyError):
         raise Fail("restic gave an answer that could not be understood.")
+    # A clock that was wrong gave some copy a time that is not its own. The one made last still comes before our others.
+    ours = [s for s in snaps if not others_copy(cfg, s)]
+    last = next((s for s in ours if last_made(cfg, s)), None)
+    if last and last is not ours[0]:
+        snaps.remove(last)
+        snaps.insert(snaps.index(ours[0]), last)
+    return snaps
 
 
 def ago(ts):
@@ -1144,6 +1204,7 @@ def cmd_status(a):
     if not cfg:
         info = {"configured": False, "text": "Backups are not set up."}
     else:
+        follow_drive(cfg)
         connected = drive_connected(cfg)
         info = {"configured": True, "repo": cfg["repo"], "connected": connected, "last_ok": cfg.get("last_ok"),
                 "has_copies": bool(cfg.get("last_ok") or cfg.get("others"))}
@@ -1204,7 +1265,7 @@ def cmd_list(a):
     snaps = snapshots(cfg)
     if not snaps:
         print("There are no backups yet.")
-    for s in sorted(snaps, key=lambda x: x["time"]):
+    for s in reversed(snaps):
         print(f'{s["short_id"]}  {s["time"][:19].replace("T", " ")}')
 
 
@@ -1216,10 +1277,9 @@ def others_copy(cfg, snap):
 
 def pick_snapshot(cfg, snaps, wanted):
     """The newest backup of this installation, or else of all, or the one whose id starts with WANTED."""
-    ordered = sorted(snaps, key=lambda x: x["time"])
     if not wanted or wanted == "latest":
-        return ([s for s in ordered if not others_copy(cfg, s)] or ordered)[-1]
-    hits = [s for s in ordered if s["id"].startswith(wanted) or s.get("short_id") == wanted]
+        return ([s for s in snaps if not others_copy(cfg, s)] or snaps)[0]
+    hits = [s for s in snaps if s["id"].startswith(wanted) or s.get("short_id") == wanted]
     if len(hits) != 1:
         raise Fail("That backup was not found. Run: nizho-backup list")
     return hits[0]
@@ -1285,7 +1345,7 @@ def cmd_snapshots(a):
     cfg = need_config()
     if not drive_connected(cfg):
         raise Fail("The backup drive is not connected: " + cfg["repo"])
-    snaps = sorted(snapshots(cfg), key=lambda x: x["time"], reverse=True)
+    snaps = snapshots(cfg)
     if a.json:
         print(json.dumps([{"id": s["id"], "time": s["time"], "other": others_copy(cfg, s)} for s in snaps]))
     elif not snaps:
@@ -1488,8 +1548,9 @@ def cmd_tidy(a):
         if a.scheduled:
             return
         raise Fail("The backup drive is not connected: " + cfg["repo"])
-    tidy(cfg)
-    print("Old backups removed. Kept 7 daily, 4 weekly and 6 monthly.")
+    removed = tidy(cfg)
+    print("Old backups removed. Kept 7 daily, 4 weekly and 6 monthly." if removed else
+          "No backup was removed: by its time the newest one would have gone. The clock of this computer was wrong when it was made.")
 
 
 def clean(cfg):
@@ -1501,12 +1562,23 @@ def clean(cfg):
 def tidy(cfg, room=False):
     # Only the copies of this installation. All others stay: those of another computer, those from before a new
     # installation, and those of the version that saved them under the computer's name, which many computers share.
-    run_restic(cfg, ["forget", "--host", own_id(cfg), "--tag", "nizho"] + ([] if room else ["--prune"]) + KEEP, capture=True)
+    forget = ["forget", "--host", own_id(cfg), "--tag", "nizho"]
+    if cfg.get("last_id"):
+        # With a clock that was set back the newest copy counts as the oldest. Then nothing is removed this time.
+        try:
+            groups = json.loads(run_restic(cfg, forget + KEEP + ["--dry-run", "--no-lock", "--json"], capture=True) or "[]") or []
+            if any(last_made(cfg, x) for g in groups for x in g.get("remove") or []):
+                return False
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise Fail("restic gave an answer that could not be understood.")
+    run_restic(cfg, forget + ([] if room else ["--prune"]) + KEEP, capture=True)
     if room:
         clean(cfg)
     with contextlib.suppress(Fail, OSError):  # only for a sentence in "status"
         cfg["others"] = sum(x.get("hostname") != cfg["id"] for x in snapshots(cfg))
         save_config(cfg)
+    return True
+
 
 def complain(a, e, text):
     """Says what went wrong. A run by the timer writes to the system log: no names, folders or restic's words there."""
