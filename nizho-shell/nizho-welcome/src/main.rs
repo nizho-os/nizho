@@ -88,6 +88,10 @@ const CSS: &str = "
 .fa-tick { background-color: @accent; color: #ffffff; border-radius: 999px; }
 .fa-dark .fa-tick { color: #10221b; }
 .fa-win button.fa-link { padding: 0; border: none; border-radius: 4px; background: none; box-shadow: none; color: @accent; font-weight: 600; }
+.fa-win menubutton.fa-link > button { padding: 0; border: none; border-radius: 4px; background: none; box-shadow: none; color: @accent; font-weight: 600; }
+.fa-win button.fa-link:focus-visible, .fa-win menubutton.fa-link > button:focus-visible { outline-offset: 2px; }
+.fa-win menubutton.fa-link popover { color: @text_hi; font-weight: 400; }
+.fa-rest { outline: none; }
 .fa-win button.fa-pill { padding: 0; border: none; border-radius: 999px; font-weight: 600; font-size: 14px; box-shadow: none; }
 .fa-win button.fa-not-now { background: none; color: @text_hi; box-shadow: inset 0 0 0 1px @border_emph; }
 .fa-win button.fa-not-now:hover { background-color: @row_hover; }
@@ -177,6 +181,36 @@ fn smallest_screen(display: &gdk::Display) -> (i32, i32) {
     (sizes.iter().map(|g| g.width()).min().unwrap_or(1366), sizes.iter().map(|g| g.height()).min().unwrap_or(768))
 }
 
+/// "2 more", which opens the list of what is not on the line.
+fn rest_link(f: f64, left: &[&str], sometimes: &[&str]) -> gtk4::MenuButton {
+    let list = gtk4::Box::new(Orientation::Vertical, len(f, 10, 12));
+    for side in [gtk4::Box::set_margin_top, gtk4::Box::set_margin_bottom, gtk4::Box::set_margin_start, gtk4::Box::set_margin_end] {
+        side(&list, len(f, 8, 10));
+    }
+    let head = "It can also reach";
+    list.append(&label(head, &["fa-small", "fa-quiet"]));
+    let said: Vec<String> = left.iter().map(|word| apps::word_said(word, sometimes)).collect();
+    for (word, said) in left.iter().zip(&said) {
+        let item = gtk4::Box::new(Orientation::Horizontal, len(f, 9, 10));
+        item.append(&sign(apps::reach_icon(word), len(f, 18, 23)));
+        item.append(&label(said, &["fa-body"]));
+        list.append(&item);
+    }
+    // The list is what a screen reader reads when it opens; Esc closes it and goes back to the link.
+    list.set_focusable(true);
+    list.add_css_class("fa-rest");
+    list.update_property(&[gtk4::accessible::Property::Label(&format!("{head} {}", said.join(", ")))]);
+    let popover = gtk4::Popover::builder().child(&list).build();
+    let words = label(&format!("{} more", left.len()), &["fa-body"]);
+    let link = gtk4::MenuButton::builder().child(&words).popover(&popover).direction(gtk4::ArrowType::Up).valign(Align::Center).build();
+    link.add_css_class("fa-link");
+    link.set_widget_name("rest");
+    if let Some(button) = link.first_child() {
+        button.update_property(&[gtk4::accessible::Property::Label(&format!("{} more it can reach", left.len()))]);
+    }
+    link
+}
+
 struct Ui {
     apps: Vec<apps::App>,
     /// The text scale and the window's width, read once when the window opens.
@@ -188,6 +222,8 @@ struct Ui {
     /// The line under the first sentence; hidden for the apps that have none.
     more: gtk4::Label,
     second: gtk4::Box,
+    /// The app and the words `second` shows now.
+    reach: RefCell<Option<(usize, Reach)>>,
     size_line: gtk4::Label,
     note_line: gtk4::Label,
     go: gtk4::Button,
@@ -213,9 +249,9 @@ impl Ui {
     /// "It can reach ...", or "It can run programs outside its sandbox and reach ...", with as many
     /// words as fit on the line.
     fn reach_line(&self, reach: Reach) {
-        let (outside, words, more, sometimes) = match reach {
+        let (outside, words, left, sometimes) = match reach {
             Reach::Sentence(text) => return self.second.append(&wrapping(text, &["fa-body", "fa-quiet"])),
-            Reach::Words { outside, words, more, sometimes } => (outside, words, more, sometimes),
+            Reach::Words { outside, words, left, sometimes } => (outside, words, left, sometimes),
         };
         let mut shown = words.len();
         loop {
@@ -234,8 +270,12 @@ impl Ui {
                     self.second.append(&item);
                 }
             }
-            if more || shown < words.len() {
-                self.second.append(&label("and more", &["fa-body", "fa-quiet"]));
+            let left: Vec<&str> = words[shown..].iter().chain(&left).copied().collect();
+            if !left.is_empty() {
+                let end = gtk4::Box::new(Orientation::Horizontal, 0);
+                end.append(&label("and ", &["fa-body", "fa-quiet"]));
+                end.append(&rest_link(self.f, &left, &sometimes));
+                self.second.append(&end);
             }
             // A word is left out whole, never cut, and the window is never made wider.
             // The measure includes the line's two 40 px margins.
@@ -355,8 +395,6 @@ impl Ui {
         let picks = self.picks.borrow();
         let found = self.lookup.found();
         empty(&self.first);
-        empty(&self.second);
-        self.second.set_spacing(self.l(18, 23));
         let mut note = None;
         let all = self.all_have();
         let size = if picks.all().is_empty() { Size::Nothing } else { found.size };
@@ -365,6 +403,15 @@ impl Ui {
             Size::Full { .. } => Some(apps::full_head(picks.all().len())),
             _ => None,
         };
+        // The line stays as it is while only the size changes, or its open list would close.
+        let reach = picks.shown().filter(|_| !all && trouble.is_none()).and_then(|at| {
+            found.reach.get(&self.apps[at].id).map(|text| (at, apps::reach_of(text.as_deref())))
+        });
+        let same = reach.is_some() && *self.reach.borrow() == reach;
+        if !same {
+            empty(&self.second);
+            self.second.set_spacing(self.l(18, 23));
+        }
         match picks.shown() {
             _ if all => {
                 self.first.append(&wrapping(apps::ALL_HERE, &["fa-body"]));
@@ -386,12 +433,14 @@ impl Ui {
                 about.set_margin_start(self.l(10, 10));
                 self.first.append(&about);
                 note = app.note.as_deref();
-                match found.reach.get(&app.id) {
+                match &reach {
                     None => self.second.append(&wrapping(apps::LOOKING_REACH, &["fa-body", "fa-quiet"])),
-                    Some(text) => self.reach_line(apps::reach_of(text.as_deref())),
+                    Some((_, reach)) if !same => self.reach_line(reach.clone()),
+                    Some(_) => {}
                 }
             }
         }
+        self.reach.replace(reach);
         self.third_line(note);
         let (first, note) = apps::foot_words(size);
         self.size_line.set_label(&first);
@@ -808,6 +857,7 @@ fn build_ui(app: &adw::Application) {
         first: first.clone(),
         more: more.clone(),
         second: second.clone(),
+        reach: RefCell::default(),
         size_line: size_line.clone(),
         note_line: note_line.clone(),
         go: go.clone(),
@@ -1334,6 +1384,46 @@ mod tests {
             });
         });
         app.run_with_args::<&str>(&[]);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone in a hidden session: GTK allows one test thread"]
+    fn n_more_is_reached_by_keyboard_and_opens_what_is_left_out() {
+        adw::init().expect("GTK display for the link test");
+        let settle = || for _ in 0..200 {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        let link = rest_link(1.0, &["other files", apps::UNNAMED], &["other files"]);
+        let line = row(18, 20);
+        line.append(&label("and ", &[]));
+        line.append(&link);
+        let window = gtk4::Window::builder().child(&line).build();
+        window.present();
+        settle();
+        let texts = |from: &gtk4::Widget| {
+            fn walk(w: &gtk4::Widget, out: &mut Vec<String>) {
+                if let Some(l) = w.downcast_ref::<gtk4::Label>().filter(|l| l.is_mapped()) { out.push(l.text().into()); }
+                for c in std::iter::successors(w.first_child(), |c| c.next_sibling()) { walk(&c, out); }
+            }
+            let mut out = Vec::new();
+            walk(from, &mut out);
+            out
+        };
+        assert_eq!(texts(link.upcast_ref()), ["2 more"], "the number is that of the lines behind it");
+        assert!(window.child_focus(gtk4::DirectionType::TabForward), "Tab reaches it");
+        let at = gtk4::prelude::GtkWindowExt::focus(&window).expect("focus");
+        assert!(at.is_ancestor(&link), "{at:?}");
+        at.activate(); // Enter and Space
+        settle();
+        let popover = link.popover().unwrap();
+        assert!(popover.is_mapped());
+        assert_eq!(texts(popover.upcast_ref()), ["It can also reach", "other files (only in some sessions)", apps::UNNAMED]);
+        popover.popdown();
+        settle();
+        assert!(!popover.is_mapped());
+        assert!(gtk4::prelude::GtkWindowExt::focus(&window).is_some_and(|w| w.is_ancestor(&link)), "and the keyboard is back at it");
+        window.destroy();
     }
 
     /// Not a test by itself: every app's picture at twice its size, as GTK draws the file, into NIZHO_OUT/icons.png.

@@ -210,22 +210,30 @@ pub fn button_words(picked: usize) -> String {
 
 const OUTSIDE: &str = "can run programs outside its sandbox";
 
+/// The last line of the list, for permissions `reach` has no word for: one line, however many they are.
+pub const UNNAMED: &str = "things that have no plain name here";
+
 /// The line about what an app can reach.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reach {
     /// A sentence alone, when there is nothing to list.
     Sentence(&'static str),
-    Words { outside: bool, words: Vec<&'static str>, more: bool, sometimes: Vec<&'static str> },
+    /// `words` stand on the line, `left` in the list that "N more" opens.
+    Words { outside: bool, words: Vec<&'static str>, left: Vec<&'static str>, sometimes: Vec<&'static str> },
 }
 
 /// `None` is a permission text that could not be read.
 pub fn reach_of(permissions: Option<&str>) -> Reach {
     match reach::widest(permissions) {
         Err(sentence) => Reach::Sentence(sentence),
-        Ok((mut words, more)) => {
+        Ok((mut words, unnamed)) => {
+            let mut left = words.split_off(words.len().min(3));
+            if unnamed {
+                left.push(UNNAMED);
+            }
             let outside = words.contains(&OUTSIDE);
             words.retain(|&w| w != OUTSIDE);
-            Reach::Words { outside, words, more, sometimes: permissions.map(reach::sometimes).unwrap_or_default() }
+            Reach::Words { outside, words, left, sometimes: permissions.map(reach::sometimes).unwrap_or_default() }
         }
     }
 }
@@ -265,6 +273,7 @@ pub fn reach_icon(word: &str) -> &'static str {
         | "Music folder" | "Videos folder" | "Desktop folder" | "other files" => "nizho-folder-simple-symbolic",
         "internet" => "nizho-globe-simple-symbolic",
         "sound and microphone" => "nizho-microphone-symbolic",
+        UNNAMED => "nizho-dots-three-symbolic",
         "system services" | "system files" => "nizho-gear-six-symbolic",
         _ => "nizho-devices-symbolic",
     }
@@ -434,8 +443,13 @@ mod tests {
         assert_eq!(lead_said(outside, words.len(), &sometimes), "It can run programs outside its sandbox (only in some sessions) and reach");
         assert_eq!(words.iter().map(|w| word_said(w, &sometimes)).collect::<Vec<_>>(), ["the internet", "sound and microphone (only in some sessions)"]);
 
-        let Reach::Words { outside, words, more, .. } = reach_of(Some(text)) else { panic!() };
-        assert!(outside && more);
+        let Reach::Words { outside, words, left, .. } = reach_of(Some(text)) else { panic!() };
+        assert!(outside);
+        assert_eq!(left, ["sound and microphone"], "counted and named, not only \"more\"");
+        let Reach::Words { left, .. } = reach_of(Some("[Context]\nshared=network;ipc;\n")) else { panic!() };
+        assert_eq!(left, [UNNAMED]);
+        let Reach::Words { left, .. } = reach_of(Some("[Context]\nshared=network;\n")) else { panic!() };
+        assert!(left.is_empty());
         assert_eq!(words, ["all files", "internet"]);
         assert_eq!(reach_lead(outside, words.len()), "It can run programs outside its sandbox and reach");
         assert_eq!(reach_lead(true, 0), "It can run programs outside its sandbox");

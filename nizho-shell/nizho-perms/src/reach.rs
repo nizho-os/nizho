@@ -1,5 +1,5 @@
 //! What an app can reach, in words, read from Flatpak's permission text. Settings names all of
-//! it; the first window names the widest three and says whether there is more.
+//! it; the first window names the widest three and opens the rest.
 
 /// What is said when the permission text could not be read, and when it names nothing here.
 pub const UNREAD: &str = "Permissions not read";
@@ -175,8 +175,8 @@ fn unnamed(text: &str) -> bool {
     })
 }
 
-/// The three widest words and whether there is more than they say; `Err` with the sentence to
-/// show instead when there is nothing to list. `None` is a permission text that could not be read.
+/// All words, the widest first, and whether something is granted that has no word; `Err` with the
+/// sentence to show instead when there is nothing to list. `None` is a permission text that could not be read.
 pub fn widest(permissions: Option<&str>) -> Result<(Vec<&'static str>, bool), &'static str> {
     let text = permissions.ok_or(UNREAD)?;
     let mut words = names(text);
@@ -184,9 +184,7 @@ pub fn widest(permissions: Option<&str>) -> Result<(Vec<&'static str>, bool), &'
         return Err(NOTHING);
     }
     words.sort_by_key(|word| WIDEST.iter().position(|w| w == word));
-    let more = words.len() > 3 || unnamed(text);
-    words.truncate(3);
-    Ok((words, more))
+    Ok((words, unnamed(text)))
 }
 
 #[cfg(test)]
@@ -214,10 +212,10 @@ mod tests {
         [Session Bus Policy]\norg.gtk.vfs.*=talk\n";
 
     #[test]
-    fn the_widest_three_come_first_and_more_is_said_when_there_is_more() {
-        assert_eq!(widest(Some(SIGNAL)), Ok((vec!["all devices", "internet", "sound and microphone"], true)));
-        assert_eq!(widest(Some(VLC)), Ok((vec!["all files", "all devices", "internet"], true)));
-        assert_eq!(widest(Some(SHORTWAVE)), Ok((vec!["Music folder", "internet", "sound and microphone"], true)));
+    fn the_widest_come_first_and_what_has_no_word_is_told() {
+        assert_eq!(widest(Some(SIGNAL)), Ok((vec!["all devices", "internet", "sound and microphone", "input devices", "graphics"], true)));
+        assert_eq!(widest(Some(VLC)), Ok((vec!["all files", "all devices", "internet", "sound and microphone", "other files"], true)));
+        assert_eq!(widest(Some(SHORTWAVE)), Ok((vec!["Music folder", "internet", "sound and microphone", "other files", "graphics"], true)));
         assert_eq!(widest(Some("[Context]\nshared=network;\n")), Ok((vec!["internet"], false)));
     }
 
