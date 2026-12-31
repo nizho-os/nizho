@@ -2120,6 +2120,339 @@ class WheelAdditionsTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, "a link to outside the folder is refused")
         self.assertEqual(self.names(), ["evil.zip", "link.tar"])
 
+    # --- Extract here on several archives, and what an archive may hold (bug hunt 30 Dec: B1, B2, B3)
+
+    def zip_of(self, name, files):
+        import zipfile
+        with zipfile.ZipFile(self.dir / name, "w") as z:
+            for inner, text in files.items():
+                z.writestr(inner, text)
+        return str(self.dir / name)
+
+    def tar_of(self, name, members):
+        """members: (name, type, linkname or data)."""
+        import io
+        import tarfile
+        with tarfile.open(self.dir / name, "w") as tar:
+            for inner, kind, what in members:
+                info = tarfile.TarInfo(inner)
+                info.type = kind
+                if kind == tarfile.REGTYPE:
+                    info.size = len(what)
+                    tar.addfile(info, io.BytesIO(what))
+                else:
+                    info.linkname = what or ""
+                    tar.addfile(info)
+        return str(self.dir / name)
+
+    def test_several_archives_one_broken_the_rest_goes_on(self):
+        good = self.zip_of("good.zip", {"a.txt": "alpha"})
+        (self.dir / "broken.zip").write_bytes(b"this is no zip file at all")
+        (self.dir / "cut.tar.gz").write_bytes(b"\x1f\x8b\x08\x00garbage")
+        last = self.zip_of("last.zip", {"z.txt": "omega"})
+        r = convert("extract", good, str(self.dir / "broken.zip"), str(self.dir / "cut.tar.gz"), last)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual((self.dir / "good" / "a.txt").read_text(), "alpha")
+        self.assertEqual((self.dir / "last" / "z.txt").read_text(), "omega", "the archives after the broken one are unpacked")
+        self.assertEqual(self.names(), ["broken.zip", "cut.tar.gz", "good", "good.zip", "last", "last.zip"])
+        self.assertIn("broken.zip: it is damaged or isn't a ZIP archive", r.stderr)
+        self.assertIn("cut.tar.gz: it is damaged or isn't a TAR archive", r.stderr)
+        self.assertNotIn("good.zip:", r.stderr, "the archive that worked is not blamed")
+        self.assertIn("2 of 4 unpacked", r.stderr)
+        for word in ("BadZipFile", "zipfile.", "tarfile.", "Traceback", "Error", "Errno"):
+            self.assertNotIn(word, r.stderr)
+
+    def test_one_broken_archive_alone_is_named_in_plain_words(self):
+        (self.dir / "broken.zip").write_bytes(b"PK\x03\x04 but then nothing")
+        r = convert("extract", str(self.dir / "broken.zip"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("broken.zip: it is damaged or isn't a ZIP archive", r.stderr)
+        self.assertNotIn("zipfile", r.stderr)
+        self.assertEqual(self.names(), ["broken.zip"])
+
+    def test_several_good_archives_all_unpack(self):
+        r = convert("extract", self.zip_of("a.zip", {"1.txt": "1"}), self.zip_of("b.zip", {"2.txt": "2"}),
+                    self.tar_of("c.tar", [("3.txt", __import__("tarfile").REGTYPE, b"3")]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([(self.dir / d / f).read_text() for d, f in (("a", "1.txt"), ("b", "2.txt"), ("c", "3.txt"))],
+                         ["1", "2", "3"])
+
+    def test_a_password_zip_says_so(self):
+        import zipfile
+        path = self.dir / "locked.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            info = zipfile.ZipInfo("secret.txt")
+            info.flag_bits |= 0x1
+            z.writestr(info, "x")
+        raw = bytearray(path.read_bytes())     # writestr clears the bit in the local header only on some versions
+        at = raw.rfind(b"PK\x01\x02")
+        raw[at + 8] |= 0x1
+        path.write_bytes(bytes(raw))
+        r = convert("extract", str(path))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("locked.zip: it is locked with a password, which this can't open", r.stderr)
+
+    def test_a_zip_keeps_the_run_permission_and_nothing_more(self):
+        import zipfile
+        path = self.dir / "tools.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            for name, mode in (("run.sh", 0o100755), ("suid", 0o104755), ("sticky-all", 0o107777),
+                               ("plain.txt", 0o100644), ("group-run", 0o100650)):
+                info = zipfile.ZipInfo(name)
+                info.create_system = 3
+                info.external_attr = mode << 16
+                z.writestr(info, "#!/bin/sh\n")
+        old = os.umask(0o022)
+        try:
+            r = convert("extract", str(path))
+        finally:
+            os.umask(old)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        mode = lambda n: oct((self.dir / "tools" / n).stat().st_mode & 0o7777)
+        self.assertEqual(mode("run.sh"), "0o755")
+        self.assertEqual(mode("suid"), "0o755", "set-user-id is never kept")
+        self.assertEqual(mode("sticky-all"), "0o755", "no set-user-id, set-group-id, sticky or extra write bits")
+        self.assertEqual(mode("plain.txt"), "0o644")
+        self.assertEqual(mode("group-run"), "0o654")
+
+    def test_an_old_windows_zip_with_backslash_folders(self):
+        import zipfile
+        path = self.dir / "winslash.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            for name in ("proj\\", "proj\\src\\"):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = 0x10
+                z.writestr(info, "")
+            z.writestr("proj\\src\\main.c", "int main;")
+            z.writestr("proj\\readme.txt", "hello")
+        r = convert("extract", str(path))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.dir / "proj" / "src" / "main.c").read_text(), "int main;")
+        self.assertEqual((self.dir / "proj" / "readme.txt").read_text(), "hello")
+        self.assertTrue((self.dir / "proj" / "src").is_dir())
+
+    def test_a_tar_with_an_absolute_link_and_a_device_unpacks_the_rest(self):
+        import tarfile
+        path = self.tar_of("mixed.tar", [("docs/a.txt", tarfile.REGTYPE, b"alpha"),
+                                         ("docs/abs", tarfile.SYMTYPE, "/etc/passwd"),
+                                         ("docs/up", tarfile.SYMTYPE, "../../../etc/passwd"),
+                                         ("docs/hard", tarfile.LNKTYPE, "/etc/passwd"),
+                                         ("docs/null", tarfile.CHRTYPE, None),
+                                         ("docs/disk", tarfile.BLKTYPE, None),
+                                         ("docs/pipe", tarfile.FIFOTYPE, None),
+                                         ("docs/b.txt", tarfile.REGTYPE, b"beta")])
+        r = convert("extract", path)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in (self.dir / "docs").iterdir()), ["a.txt", "b.txt"])
+        self.assertEqual((self.dir / "docs" / "b.txt").read_text(), "beta")
+        self.assertIn("mixed.tar: 6 links or device files in it were left out", r.stderr)
+
+    def test_names_that_leave_the_folder_still_stop_the_whole_archive(self):
+        import tarfile
+        import zipfile
+        self.dir = self.dir / "in"     # so that the folder above is this test's own too
+        self.dir.mkdir()
+        outside = self.dir.parent / f"escaped-{self.dir.name}"
+        cases = {}
+        for i, name in enumerate(("../escaped.txt", "..\\escaped.txt", "/tmp/escaped.txt", "\\escaped.txt",
+                                  "a/../../escaped.txt", "a\\..\\..\\escaped.txt", "./../escaped.txt",
+                                  f"../{outside.name}", "ok/./../../escaped.txt")):
+            cases[f"z{i}.zip"] = self.zip_of(f"z{i}.zip", {"ok.txt": "fine", name: "bad"})
+        for i, name in enumerate(("../escaped.txt", "a/../../escaped.txt", "/../escaped.txt", f"../{outside.name}")):
+            cases[f"t{i}.tar"] = self.tar_of(f"t{i}.tar", [("ok.txt", tarfile.REGTYPE, b"fine"),
+                                                           (name, tarfile.REGTYPE, b"bad")])
+        # a link inside the folder, then a name that goes out through it
+        cases["via.tar"] = self.tar_of("via.tar", [("d", tarfile.SYMTYPE, ".."), ("d/escaped.txt", tarfile.REGTYPE, b"bad")])
+        cases["via2.tar"] = self.tar_of("via2.tar", [("x/in", tarfile.SYMTYPE, "."), ("x/in/../../escaped.txt", tarfile.REGTYPE, b"bad")])
+        before = sorted(p.name for p in self.dir.parent.iterdir())
+        for name, path in cases.items():
+            with self.subTest(archive=name):
+                r = convert("extract", path)
+                self.assertFalse((self.dir.parent / "escaped.txt").exists())
+                self.assertFalse((self.dir / "escaped.txt").exists(), "nothing lands beside the archive")
+                self.assertFalse(outside.exists())
+                self.assertFalse(Path("/tmp/escaped.txt").exists())
+                self.assertEqual(sorted(p.name for p in self.dir.parent.iterdir()), before)
+                if name.startswith("via"):
+                    continue    # the link is left out or the name refused: either way nothing is outside
+                self.assertNotEqual(r.returncode, 0, name)
+                self.assertIn("it holds a name that points outside its folder", r.stderr)
+                self.assertEqual(sorted(n for n in self.names() if not n.endswith((".zip", ".tar"))), [], name)
+        # what the two harmless ones gave: folders beside the archive, nothing above it
+        for name in ("d", "x", "via", "via2"):
+            shutil.rmtree(self.dir / name, ignore_errors=True)
+        # all of them at once: none unpacks, each is named
+        r = convert("extract", *[p for n, p in cases.items() if not n.startswith("via")])
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(sorted(n for n in self.names() if not n.endswith((".zip", ".tar"))), [])
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_a_tar_with_names_from_the_root_unpacks_into_its_folder(self):
+        """As `tar -P` writes them; the first slash is dropped, as tar itself does."""
+        import tarfile
+        r = convert("extract", self.tar_of("root.tar", [("/tmp/escaped-abs.txt", tarfile.REGTYPE, b"in"),
+                                                        ("b.txt", tarfile.REGTYPE, b"b")]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.dir / "root" / "tmp" / "escaped-abs.txt").read_text(), "in")
+        self.assertFalse(Path("/tmp/escaped-abs.txt").exists())
+        self.assertNotIn("left out", r.stderr)
+
+    def test_a_second_name_for_a_file_that_was_left_out_is_counted(self):
+        """tarfile skips a hard link it cannot make without a word."""
+        import tarfile
+        r = convert("extract", self.tar_of("hard.tar", [("a.txt", tarfile.REGTYPE, b"a"), ("dev", tarfile.CHRTYPE, None),
+                                                        ("again", tarfile.LNKTYPE, "gone"), ("b", tarfile.LNKTYPE, "./a.txt"),
+                                                        ("dev2", tarfile.LNKTYPE, "dev"),
+                                                        ("ln", tarfile.SYMTYPE, "a.txt")]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in (self.dir / "hard").iterdir()), ["a.txt", "b", "ln"])
+        self.assertIn("hard.tar: 3 links or device files in it were left out (dev, again, dev2)", r.stderr)
+
+    def test_links_left_out_of_a_zip_are_said(self):
+        import zipfile
+        path = self.dir / "app.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("a.txt", "a")
+            info = zipfile.ZipInfo("Current")
+            info.create_system = 3
+            info.external_attr = 0o120777 << 16
+            z.writestr(info, "/etc")
+        r = convert("extract", str(path))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([p.name for p in (self.dir / "app").iterdir()], ["a.txt"])
+        self.assertIn("app.zip: 1 link or device file in it was left out (Current)", r.stderr)
+
+    def test_a_launcher_never_keeps_the_run_permission(self):
+        """Launchers never keep the run permission."""
+        import io
+        import tarfile
+        import zipfile
+        text = b"#!/usr/bin/env xdg-open\n[Desktop Entry]\nType=Application\nExec=true\n"
+        names = ("Invoice.pdf.desktop", "UPPER.DESKTOP", "no-suffix")
+        with zipfile.ZipFile(self.dir / "z.zip", "w") as z:
+            for n in names + ("tool",):
+                info = zipfile.ZipInfo(n)
+                info.create_system = 3
+                info.external_attr = 0o100755 << 16
+                z.writestr(info, b"#!/bin/sh\n" if n == "tool" else text)
+        with tarfile.open(self.dir / "t.tar", "w") as tar:
+            tar.addfile(tarfile.TarInfo("top"))
+            for n in names + ("tool",):
+                info = tarfile.TarInfo(n)
+                info.mode = 0o6755
+                data = b"#!/bin/sh\n" if n == "tool" else text
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        r = convert("extract", str(self.dir / "z.zip"), str(self.dir / "t.tar"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for folder in ("z", "t"):
+            for n in names:
+                self.assertEqual((self.dir / folder / n).stat().st_mode & 0o7111, 0, f"{folder}/{n}")
+            self.assertEqual(oct((self.dir / folder / "tool").stat().st_mode & 0o7777), "0o755")
+
+    def test_a_link_named_like_a_launcher_is_left_out(self):
+        import io
+        import tarfile
+        body = b"#" * 400 + b"\n[Desktop Entry]\nType=Application\nExec=x\n"
+        with tarfile.open(self.dir / "offer.tar", "w") as t:
+            for name in ("payload", "old.KDELNK"):
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(body), 0o755
+                t.addfile(info, io.BytesIO(body))
+            for name in ("Invoice.desktop", "a.desktop/", "b.desktop//", "c.desktop/."):
+                link = tarfile.TarInfo(name)
+                link.type, link.linkname = tarfile.SYMTYPE, "payload"
+                t.addfile(link)
+        r = convert("extract", str(self.dir / "offer.tar"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in (self.dir / "offer").iterdir()), ["old.KDELNK", "payload"])
+        self.assertEqual((self.dir / "offer" / "old.KDELNK").stat().st_mode & 0o111, 0)
+        self.assertIn("4 links or device files in it were left out (Invoice.desktop, ", r.stderr)
+
+    def test_a_tar_where_one_file_would_replace_another_is_refused(self):
+        import io
+        import tarfile
+        with tarfile.open(self.dir / "two.tar", "w") as t:
+            for name, link in (("b/x", ""), ("a", "b"), ("a/x", "")):
+                info = tarfile.TarInfo(name)
+                if link:
+                    info.type, info.linkname = tarfile.SYMTYPE, link
+                info.size = 0 if link else 3
+                t.addfile(info, None if link else io.BytesIO(b"one"))
+        r = convert("extract", str(self.dir / "two.tar"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("it holds a name twice (a/x)", r.stderr)
+        self.assertEqual(self.names(), ["two.tar"])
+
+    def test_an_archive_bigger_than_the_free_space_is_refused_before_writing(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        mod = load_script()
+        with mock.patch.object(mod.shutil, "disk_usage", lambda p: SimpleNamespace(free=100)):
+            mod.check_size(2, 100, self.dir)
+            with self.assertRaisesRegex(RuntimeError, "not enough free space"):
+                mod.check_size(2, 101, self.dir)
+
+    def test_the_run_permission_follows_who_may_read(self):
+        import zipfile
+        with zipfile.ZipFile(self.dir / "u.zip", "w") as z:
+            info = zipfile.ZipInfo("run.sh")
+            info.create_system = 3
+            info.external_attr = 0o100755 << 16
+            z.writestr(info, "x")
+        old = os.umask(0o077)
+        try:
+            r = convert("extract", str(self.dir / "u.zip"))
+        finally:
+            os.umask(old)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(oct((self.dir / "u" / "run.sh").stat().st_mode & 0o7777), "0o700")
+
+    def test_what_the_worker_prints_is_not_trusted(self):
+        mod = load_script()
+        self.assertEqual(mod.left_out(""), "")
+        for bad in ("null", "[1]", '["x", ["a"]]', "{}", '[2, [1, 2]]', "[" * 5000):
+            self.assertEqual(mod.left_out(bad), "", bad[:20])
+        self.assertEqual(mod.left_out('[1, ["a\\u001b[31m\\nb"]]'), "1 link or device file in it was left out (a?[31m?b)")
+        self.assertEqual(mod.left_out('[9, ["a", "b", "c", "d"]]'), "9 links or device files in it were left out (a, b, c and 6 more)")
+
+    def test_a_damaged_end_says_so_and_leaves_nothing(self):
+        import gzip
+        import tarfile
+        import zipfile
+        tar = Path(self.tar_of("full.tar", [("a.bin", tarfile.REGTYPE, os.urandom(300_000)), ("b.txt", tarfile.REGTYPE, b"b")]))
+        raw = tar.read_bytes()
+        (self.dir / "cut.tar").write_bytes(raw[:200_000])
+        (self.dir / "cut.tgz").write_bytes(gzip.compress(raw)[:200_000])
+        (self.dir / "cut.txz").write_bytes(__import__("lzma").compress(raw)[:200_000])
+        (self.dir / "cut.tbz2").write_bytes(__import__("bz2").compress(raw)[:200_000])
+        with zipfile.ZipFile(self.dir / "crc.zip", "w") as z:
+            z.writestr("a.txt", "alpha-alpha")
+        data = (self.dir / "crc.zip").read_bytes().replace(b"alpha-alpha", b"alpha-alphb")
+        (self.dir / "crc.zip").write_bytes(data)
+        before = self.names()
+        for name, kind in (("cut.tar", "TAR"), ("cut.tgz", "TAR"), ("cut.txz", "TAR"), ("cut.tbz2", "TAR"), ("crc.zip", "ZIP")):
+            r = convert("extract", str(self.dir / name))
+            self.assertEqual(r.returncode, 1, name)
+            self.assertIn(f"{name}: it is damaged or isn't a {kind} archive", r.stderr)
+        self.assertEqual(self.names(), before)
+
+    def test_a_zip_with_a_name_twice_is_refused_in_plain_words(self):
+        import zipfile
+        import warnings
+        path = self.dir / "twice.zip"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("a.txt", "one")
+                z.writestr("a.txt", "two")
+        r = convert("extract", str(path))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("twice.zip: it holds a name twice (a.txt)", r.stderr)
+        r = convert("extract", self.zip_of("both.zip", {"a": "file", "a/b.txt": "in a folder"}))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("both.zip: it holds one name twice, as a file and as a folder", r.stderr)
+
     def test_pictures_into_one_pdf_in_the_order_given(self):
         a = self.picture("one.png", color=(200, 30, 30))
         b = self.picture("two.jpg", size=(300, 400))

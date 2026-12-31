@@ -570,6 +570,14 @@ exactly that: we haven't tried it.
   a photo, a PNG, a WAV to MP3, a song, a video (H.264, so the OpenH264 encoder
   works in the image), ZIP, Word and Excel to PDF, and PDF to Word. A scanned PDF
   made no Word file and a GIF was not shrunk. Not yet on hardware.
+- **Extract here.** On the wheel, for ZIP and TAR archives: each one is unpacked in the sandbox into a
+  folder beside it. With several archives, a broken one is named and the others are still unpacked. Links in a
+  ZIP, links in a TAR that lead out of its folder, and device files are left out; the message says how many and
+  names the first three. An archive that holds a name pointing outside its folder is not unpacked at all.
+  A program in a ZIP keeps its run permission, but never set-user-id or set-group-id, and a launcher
+  (`.desktop` file, also a link with such a name) never keeps it. An archive that needs more than the free space
+  is refused before anything is written. Old Windows ZIPs with backslashes in the names work. Tested by
+  `scripts/test-nizho-convert.py` on a development computer; not yet in a VM or on hardware.
 - **More converter options in the source.** `nizho-convert` can also save the
   words in a picture or PDF as a text file (Tesseract, English only, can make
   mistakes), write AVIF, TIFF and BMP pictures, make files smaller at Light,

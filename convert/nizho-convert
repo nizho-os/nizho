@@ -1203,39 +1203,142 @@ def archive_stem(path):
     return None
 
 
-def extract_worker(src, dest):
-    """Inside the sandbox: unpack src into the empty folder dest. Names that would land outside dest,
-    links, devices and anything bigger than the limits are refused (zip) or skipped by Python's
-    'data' filter (tar), which also drops set-user-id bits."""
-    import tarfile
+TOO_MUCH_INSIDE = "it unpacks to more than 20 GB or 200,000 files, so it was not unpacked"
+
+
+def check_size(count, size, dest):
+    """Refuse an archive that is too big, or that would fill the drive, before anything is written."""
+    if count > EXTRACT_MAX_ENTRIES or size > EXTRACT_MAX_BYTES:
+        raise RuntimeError(TOO_MUCH_INSIDE)
+    if size > shutil.disk_usage(dest).free:
+        raise RuntimeError("there is not enough free space for what is in it")
+
+
+LAUNCHERS = (".desktop", ".kdelnk")     # what KDE takes for a launcher by its name
+
+
+def keep_run_permission(path, mode):
+    """Let the people who may read a program run it when the archive said so. Nothing else of the archive's mode is
+    kept (no set-user-id, set-group-id or sticky bit, no more write). Launchers never keep the run permission."""
+    now = os.stat(path).st_mode & 0o777
+    with open(path, "rb") as f:
+        launcher = path.name.lower().endswith(LAUNCHERS) or b"[Desktop Entry]" in f.read(256)
+    run = 0 if launcher else mode & (now & 0o444) >> 2
+    os.chmod(path, now & ~0o111 | run)
+
+
+def unpack_zip(src, dest):
+    """Returns the names of the links that were left out."""
     import zipfile
-    dest = Path(dest)
-    if src.lower().endswith(".zip"):
-        with zipfile.ZipFile(src) as z:
-            infos = z.infolist()
-            if len(infos) > EXTRACT_MAX_ENTRIES or sum(i.file_size for i in infos) > EXTRACT_MAX_BYTES:
-                raise RuntimeError("it unpacks to more than 20 GB or 200,000 files, so it was not unpacked")
-            for info in infos:
-                name = info.filename.replace("\\", "/")
-                parts = [p for p in name.split("/") if p not in ("", ".")]
-                if name.startswith("/") or ".." in parts or not parts:
-                    raise RuntimeError(f"it holds a name that points outside its folder ({info.filename})")
-                mode = (info.external_attr >> 16) & 0o170000
-                if mode == 0o120000:   # a symbolic link: skipped, never followed
-                    continue
-                target = dest.joinpath(*parts)
-                if info.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
+    left = []
+    with zipfile.ZipFile(src) as z:
+        infos = z.infolist()
+        check_size(len(infos), sum(i.file_size for i in infos), dest)
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            parts = [p for p in name.split("/") if p not in ("", ".")]
+            if name.startswith("/") or ".." in parts:
+                raise RuntimeError(f"it holds a name that points outside its folder ({info.filename})")
+            if info.flag_bits & 0x1:
+                raise RuntimeError("it is locked with a password, which this can't open")
+            if not parts:   # "./", the folder itself
+                continue
+            mode = info.external_attr >> 16
+            if mode & 0o170000 == 0o120000:   # a symbolic link: never made
+                left.append(info.filename)
+                continue
+            target = dest.joinpath(*parts)
+            # Old Windows programs write "folder\\", which only the DOS folder mark (0x10) tells from an empty file.
+            if name.endswith("/") or (info.external_attr & 0x10 and not info.file_size):
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
                 with z.open(info) as fin, open(target, "xb") as fout:
                     shutil.copyfileobj(fin, fout)
-    else:
-        with tarfile.open(src) as tar:
-            members = tar.getmembers()
-            if len(members) > EXTRACT_MAX_ENTRIES or sum(m.size for m in members) > EXTRACT_MAX_BYTES:
-                raise RuntimeError("it unpacks to more than 20 GB or 200,000 files, so it was not unpacked")
-            tar.extractall(dest, filter="data")
+            except FileExistsError:
+                raise RuntimeError(f"it holds a name twice ({info.filename})") from None
+            if info.create_system == 3 and mode & 0o111:   # 3: written on Linux, macOS or another Unix
+                keep_run_permission(target, mode)
+    return left
+
+
+def unpack_tar(src, dest):
+    """Returns the names of the links and device files that were left out."""
+    import tarfile
+    left, seen = {}, set()     # left: a dict keeps the order
+
+    def only_safe(member, path):
+        if member.islnk() and os.path.normpath(member.linkname) not in seen:
+            left[member.name] = None     # a second name for a file that is not in the archive before it
+            return None
+        if member.issym() and os.path.normpath(member.name).lower().endswith(LAUNCHERS):
+            left[member.name] = None     # launchers never keep the run permission
+            return None
+        seen.add(os.path.normpath(member.name))
+        try:
+            return tarfile.data_filter(member, path)
+        except (tarfile.AbsoluteLinkError, tarfile.LinkOutsideDestinationError, tarfile.SpecialFileError):
+            left[member.name] = None
+            return None
+        except tarfile.OutsideDestinationError:
+            raise RuntimeError(f"it holds a name that points outside its folder ({member.name})") from None
+
+    with tarfile.open(src) as tar:
+        members = tar.getmembers()
+        check_size(len(members), sum(m.size for m in members), dest)
+        tar.extractall(dest, filter=only_safe)
+    names = {}
+    for m in members:
+        path = dest / m.name.lstrip("/")
+        if not os.path.lexists(path):    # for example a second name for a device that was left out
+            left[m.name] = None
+        elif path.is_file() and not path.is_symlink():
+            # One file under two names (through a link, or A.txt and a.txt on a USB stick): one replaced the other.
+            if m.isreg() and names.setdefault(os.stat(path).st_ino, path) != path:
+                raise RuntimeError(f"it holds a name twice ({m.name})")
+            keep_run_permission(path, path.stat().st_mode)
+    return list(left)
+
+
+def extract_worker(src, dest):
+    """Inside the sandbox: unpack src into the empty folder dest. An archive with a name that would land outside
+    dest, or bigger than the limits, is refused. Links that lead out of dest, every link in a ZIP, and device
+    files are left out; how many and the first few names are printed for extract_archive."""
+    import json
+    import lzma
+    import tarfile
+    import zipfile
+    import zlib
+    kind = "ZIP" if src.lower().endswith(".zip") else "TAR"
+    damaged = f"it is damaged or isn't a {kind} archive"
+    try:
+        left = (unpack_zip if kind == "ZIP" else unpack_tar)(src, Path(dest))
+    except NotImplementedError:
+        raise RuntimeError("it is packed in a way this can't open") from None
+    except (zipfile.BadZipFile, tarfile.TarError, zlib.error, lzma.LZMAError, EOFError, RecursionError):
+        raise RuntimeError(damaged) from None
+    except (FileExistsError, IsADirectoryError, NotADirectoryError):
+        raise RuntimeError("it holds one name twice, as a file and as a folder") from None
+    except OSError as e:
+        if e.errno is None:    # gzip and bz2 report damage this way
+            raise RuntimeError(damaged) from None
+        raise RuntimeError(e.strerror or "it could not be written") from None
+    if left:
+        print(json.dumps([len(left), left[:3]]))
+
+
+def left_out(said):
+    """What extract_worker printed, as words. It read a file from anywhere, so nothing in it is taken as given."""
+    import json
+    try:
+        count, names = json.loads(said)
+        names = ["".join(c if c.isprintable() else "?" for c in n)[:60] for n in names[:3]]
+        more = f" and {count - len(names)} more" if count > len(names) else ""
+        what = "1 link or device file in it was" if count == 1 else f"{count} links or device files in it were"
+        return f"{what} left out ({', '.join(names)}{more})"
+    except (ValueError, TypeError):
+        return ""
 
 
 def stays_inside(top):
@@ -1251,10 +1354,11 @@ def stays_inside(top):
     return True
 
 
-def extract_archive(path):
+def extract_archive(path, notes=None):
     """Unpack one archive into a folder beside it, named after it. When everything inside sits in
     one folder already, that folder is what appears (no folder inside a folder of the same name), unless its
-    name is a hidden one or a link in it leads out of it: it would then reach the person's files beside it."""
+    name is a hidden one or a link in it leads out of it: it would then reach the person's files beside it.
+    notes: a list that receives a sentence when something in the archive was left out."""
     src = Path(path).resolve()
     stem = archive_stem(src)
     if not stem:
@@ -1264,13 +1368,15 @@ def extract_archive(path):
     try:
         unpacked = scratch / "out"
         unpacked.mkdir()
+        said = []
         run(scratch, [sys.executable, "-I", os.path.realpath(__file__), "--extract-worker", str(src), str(unpacked)],
-            timeout=1800)
+            timeout=1800, said=said)
+        note = left_out(said[0])
         if unpacked.is_symlink():   # never move what a link points at
             raise RuntimeError("the archive could not be unpacked")
         inside = list(unpacked.iterdir())
         if not inside:
-            raise RuntimeError("the archive is empty")
+            raise RuntimeError("nothing was unpacked: " + note if note else "the archive is empty")
         if len(inside) == 1 and inside[0].is_symlink():
             raise RuntimeError("the archive holds only a link")
         alone = len(inside) == 1 and inside[0].is_dir() and not inside[0].name.startswith(".") and stays_inside(inside[0])
@@ -1281,6 +1387,8 @@ def extract_archive(path):
             final = out_dir / f"{name} ({n})"
             n += 1
         top.rename(final)
+        if note and notes is not None:
+            notes.append(f"{src.name}: {note}")
         return [final]
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -2553,20 +2661,18 @@ def notify(text, body="", replace=None, urgency="normal"):
     return done.stdout.strip() or None
 
 
-def notify_done(text, path, replace=None):
+def notify_done(text, path, replace=None, note=""):
     """The finished notification, with a "Show in Folder" button. notify-send
     has to stay alive to hear the click, so it runs in a detached copy of this
     program that ends when the notification goes away."""
     if os.environ.get("NIZHO_CONVERT_QUIET") == "1" or not shutil.which("notify-send"):
-        return notify(text, f"Saved as {Path(path).name}", replace)
-    cmd = [sys.executable, "-I", os.path.realpath(__file__), "--notify-wait", str(path), text]
-    if replace:
-        cmd.append(str(replace))
+        return notify(text, "\n".join(filter(None, [f"Saved as {Path(path).name}", note])), replace)
+    cmd = [sys.executable, "-I", os.path.realpath(__file__), "--notify-wait", str(path), text, str(replace or ""), note]
     subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def notify_wait(path, text, replace=None):
+def notify_wait(path, text, replace=None, note=""):
     """--notify-wait: show the notification and open the folder if asked."""
     # -t: how long it stays up. The timeout is a backstop so this process can
     # never outlive a notification the desktop forgot to close.
@@ -2575,7 +2681,7 @@ def notify_wait(path, text, replace=None):
     if replace:
         cmd += ["-r", replace]
     try:
-        done = subprocess.run(cmd + [text, as_text(f"Saved as {Path(path).name}")], capture_output=True, text=True,
+        done = subprocess.run(cmd + [text, as_text("\n".join(filter(None, [f"Saved as {Path(path).name}", note])))], capture_output=True, text=True,
                               timeout=60)
     except subprocess.TimeoutExpired:
         return
@@ -2610,6 +2716,34 @@ def refresh_folder(paths):
                        stdin=subprocess.DEVNULL, capture_output=True)
 
 
+def extract_all(args, nid):
+    """"Extract here": one archive after the other. One that fails does not stop the rest and is named itself."""
+    made, failed, notes = [], [], []
+    for path in args:
+        start_clock()
+        try:
+            made += extract_archive(path, notes)
+        except Exception as e:
+            failed.append(f"{Path(path).name}: {explain(e)}")
+            say_failure(f"Couldn't extract {failed[-1]}")
+    for note in notes:
+        say_failure(note)
+    refresh_folder(made)
+    count = f"{len(made)} of {len(args)} unpacked."
+    more = [f"and {len(failed) + len(notes) - 3} more"] if len(failed) + len(notes) > 3 else []
+    if failed and len(args) == 1:
+        notify("Couldn't extract", failed[0], nid)
+    elif failed:
+        say_failure(count)
+        notify("Couldn't extract everything", "\n".join([count] + (failed + notes)[:3] + more), nid)
+    elif len(made) == 1:
+        notify_done("Unpacked", made[0], nid, notes[0] if notes else "")
+    else:
+        where = " in Downloads" if SAVED_ELSEWHERE else " next to the archives"
+        notify("Unpacked", "\n".join([f"{len(made)} folders saved{where}"] + notes[:3] + more), nid)
+    return 1 if failed else 0
+
+
 def run_edit(tool, args):
     """merge-pdf, split-pdf and trim: run one, tell the user, refresh Dolphin."""
     wanted = {"merge-pdf": (2, None), "split-pdf": (1, 1), "trim": (3, 3), "rotate": (2, 2), "crop": (5, 5),
@@ -2629,7 +2763,8 @@ def run_edit(tool, args):
     working = {"trim": "Trimming", "split-media": "Splitting", "join-media": "Joining", "bleep": "Bleeping",
                "crop": "Cropping", "redact": "Blacking out", "extract": "Unpacking",
                "searchable": "Reading the text (this takes a while)"}
-    nid = notify(working[tool], Path(args[0]).name if tool != "join-media" else f"{len([a for a in args if a != '--name-order'])} files",
+    many = tool == "join-media" or (tool == "extract" and len(args) > 1)
+    nid = notify(working[tool], f"{len([a for a in args if a != '--name-order'])} files" if many else Path(args[0]).name,
                  urgency="low") if media else None
     last = [0.0]
 
@@ -2644,7 +2779,7 @@ def run_edit(tool, args):
         if tool == "merge-pdf":
             made = merge_pdfs(args)
         elif tool == "extract":
-            made = [m for a in args for m in extract_archive(a)]
+            return extract_all(args, nid)
         elif tool == "pdf-combine":
             made = pictures_to_pdf(args)
         elif tool == "searchable":
@@ -2738,7 +2873,7 @@ def main(argv):
     if len(argv) >= 5 and argv[1] == "--image-smaller-worker":
         return picture_work(image_smaller_worker, argv[2], argv[3], argv[4], argv[5] if len(argv) > 5 else "light")
     if len(argv) >= 4 and argv[1] == "--notify-wait":
-        notify_wait(argv[2], argv[3], argv[4] if len(argv) > 4 else None)
+        notify_wait(*argv[2:6])
         return 0
     if len(argv) == 3 and argv[1] == "--targets":
         print("\n".join(targets_for(argv[2])))
