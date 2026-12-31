@@ -783,7 +783,7 @@ def trim_language(ctx, state, key):
     delete_exports(ctx, gone, [])
     state["commands"][key] = [c for c in commands if c not in gone]
     still = any(all(f"pkg:{p}" in ok for p in packages) for packages in LANGS[key]["tries"])
-    if not still:
+    if not still and key in state["languages"]:
         state["languages"].remove(key)
     if not state["commands"][key] and not still:
         del state["commands"][key]
@@ -803,11 +803,17 @@ def remove_by_name(ctx, name):
         # --whatprovides, so that names such as nodejs, npm or java-devel (provides, not packages) are found too.
         code, _ = ctx.run(enter(ctx, "rpm", "-q", "--whatprovides", name, "--qf", "%{NAME}\n"), log=False)
         if code == 0:
+            # dnf5 removes by a package's own name and quietly does nothing for a provide. Node's package is nodejs22 or later.
+            # A name that several packages answer to is left to dnf, so that `remove webclient` does not take curl and wget.
+            found = [l.strip() for l in ctx.lines if plain_name(l.strip())]
+            ours = any(name in language_packages(k) for k in LANGS)
+            real = found if name not in found and (len(found) == 1 or ours) else [name]
             ctx.say("packages", text=TEXT["remove_packages"])
-            code, _ = dnf_in_container(ctx, "remove", "-y", name)
+            code, _ = dnf_in_container(ctx, "remove", "-y", *(real or [name]))
             if code != 0:
                 raise Fail(TEXT["remove_failed"].format(name=name))
-            for key in [k for k in state["languages"] if name in language_packages(k)]:
+            # All of them: without gcc, dnf takes rust and golang away too. A language that has ended can still have commands here.
+            for key in [k for k in LANGS if k in state["languages"] or k in state["commands"]]:
                 trim_language(ctx, state, key)
             ctx.write_state(state)
             ctx.say("done")

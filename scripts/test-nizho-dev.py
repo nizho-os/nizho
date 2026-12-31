@@ -63,7 +63,7 @@ esac
 case "$*" in
   *"test -s "*) [ -n "$FAKE_EMPTY_REPO" ] && exit 1; exit 0;;
   *"test -e /usr/bin/"*) case "$gone " in *" ${last##*/} "*) exit 1;; esac; exit 0;;
-  *"rpm -q --whatprovides"*) case " $FAKE_NOPROVIDE$gone " in *" $wp "*) exit 1;; esac; printf '%s\\n' "${FAKE_PROVIDES:-$wp}"; exit 0;;
+  *"rpm -q --whatprovides"*) [ "$FAKE_KEEP" = "$wp" ] || case " $FAKE_NOPROVIDE$gone " in *" $wp "*) exit 1;; esac; printf '%s\\n' "${FAKE_PROVIDES:-$wp}"; exit 0;;
   *"rpm -q "*) case " $FAKE_INSTALLED " in *" $last "*) printf '%s\\n' "$last-1.0"; exit 0;; esac; exit 1;;
 esac
 case "$*" in
@@ -811,6 +811,41 @@ class DnfMappingTest(Prepared):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("not installed", result.stdout)
         self.assertIn(self.enter("sudo -n dnf remove -y nodejs"), self.env.calls())
+
+    def test_commands_go_also_when_their_package_is_removed_after_the_language_has_ended(self):
+        # g++ goes first and ends the language; gcc, cc and make are still there then, and go one by one.
+        self.env.run("lang", "c-cpp")
+        gone = self.env.dir / "gone"
+        gone.write_text("g++ c++\n")
+        self.env.run("dnf", "remove", "gcc-c++")
+        self.assertEqual(self.env.state()["languages"], [])
+        self.assertTrue((self.env.home / ".local/bin/gcc").exists(), "gcc is still installed")
+        gone.write_text("g++ c++ gcc-c++ gcc cc make cmake gdb ninja ninja-build\n")
+        self.assertEqual(self.env.run("dnf", "remove", "gcc", FAKE_KEEP="gcc").returncode, 0)
+        self.assertEqual(sorted(p.name for p in (self.env.home / ".local/bin").iterdir()), ["git"])
+        self.assertEqual(self.env.state()["commands"], {"base": ["git"]})
+
+    def test_remove_gives_dnf_the_packages_own_name(self):
+        # dnf5 remove takes a package's name or a file, not a provide: `dnf remove nodejs` finds nothing and ends with 0.
+        self.env.run("lang", "node")
+        (self.env.dir / "gone").write_text("nodejs\nnpm\nnode\nnpx\n")  # what goes with nodejs22
+        self.env.log.write_text("")
+        result = self.env.run("dnf", "remove", "nodejs", FAKE_PROVIDES="nodejs22", FAKE_KEEP="nodejs")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.enter("sudo -n dnf remove -y nodejs22"), self.env.calls())
+        self.assertNotIn("node", self.env.state()["languages"])
+
+    def test_a_name_that_many_packages_provide_removes_none_of_them(self):
+        self.env.run("dnf", "remove", "webclient", FAKE_PROVIDES="curl\nwget")
+        self.assertIn(self.enter("sudo -n dnf remove -y webclient"), self.env.calls())
+
+    def test_a_language_that_went_with_another_package_is_not_called_installed(self):
+        self.env.run("lang", "c-cpp")
+        self.env.run("lang", "rust")
+        (self.env.dir / "gone").write_text("rust\ncargo\nrustc\n")  # rust needs a C compiler, so dnf takes it along
+        self.assertEqual(self.env.run("dnf", "remove", "gcc").returncode, 0)
+        self.assertEqual(self.env.state()["languages"], [])
+        self.assertFalse((self.env.home / ".local/bin/cargo").exists())
 
     def test_remove_of_a_language_package_keeps_commands_still_installed(self):
         self.env.run("lang", "c-cpp")
