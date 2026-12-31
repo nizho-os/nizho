@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Bluetooth
-Comment=Pair and connect Bluetooth devices
+Comment=Connect devices
 Exec=nizho-bluetooth
 Icon=nizho-bluetooth
 Keywords=bluetooth;wireless;headphones;speaker;keyboard;mouse;pair;

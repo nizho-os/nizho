@@ -27,10 +27,15 @@ import org.kde.coreaddons as KCoreAddons
 import org.kde.kitemmodels as KItemModels
 
 import "Calc.js" as Calc
+import "Look.js" as Look
 import "Match.js" as Match
 
 Item {
     id: full
+
+    // The launcher holds Plasma's colours itself: a part inside that asks for them before the launcher is
+    // in its popup (Accent does) got black instead of the accent when nothing here asked first.
+    Kirigami.Theme.inherit: true
 
     // The user's accent for selection and focus rings, re-read each time the popup opens.
     Accent { id: acc }
@@ -85,14 +90,92 @@ Item {
         }
     }
 
-    // An icon and two lines of name; the icons of a row stay level when only one name wraps.
-    readonly property int tileHeight: Kirigami.Units.iconSizes.large + Kirigami.Units.smallSpacing * 5
-        + Math.ceil(tileFont.lineSpacing) * 2
+    // The launcher's own colours, by day and by night (Look.js).
+    readonly property var look: Look.colours(root.look === "dark")
+
+    // An icon and its name. A name takes one line where it fits; when one name of a grid needs two, every tile
+    // of that grid is two lines tall, so the icons of a row stay level.
+    function tileHeight(lines) {
+        return Kirigami.Units.iconSizes.large + Kirigami.Units.smallSpacing * (lines > 1 ? 5 : 7) + Math.ceil(tileFont.lineSpacing) * lines;
+    }
     FontMetrics { id: tileFont; font: Kirigami.Theme.defaultFont }
+    // A row of the A to Z list: 44 at the usual text size, and never less than its two lines need with large text.
+    readonly property int rowHeight: Math.max(Math.round(unit * 2.45), Math.ceil(tileFont.lineSpacing * 1.9) + Kirigami.Units.smallSpacing * 2)
 
     // Highlights, tiles and fields share the popups' cut corners (CutRect).
     readonly property real cut: Math.round(Kirigami.Units.smallSpacing * 1.5)
-    readonly property color hoverBackground: Qt.alpha(Kirigami.Theme.textColor, 0.06)
+    readonly property color hoverBackground: look.hover
+
+    // The popup's ground in the launcher's colour: Plasma draws every popup in its style's grey. It lies inside
+    // the popup's own border line and has its cut corners, where the popup has them (not along a screen edge).
+    // Plain rectangles and four small corners: one large shape cost 20 ms at every opening without a graphics card.
+    Item {
+        id: ground
+
+        readonly property var popup: full.Window.window
+        readonly property bool known: popup !== null && popup.leftPadding !== undefined && popup.borders !== undefined
+        function border(edge) { return known && (popup.borders & edge) ? 1 : 0 }
+        readonly property int l: border(Qt.LeftEdge)
+        readonly property int t: border(Qt.TopEdge)
+        readonly property int r: border(Qt.RightEdge)
+        readonly property int b: border(Qt.BottomEdge)
+        // The popup's corners are cut by 10 (desktop/plasma-style/make-panel-svg.py); inside its line a little less.
+        readonly property real cut: 9.4
+        readonly property bool cutTop: l + r + t > 0 && t === 1
+        readonly property bool cutBottom: l + r + b > 0 && b === 1
+
+        visible: known
+        z: -1
+        x: known ? l - popup.leftPadding : 0
+        y: known ? t - popup.topPadding : 0
+        width: known ? full.width + popup.leftPadding + popup.rightPadding - l - r : 0
+        height: known ? full.height + popup.topPadding + popup.bottomPadding - t - b : 0
+
+        Rectangle {
+            y: ground.cutTop ? ground.cut : 0
+            width: parent.width
+            height: parent.height - y - (ground.cutBottom ? ground.cut : 0)
+            color: full.look.panel
+        }
+        Repeater {
+            model: [{ top: true, on: ground.cutTop }, { top: false, on: ground.cutBottom }]
+            // A strip between two corners; a side along a screen edge has no corner and is filled to the end.
+            Item {
+                id: strip
+                required property var modelData
+                readonly property real leftCut: ground.l ? ground.cut : 0
+                readonly property real rightCut: ground.r ? ground.cut : 0
+                visible: modelData.on
+                y: modelData.top ? 0 : ground.height - ground.cut
+                width: ground.width
+                height: ground.cut
+                Rectangle { x: strip.leftCut; width: parent.width - strip.leftCut - strip.rightCut; height: parent.height; color: full.look.panel }
+                Repeater {
+                    model: [{ at: 0, on: strip.leftCut > 0, flip: false }, { at: strip.width - ground.cut, on: strip.rightCut > 0, flip: true }]
+                    Shape {
+                        id: corner
+                        required property var modelData
+                        visible: modelData.on
+                        x: modelData.at
+                        width: ground.cut
+                        height: ground.cut
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            fillColor: full.look.panel
+                            strokeColor: "transparent"
+                            strokeWidth: -1
+                            // The triangle that is left of a square when its outer corner is cut away.
+                            startX: corner.modelData.flip ? 0 : ground.cut
+                            startY: strip.modelData.top ? ground.cut : 0
+                            PathLine { x: corner.modelData.flip ? 0 : ground.cut; y: strip.modelData.top ? 0 : ground.cut }
+                            PathLine { x: corner.modelData.flip ? ground.cut : 0; y: strip.modelData.top ? ground.cut : 0 }
+                            PathLine { x: corner.modelData.flip ? 0 : ground.cut; y: strip.modelData.top ? ground.cut : 0 }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Connections {
         target: root.rootModel
@@ -107,6 +190,7 @@ Item {
             if (root.expanded) {
                 searchField.text = "";
                 scroller.contentItem.contentY = 0;
+                listScroller.contentItem.contentY = 0;
                 searchField.forceActiveFocus();
                 acc.refresh();
             }
@@ -138,6 +222,13 @@ Item {
         pinMenu.pinned = root.rootModel.favoritesModel.isFavorite(favoriteId);
         pinMenu.visualParent = item;
         pinMenu.open(x, y);
+    }
+
+    // Keeps the app the keyboard is on in sight, in whichever of the two views scrolls.
+    function reveal(item) {
+        const flick = scroller.pinnedStay ? listScroller.contentItem : scroller.contentItem;
+        const y = item.mapToItem(flick.contentItem, 0, 0).y;
+        flick.contentY = Math.max(0, Math.min(y - full.unit * 4, flick.contentHeight - flick.height));
     }
 
     function focusFirst(view) {
@@ -205,32 +296,47 @@ Item {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             Layout.bottomMargin: Kirigami.Units.smallSpacing
-            implicitHeight: Math.round(full.unit * 2.4)
+            implicitHeight: Math.round(full.unit * 2.45)
 
             CutRect {
                 anchors.fill: parent
                 cut: full.cut
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.04)
+                color: full.look.field
                 borderWidth: 1
-                borderColor: searchField.activeFocus ? acc.accent
-                    : Qt.alpha(Kirigami.Theme.textColor, 0.18)
+                borderColor: searchField.activeFocus ? acc.accent : full.look.edge
             }
 
-            PlasmaExtras.SearchField {
+            // Phosphor's magnifying glass (MIT, contents/icons/LICENSE), in the colour of the hint.
+            Kirigami.Icon {
+                id: searchSign
+                readonly property int size: full.unit
+                readonly property int gap: Math.round(full.unit * 0.67)
+                x: searchField.effectiveHorizontalAlignment === TextInput.AlignRight ? parent.width - gap - size : gap
+                anchors.verticalCenter: parent.verticalCenter
+                width: size
+                height: size
+                roundToIconSize: false
+                isMask: true
+                color: full.look.quiet
+                source: Qt.resolvedUrl("../icons/magnifying-glass.svg")
+                Accessible.ignored: true
+            }
+
+            PC3.TextField {
                 id: searchField
 
                 anchors.fill: parent
                 placeholderText: i18nc("@info:placeholder", "Search apps and settings")
-                // Plasma's default placeholder measured 3.4:1; this keeps it clearly a hint but readable.
-                placeholderTextColor: Qt.alpha(Kirigami.Theme.textColor, 0.72)
+                placeholderTextColor: full.look.quiet
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.125
                 focus: true
                 background: null
-                // Without Plasma's frame there are no frame margins, so keep a
-                // gap between the search icon and the text.
-                leftPadding: effectiveHorizontalAlignment === TextInput.AlignRight
-                    ? Kirigami.Units.largeSpacing : _iconWidth + Kirigami.Units.largeSpacing
-                rightPadding: effectiveHorizontalAlignment === TextInput.AlignRight
-                    ? _iconWidth + Kirigami.Units.largeSpacing : Kirigami.Units.largeSpacing
+                Accessible.name: placeholderText
+                Accessible.searchEdit: true
+                // The frame is our own, so the paddings are too: the sign stands on the side the text starts from.
+                readonly property int signSpace: searchSign.size + searchSign.gap * 2
+                leftPadding: effectiveHorizontalAlignment === TextInput.AlignRight ? Kirigami.Units.largeSpacing : signSpace
+                rightPadding: effectiveHorizontalAlignment === TextInput.AlignRight ? signSpace : Kirigami.Units.largeSpacing
 
                 // A sum is not sent to the search: only "=" text is worked out, here.
                 onTextChanged: {
@@ -372,9 +478,8 @@ Item {
                 }
             }
 
-            Kirigami.Separator {
+            Rule {
                 visible: !sumRow.visible
-                Layout.fillWidth: true
                 Layout.topMargin: Kirigami.Units.largeSpacing
                 Layout.leftMargin: Kirigami.Units.largeSpacing
                 Layout.rightMargin: Kirigami.Units.largeSpacing
@@ -389,8 +494,7 @@ Item {
                 opacity: 0.75
                 wrapMode: Text.Wrap
             }
-            Kirigami.Separator {
-                Layout.fillWidth: true
+            Rule {
                 Layout.topMargin: sumRow.visible ? Kirigami.Units.largeSpacing : 0
                 Layout.leftMargin: Kirigami.Units.largeSpacing
                 Layout.rightMargin: Kirigami.Units.largeSpacing
@@ -413,9 +517,13 @@ Item {
         }
 
         // --- Not typing: pinned apps, then all apps ---------------------------
+        // The pinned apps stay where they are and only the list under them scrolls (listScroller). Where the list
+        // would keep fewer than three rows of its own (a small screen with large text, or many pins), everything
+        // scrolls together instead (scroller), so that every app can still be reached.
         PC3.ScrollView {
             id: scroller
 
+            readonly property bool pinnedStay: Look.pinnedStays(height - head.height, allList.cellHeight, 3)
             visible: !full.searching
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -425,228 +533,248 @@ Item {
                 width: scroller.availableWidth
                 spacing: 0
 
-                RowLayout {
+                ColumnLayout {
+                    id: head
                     Layout.fillWidth: true
-                    Layout.leftMargin: Kirigami.Units.largeSpacing * 2
-                    Layout.rightMargin: Kirigami.Units.largeSpacing
-                    PC3.Label {
+                    spacing: 0
+
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: i18nc("@title pinned apps", "Pinned")
-                        font.weight: Font.DemiBold
-                        Accessible.role: Accessible.Heading
-                    }
-                    PC3.ToolButton {
-                        text: Plasmoid.configuration.showRecent ? i18nc("@action:button", "Hide recent") : i18nc("@action:button", "Show recent")
-                        PC3.ToolTip.text: i18nc("@info:tooltip", "Recent apps are kept only on this computer")
-                        PC3.ToolTip.visible: hovered
-                        PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
-                        onClicked: Plasmoid.configuration.showRecent = !Plasmoid.configuration.showRecent
-                    }
-                }
-
-                GridView {
-                    id: pinnedView
-
-                    readonly property int columns: 6
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(1, Math.ceil(count / columns)) * cellHeight
-                    interactive: false
-                    leftMargin: Kirigami.Units.largeSpacing
-                    rightMargin: Kirigami.Units.largeSpacing
-                    cellWidth: Math.floor((width - leftMargin - rightMargin) / columns)
-                    cellHeight: full.tileHeight
-                    keyNavigationWraps: false
-                    activeFocusOnTab: true
-                    model: root.rootModel.favoritesModel
-                    Accessible.name: i18nc("@label", "Pinned apps")
-                    Accessible.role: Accessible.List
-
-                    Keys.onReturnPressed: full.launch(model, currentIndex)
-                    Keys.onEnterPressed: full.launch(model, currentIndex)
-                    Keys.onUpPressed: event => {
-                        if (currentIndex < columns) {
-                            searchField.forceActiveFocus();
-                        } else {
-                            event.accepted = false;
+                        Layout.leftMargin: Kirigami.Units.largeSpacing * 2
+                        Layout.rightMargin: Kirigami.Units.largeSpacing
+                        PC3.Label {
+                            Layout.fillWidth: true
+                            text: i18nc("@title pinned apps", "Pinned")
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
                         }
-                    }
-                    Keys.onDownPressed: event => {
-                        if (currentIndex + columns >= count) {
-                            full.focusFirst(Plasmoid.configuration.showRecent && recentView.count > 0 ? recentView
-                                : (full.asGrid ? allGrid : allList));
-                        } else {
-                            event.accepted = false;
+                        PC3.ToolButton {
+                            text: Plasmoid.configuration.showRecent ? i18nc("@action:button", "Hide recent") : i18nc("@action:button", "Show recent")
+                            PC3.ToolTip.text: i18nc("@info:tooltip", "Recent apps are kept only on this computer")
+                            PC3.ToolTip.visible: hovered
+                            PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
+                            onClicked: Plasmoid.configuration.showRecent = !Plasmoid.configuration.showRecent
                         }
                     }
 
-                    delegate: AppTile {
-                        view: pinnedView
-                    }
+                    GridView {
+                        id: pinnedView
 
-                    PlasmaExtras.PlaceholderMessage {
-                        anchors.centerIn: parent
-                        width: parent.width - full.unit * 4
-                        visible: pinnedView.count === 0
-                        text: i18nc("@info", "No pinned apps")
-                        explanation: i18nc("@info", "Right-click an app and choose Pin.")
-                    }
-                }
-
-                // Recent apps: off until the user turns them on, and only kept on this computer.
-                RowLayout {
-                    visible: Plasmoid.configuration.showRecent
-                    Layout.fillWidth: true
-                    Layout.leftMargin: Kirigami.Units.largeSpacing * 2
-                    Layout.rightMargin: Kirigami.Units.largeSpacing
-                    PC3.Label {
+                        readonly property int columns: 6
+                        // How many of its names need a second line (AppTile counts).
+                        property int wrapped: 0
                         Layout.fillWidth: true
-                        text: i18nc("@title recently opened apps", "Recent")
-                        font.weight: Font.DemiBold
-                        Accessible.role: Accessible.Heading
-                    }
-                    PC3.ToolButton {
-                        visible: recentView.count > 0
-                        text: i18nc("@action:button forget the recent apps", "Clear")
-                        PC3.ToolTip.text: i18nc("@info:tooltip", "Forget which apps you opened recently")
-                        PC3.ToolTip.visible: hovered
-                        PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
-                        onClicked: root.recentModel.trigger(0, "_kicker_forgetAll", null)
-                    }
-                }
-                GridView {
-                    id: recentView
+                        Layout.preferredHeight: Math.max(1, Math.ceil(count / columns)) * cellHeight
+                        interactive: false
+                        leftMargin: Kirigami.Units.largeSpacing
+                        rightMargin: Kirigami.Units.largeSpacing
+                        cellWidth: Math.floor((width - leftMargin - rightMargin) / columns)
+                        cellHeight: full.tileHeight(wrapped > 0 ? 2 : 1)
+                        keyNavigationWraps: false
+                        activeFocusOnTab: true
+                        model: root.rootModel.favoritesModel
+                        Accessible.name: i18nc("@label", "Pinned apps")
+                        Accessible.role: Accessible.List
 
-                    visible: Plasmoid.configuration.showRecent && count > 0
-                    interactive: false
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? cellHeight : 0
-                    leftMargin: Kirigami.Units.largeSpacing
-                    rightMargin: Kirigami.Units.largeSpacing
-                    cellWidth: Math.floor((width - leftMargin - rightMargin) / 6)
-                    cellHeight: full.tileHeight
-                    activeFocusOnTab: true
-                    keyNavigationWraps: false
-                    model: root.recentModel
-                    Accessible.name: i18nc("@label", "Recent apps")
-                    Accessible.role: Accessible.List
-                    // One row of six is shown.
-                    onCurrentIndexChanged: if (currentIndex > 5) currentIndex = 5
-                    Keys.onReturnPressed: full.launch(model, currentIndex)
-                    Keys.onEnterPressed: full.launch(model, currentIndex)
-                    delegate: AppTile {
-                        view: recentView
+                        // Back from the list with the keyboard: the pinned apps are at the top.
+                        onActiveFocusChanged: if (activeFocus) scroller.contentItem.contentY = 0
+                        Keys.onReturnPressed: full.launch(model, currentIndex)
+                        Keys.onEnterPressed: full.launch(model, currentIndex)
+                        Keys.onUpPressed: event => {
+                            if (currentIndex < columns) {
+                                searchField.forceActiveFocus();
+                            } else {
+                                event.accepted = false;
+                            }
+                        }
+                        Keys.onDownPressed: event => {
+                            if (currentIndex + columns >= count) {
+                                full.focusFirst(Plasmoid.configuration.showRecent && recentView.count > 0 ? recentView
+                                    : (full.asGrid ? allGrid : allList));
+                            } else {
+                                event.accepted = false;
+                            }
+                        }
+
+                        delegate: AppTile {
+                            view: pinnedView
+                            shortName: true
+                        }
+
+                        PlasmaExtras.PlaceholderMessage {
+                            anchors.centerIn: parent
+                            width: parent.width - full.unit * 4
+                            visible: pinnedView.count === 0
+                            text: i18nc("@info", "No pinned apps")
+                            explanation: i18nc("@info", "Right-click an app and choose Pin.")
+                        }
                     }
-                }
 
-                Kirigami.Separator {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: Kirigami.Units.largeSpacing * 2
-                    Layout.rightMargin: Kirigami.Units.largeSpacing * 2
-                    Layout.topMargin: Kirigami.Units.smallSpacing
-                    Layout.bottomMargin: Kirigami.Units.smallSpacing
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: Kirigami.Units.largeSpacing * 2
-                    Layout.rightMargin: Kirigami.Units.largeSpacing
-                    PC3.Label {
+                    // Recent apps: off until the user turns them on, and only kept on this computer.
+                    RowLayout {
+                        visible: Plasmoid.configuration.showRecent
                         Layout.fillWidth: true
-                        text: i18nc("@title", "All apps")
-                        font.weight: Font.DemiBold
-                        Accessible.role: Accessible.Heading
+                        Layout.leftMargin: Kirigami.Units.largeSpacing * 2
+                        Layout.rightMargin: Kirigami.Units.largeSpacing
+                        PC3.Label {
+                            Layout.fillWidth: true
+                            text: i18nc("@title recently opened apps", "Recent")
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                        }
+                        PC3.ToolButton {
+                            visible: recentView.count > 0
+                            text: i18nc("@action:button forget the recent apps", "Clear")
+                            PC3.ToolTip.text: i18nc("@info:tooltip", "Forget which apps you opened recently")
+                            PC3.ToolTip.visible: hovered
+                            PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
+                            onClicked: root.recentModel.trigger(0, "_kicker_forgetAll", null)
+                        }
                     }
-                    // Grid or A-Z: a choice, remembered (people asked for both; launcher research).
-                    PC3.ToolButton {
-                        text: i18nc("@action:button show all apps as a grid", "Grid")
-                        checkable: true
-                        checked: full.asGrid
-                        onClicked: Plasmoid.configuration.allAppsAsGrid = true
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
+                    GridView {
+                        id: recentView
+
+                        property int wrapped: 0
+                        visible: Plasmoid.configuration.showRecent && count > 0
+                        interactive: false
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: visible ? cellHeight : 0
+                        leftMargin: Kirigami.Units.largeSpacing
+                        rightMargin: Kirigami.Units.largeSpacing
+                        cellWidth: Math.floor((width - leftMargin - rightMargin) / 6)
+                        cellHeight: full.tileHeight(wrapped > 0 ? 2 : 1)
+                        activeFocusOnTab: true
+                        keyNavigationWraps: false
+                        model: root.recentModel
+                        Accessible.name: i18nc("@label", "Recent apps")
+                        Accessible.role: Accessible.List
+                        // One row of six is shown.
+                        onCurrentIndexChanged: if (currentIndex > 5) currentIndex = 5
+                        Keys.onReturnPressed: full.launch(model, currentIndex)
+                        Keys.onEnterPressed: full.launch(model, currentIndex)
+                        delegate: AppTile {
+                            view: recentView
+                            shortName: true
+                        }
                     }
-                    PC3.ToolButton {
-                        text: i18nc("@action:button show all apps as an alphabetical list", "A–Z")
-                        checkable: true
-                        checked: !full.asGrid
-                        onClicked: Plasmoid.configuration.allAppsAsGrid = false
-                        Keys.onReturnPressed: clicked()
-                        Keys.onEnterPressed: clicked()
+
+                    Rule {
+                        Layout.leftMargin: Kirigami.Units.largeSpacing * 2
+                        Layout.rightMargin: Kirigami.Units.largeSpacing * 2
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        Layout.bottomMargin: Kirigami.Units.smallSpacing
                     }
-                }
 
-                // A to Z in two columns, read down the first and then down the second. The letter sits
-                // beside the first app of its letter, so letters take no rows of their own.
-                GridView {
-                    id: allList
-
-                    readonly property int rows: Math.max(1, Math.ceil(count / 2))
-                    visible: !full.asGrid
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: rows * cellHeight
-                    interactive: false
-                    flow: GridView.FlowTopToBottom
-                    leftMargin: Kirigami.Units.largeSpacing
-                    cellWidth: Math.floor((width - leftMargin - Kirigami.Units.largeSpacing) / 2)
-                    cellHeight: Math.round(full.unit * 2.5)
-                    keyNavigationWraps: false
-                    activeFocusOnTab: true
-                    model: full.allAppsModel
-                    Accessible.name: i18nc("@label", "All apps")
-                    Accessible.role: Accessible.List
-
-                    Keys.onReturnPressed: full.launch(model, currentIndex)
-                    Keys.onEnterPressed: full.launch(model, currentIndex)
-                    // The list sits in a scroll view, so keep the current row in sight.
-                    onCurrentItemChanged: if (currentItem && activeFocus) scroller.contentItem.contentY =
-                        Math.max(0, Math.min(currentItem.mapToItem(scroller.contentItem.contentItem, 0, 0).y - full.unit * 4,
-                                             scroller.contentItem.contentHeight - scroller.height))
-
-                    delegate: AppRow {
-                        view: allList
-                        width: allList.cellWidth
-                        height: allList.cellHeight
-                        inList: true
-                        letter: {
-                            const own = Match.letter(model.display);
-                            const above = index % allList.rows === 0 ? ""
-                                : Match.letter(allList.model.data(allList.model.index(index - 1, 0), Qt.DisplayRole));
-                            return own !== above ? own : "";
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.largeSpacing * 2
+                        Layout.rightMargin: Kirigami.Units.largeSpacing * 2
+                        Layout.bottomMargin: Kirigami.Units.smallSpacing
+                        spacing: Kirigami.Units.smallSpacing
+                        PC3.Label {
+                            Layout.fillWidth: true
+                            text: i18nc("@title", "All apps")
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                        }
+                        // Grid or A-Z: a choice, remembered (people asked for both; launcher research).
+                        Choice {
+                            text: i18nc("@action:button show all apps as a grid", "Grid")
+                            chosen: full.asGrid
+                            onClicked: Plasmoid.configuration.allAppsAsGrid = true
+                        }
+                        Choice {
+                            text: i18nc("@action:button show all apps as an alphabetical list", "A–Z")
+                            chosen: !full.asGrid
+                            onClicked: Plasmoid.configuration.allAppsAsGrid = false
                         }
                     }
                 }
 
-                GridView {
-                    id: allGrid
+                PC3.ScrollView {
+                    id: listScroller
 
-                    visible: full.asGrid
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(1, Math.ceil(count / 6)) * cellHeight
-                    interactive: false
-                    leftMargin: Kirigami.Units.largeSpacing
-                    rightMargin: Kirigami.Units.largeSpacing
-                    cellWidth: Math.floor((width - leftMargin - rightMargin) / 6)
-                    cellHeight: full.tileHeight
-                    activeFocusOnTab: true
-                    keyNavigationWraps: false
-                    model: full.allAppsModel
-                    Accessible.name: i18nc("@label", "All apps")
-                    Accessible.role: Accessible.List
-                    Keys.onReturnPressed: full.launch(model, currentIndex)
-                    Keys.onEnterPressed: full.launch(model, currentIndex)
-                    onCurrentItemChanged: if (currentItem && activeFocus) scroller.contentItem.contentY =
-                        Math.max(0, Math.min(currentItem.mapToItem(scroller.contentItem.contentItem, 0, 0).y - full.unit * 4,
-                                             scroller.contentItem.contentHeight - scroller.height))
-                    delegate: AppTile {
-                        view: allGrid
+                    Layout.preferredHeight: scroller.pinnedStay ? Math.floor(scroller.height - head.height) : lists.height
+                    PC3.ScrollBar.horizontal.policy: PC3.ScrollBar.AlwaysOff
+
+                    Item {
+                        id: lists
+                        width: listScroller.availableWidth
+                        height: full.asGrid ? allGrid.height : allList.height
+                        implicitWidth: width
+                        implicitHeight: height
+
+                        // A to Z in two columns, read down the first and then down the second. The letter sits
+                        // beside the first app of its letter, so letters take no rows of their own.
+                        GridView {
+                            id: allList
+
+                            readonly property int rows: Math.max(1, Math.ceil(count / 2))
+                            visible: !full.asGrid
+                            width: parent.width
+                            height: rows * cellHeight
+                            interactive: false
+                            flow: GridView.FlowTopToBottom
+                            leftMargin: Kirigami.Units.largeSpacing
+                            cellWidth: Math.floor((width - leftMargin - Kirigami.Units.largeSpacing) / 2)
+                            cellHeight: full.rowHeight
+                            keyNavigationWraps: false
+                            activeFocusOnTab: true
+                            // Only the view that shows holds the apps: the other one would build every row a second time at each opening.
+                            model: full.asGrid ? null : full.allAppsModel
+                            Accessible.name: i18nc("@label", "All apps")
+                            Accessible.role: Accessible.List
+
+                            Keys.onReturnPressed: full.launch(model, currentIndex)
+                            Keys.onEnterPressed: full.launch(model, currentIndex)
+                            onCurrentItemChanged: if (currentItem && activeFocus) full.reveal(currentItem)
+
+                            delegate: AppRow {
+                                view: allList
+                                width: allList.cellWidth
+                                height: allList.cellHeight
+                                inList: true
+                                letter: {
+                                    const own = Match.letter(model.display);
+                                    const above = index % allList.rows === 0 ? ""
+                                        : Match.letter(allList.model.data(allList.model.index(index - 1, 0), Qt.DisplayRole));
+                                    return own !== above ? own : "";
+                                }
+                            }
+                        }
+
+                        GridView {
+                            id: allGrid
+
+                            property int wrapped: 0
+                            visible: full.asGrid
+                            width: parent.width
+                            height: Math.max(1, Math.ceil(count / 6)) * cellHeight
+                            interactive: false
+                            leftMargin: Kirigami.Units.largeSpacing
+                            rightMargin: Kirigami.Units.largeSpacing
+                            cellWidth: Math.floor((width - leftMargin - rightMargin) / 6)
+                            cellHeight: full.tileHeight(wrapped > 0 ? 2 : 1)
+                            activeFocusOnTab: true
+                            keyNavigationWraps: false
+                            model: full.asGrid ? full.allAppsModel : null
+                            Accessible.name: i18nc("@label", "All apps")
+                            Accessible.role: Accessible.List
+                            Keys.onReturnPressed: full.launch(model, currentIndex)
+                            Keys.onEnterPressed: full.launch(model, currentIndex)
+                            onCurrentItemChanged: if (currentItem && activeFocus) full.reveal(currentItem)
+                            delegate: AppTile {
+                                view: allGrid
+                            }
+                        }
                     }
                 }
             }
         }
 
-        Kirigami.Separator {
+        Rule {
             visible: !full.searching
-            Layout.fillWidth: true
         }
 
         RowLayout {
@@ -656,13 +784,14 @@ Item {
             Layout.leftMargin: Kirigami.Units.largeSpacing * 2
             Layout.topMargin: Kirigami.Units.smallSpacing
             Layout.bottomMargin: Kirigami.Units.smallSpacing
-            spacing: Kirigami.Units.largeSpacing
+            spacing: Math.round(Kirigami.Units.smallSpacing * 1.5)
 
             // The account picture, only when there is one. No placeholder disc with a letter.
             Kirigami.ShadowedImage {
                 id: face
                 Layout.preferredWidth: Math.round(full.unit * 1.8)
                 Layout.preferredHeight: Layout.preferredWidth
+                Layout.rightMargin: Kirigami.Units.smallSpacing
                 source: kuser.faceIconUrl
                 radius: width / 2
                 fillMode: Image.PreserveAspectCrop
@@ -671,6 +800,7 @@ Item {
             }
 
             PC3.Label {
+                id: account
                 text: kuser.fullName || kuser.loginName
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
@@ -681,53 +811,38 @@ Item {
                 Layout.fillWidth: true
             }
 
-            PC3.ToolButton {
+            // Lock, log out, restart, shut down: Phosphor's signs (MIT, contents/icons/LICENSE).
+            Sign {
                 visible: session.canLock
-                icon.name: "system-lock-screen"
-                display: PC3.AbstractButton.IconOnly
+                picture: "lock-simple"
                 text: i18nc("@action:button", "Lock")
-                PC3.ToolTip.text: text
-                PC3.ToolTip.visible: hovered
-                PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
                 onClicked: {
                     root.expanded = false;
                     session.lock();
                 }
             }
-            PC3.ToolButton {
+            Sign {
                 visible: session.canLogout
-                icon.name: "system-log-out"
-                display: PC3.AbstractButton.IconOnly
+                picture: "sign-out"
                 text: i18nc("@action:button", "Log Out")
-                PC3.ToolTip.text: text
-                PC3.ToolTip.visible: hovered
-                PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
                 onClicked: {
                     root.expanded = false;
                     session.requestLogout();
                 }
             }
-            PC3.ToolButton {
+            Sign {
                 visible: session.canReboot
-                icon.name: "system-reboot"
-                display: PC3.AbstractButton.IconOnly
+                picture: "arrow-clockwise"
                 text: i18nc("@action:button", "Restart")
-                PC3.ToolTip.text: text
-                PC3.ToolTip.visible: hovered
-                PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
                 onClicked: {
                     root.expanded = false;
                     session.requestReboot();
                 }
             }
-            PC3.ToolButton {
+            Sign {
                 visible: session.canShutdown
-                icon.name: "system-shutdown"
-                display: PC3.AbstractButton.IconOnly
+                picture: "power"
                 text: i18nc("@action:button", "Shut Down")
-                PC3.ToolTip.text: text
-                PC3.ToolTip.visible: hovered
-                PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
                 onClicked: {
                     root.expanded = false;
                     session.requestShutdown();
@@ -772,6 +887,80 @@ Item {
         }
     }
 
+    // A dividing line in the launcher's own grey.
+    component Rule: Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 1
+        color: full.look.rule
+    }
+
+    // "Grid" or "A-Z": the chosen one stands on a plate.
+    component Choice: QQC2.AbstractButton {
+        id: choice
+
+        property bool chosen: false
+
+        implicitWidth: Math.max(Math.round(full.unit * 2.55), word.implicitWidth + Kirigami.Units.largeSpacing * 2)
+        implicitHeight: Math.max(Math.round(full.unit * 1.45), word.implicitHeight + Kirigami.Units.smallSpacing)
+        hoverEnabled: true
+        focusPolicy: Qt.TabFocus
+        Accessible.role: Accessible.RadioButton
+        Accessible.checkable: true
+        Accessible.checked: chosen
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+
+        background: Rectangle {
+            radius: Math.round(full.unit / 3)
+            color: choice.chosen ? full.look.plate : choice.hovered ? full.look.hover : "transparent"
+            border.width: choice.chosen || choice.visualFocus ? 1 : 0
+            border.color: choice.visualFocus ? acc.accent : full.look.edge
+        }
+        contentItem: PC3.Label {
+            id: word
+            text: choice.text
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: choice.chosen ? Kirigami.Theme.textColor : full.look.quiet
+        }
+    }
+
+    // One of the four signs at the bottom, in the colour of the text.
+    component Sign: QQC2.AbstractButton {
+        id: sign
+
+        required property string picture
+
+        implicitWidth: Math.round(full.unit * 1.8)
+        implicitHeight: implicitWidth
+        hoverEnabled: true
+        focusPolicy: Qt.TabFocus
+        PC3.ToolTip.text: text
+        PC3.ToolTip.visible: hovered
+        PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+
+        background: CutRect {
+            cut: full.cut
+            color: sign.hovered || sign.down ? full.look.hover : "transparent"
+            borderWidth: sign.visualFocus ? 1 : 0
+            borderColor: acc.accent
+        }
+        contentItem: Item {
+            Kirigami.Icon {
+                readonly property int size: Math.round(full.unit * 1.1)
+                anchors.centerIn: parent
+                width: size
+                height: size
+                roundToIconSize: false
+                isMask: true
+                color: Kirigami.Theme.textColor
+                source: Qt.resolvedUrl("../icons/" + sign.picture + ".svg")
+            }
+        }
+    }
+
     // A pinned app: large icon over its name.
     component AppTile: QQC2.AbstractButton {
         id: tile
@@ -779,6 +968,12 @@ Item {
         required property int index
         required property var model
         property GridView view
+        // Under a pinned icon "LibreOffice Writer" is "Writer" (Look.js); screen readers get the whole name.
+        property bool shortName: false
+        // Tells the grid when this name needs a second line: the grid's tiles are then all two lines tall.
+        readonly property bool wraps: name.lineCount > 1
+        onWrapsChanged: view.wrapped += wraps ? 1 : -1
+        Component.onDestruction: if (wraps) view.wrapped -= 1
 
         width: view.cellWidth
         height: view.cellHeight
@@ -815,15 +1010,20 @@ Item {
                 source: tile.model.decoration
             }
             PC3.Label {
+                id: name
                 Layout.fillWidth: true
-                Layout.leftMargin: Kirigami.Units.smallSpacing
-                Layout.rightMargin: Kirigami.Units.smallSpacing
-                text: tile.model.display
+                Layout.leftMargin: 2
+                Layout.rightMargin: 2
+                text: tile.shortName ? Look.tileName(tile.model.display) : tile.model.display
                 textFormat: Text.PlainText   // an app chooses its own name: no pictures or links in it
                 horizontalAlignment: Text.AlignHCenter
                 elide: Text.ElideRight
                 maximumLineCount: 2
-                wrapMode: Text.Wrap
+                // Whole words only: with large text "Documents" broke before its last letter. A word wider than
+                // the tile is drawn a little smaller instead.
+                wrapMode: Text.WordWrap
+                fontSizeMode: Text.HorizontalFit
+                minimumPointSize: Math.max(1, Math.floor(Kirigami.Theme.defaultFont.pointSize * 0.8))
             }
             Item {
                 Layout.fillHeight: true
@@ -878,7 +1078,7 @@ Item {
                 Layout.preferredWidth: full.unit * 0.8
                 text: row.letter
                 font.weight: Font.DemiBold
-                opacity: 0.75
+                color: full.look.quiet
                 Accessible.ignored: true
             }
             Kirigami.Icon {
@@ -909,8 +1109,8 @@ Item {
                     text: row.details
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    font: row.lead ? Kirigami.Theme.defaultFont : Kirigami.Theme.smallFont
-                    opacity: 0.75
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * (row.lead ? 1 : 0.9)
+                    color: full.look.quiet
                 }
             }
             // The key that opens it: Enter for the first result, Ctrl+2 .. Ctrl+9 for the next.
