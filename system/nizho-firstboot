@@ -261,7 +261,7 @@ if [[ $COLS -ge 80 ]]; then
         "" \
         "   ${G}*${E} ${B}Immutable rootfs${E}" \
         "     ${D}System programs (/usr) are read-only while it runs.${E}" \
-        "     ${D}Changes to them arrive as a new version you can go back from.${E}" \
+        "     ${D}Changes come as a new version you can go back from.${E}" \
         "" \
         "   ${G}*${E} ${B}Encrypted DNS${E}" \
         "     ${D}DNS lookups go over TLS to Quad9 (9.9.9.9:853), except${E}" \
@@ -271,7 +271,7 @@ if [[ $COLS -ge 80 ]]; then
         "" \
         "   ${G}*${E} ${B}Private network address${E}" \
         "     ${D}Wi-Fi: one made-up address per network name, kept.${E}" \
-        "     ${D}Cable: one per saved connection, usually shared by all cables.${E}" \
+        "     ${D}Cables: one per saved connection, usually shared.${E}" \
         "" \
         "   ${G}*${E} ${B}Browser sandbox${E}" \
         "     ${D}Firefox runs in a sandbox. Of your files it sees only Downloads,${E}" \
