@@ -110,6 +110,12 @@ it saves. The checks still needed are in the last list of this section.
   Intel graphics `power_saving` profile, so the battery saver at 20 %, or choosing Power Saver
   yourself, does not put the graphics back to `base`. On the charger Power Saver is Fedora's
   `powersave`. No saving was measured on Nizho.
+- **A second NVIDIA card without a driver may sleep.** When the open driver cannot start the card, or the computer was
+  started with basic graphics, the kernel keeps the card awake. The udev rule `81-nizho-unused-nvidia.rules` then sets
+  its `power/control` to `auto`. It leaves alone a card that has a driver, the card that shows the picture, a card in a
+  box outside the computer, and cards behind one Intel port (8086:1901) after which some cards do not come back. AMD
+  cards are not covered. Whether the power is really cut depends on the laptop. Tested with made-up devices only; no
+  saving was measured.
 - **Power parts checked at build.** The image says so ([LEFT-OUT-PARTS.md](LEFT-OUT-PARTS.md)) if `tuned-ppd`,
   `intel-lpmd`, `thermald`, the Intel video driver or systemd's autosuspend device list is missing. The build checks
   that they are installed, not that they run, and no saving was measured on Nizho.

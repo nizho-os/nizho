@@ -402,6 +402,8 @@ COPY system/systemd/10-nizho-low-memory.preset /usr/lib/systemd/system-preset/10
 COPY system/udev/90-nizho-modemmanager.rules /usr/lib/udev/rules.d/90-nizho-modemmanager.rules
 # USB serial boards (Arduino, ESP32): the person logged in at the computer may open the port (uaccess, no group).
 COPY system/udev/70-nizho-serial.rules /usr/lib/udev/rules.d/70-nizho-serial.rules
+# A second NVIDIA card that no driver runs may sleep.
+COPY system/udev/81-nizho-unused-nvidia.rules /usr/lib/udev/rules.d/81-nizho-unused-nvidia.rules
 COPY system/zram/60-nizho-low-memory.conf /usr/lib/systemd/zram-generator.conf.d/60-nizho-low-memory.conf
 COPY system/systemd/plocate-updatedb.service.d/10-nizho-ac-power.conf /usr/lib/systemd/system/plocate-updatedb.service.d/10-nizho-ac-power.conf
 COPY system/zram/61-nizho-zram-vm.conf /usr/lib/sysctl.d/61-nizho-zram-vm.conf

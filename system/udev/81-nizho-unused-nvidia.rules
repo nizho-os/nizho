@@ -1,0 +1,27 @@
+# A second NVIDIA graphics card that no driver runs may sleep. That is the state after nouveau could not start the card, and
+# after a start with basic graphics (nomodeset). The kernel keeps every PCI device awake until its driver or this file says
+# otherwise (pci_pm_init), and an awake card also keeps the port above it awake, so the power is never cut.
+#
+# "auto" only allows sleep. A driver that is loaded later wakes the card first (local_pci_probe). The sound and USB parts of
+# the card need no line: Linux allows their sleep itself since 5.5 (drivers/pci/quirks.c, quirk_gpu_hda and the two after it).
+#
+# The number must stay above 80. systemd's 80-drivers.rules loads the driver with RUN, RUN lines go in the order of the
+# files, and only after that can the last line see whether a driver took the card.
+
+ACTION!="add", GOTO="nizho_unused_nvidia_end"
+SUBSYSTEM!="pci", GOTO="nizho_unused_nvidia_end"
+ATTR{vendor}!="0x10de", GOTO="nizho_unused_nvidia_end"
+
+# 0x030000 can have screens: only when the kernel says that another card shows the picture. 0x030200 has no screen connector.
+ATTR{class}=="0x030000", ATTR{boot_vga}=="0", GOTO="nizho_unused_nvidia"
+ATTR{class}=="0x030200", GOTO="nizho_unused_nvidia"
+GOTO="nizho_unused_nvidia_end"
+
+LABEL="nizho_unused_nvidia"
+# Not a card in a box outside the computer: it has its own power supply.
+ATTR{removable}=="removable", GOTO="nizho_unused_nvidia_end"
+# Not behind this Intel port: on such laptops the card may not come back (nouveau_drm.c, quirk_broken_nv_runpm).
+ATTRS{vendor}=="0x8086", ATTRS{device}=="0x1901", GOTO="nizho_unused_nvidia_end"
+RUN+="/usr/bin/sh -c 'test -L /sys$devpath/driver || echo auto > /sys$devpath/power/control'"
+
+LABEL="nizho_unused_nvidia_end"

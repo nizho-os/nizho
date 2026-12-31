@@ -134,6 +134,8 @@ on:
       - "system/systemd/10-nizho-low-memory.preset"
       - "system/udev/90-nizho-modemmanager.rules"
       - "system/udev/70-nizho-serial.rules"
+      - "system/udev/81-nizho-unused-nvidia.rules"
+      - "scripts/test-unused-nvidia.py"
       - "system/zram/60-nizho-low-memory.conf"
       - "system/kernel/30-nizho-battery.toml"
       - "system/kernel/70-nizho-battery.conf"
@@ -465,6 +467,8 @@ on:
       - "system/systemd/10-nizho-low-memory.preset"
       - "system/udev/90-nizho-modemmanager.rules"
       - "system/udev/70-nizho-serial.rules"
+      - "system/udev/81-nizho-unused-nvidia.rules"
+      - "scripts/test-unused-nvidia.py"
       - "system/zram/60-nizho-low-memory.conf"
       - "system/kernel/30-nizho-battery.toml"
       - "system/kernel/70-nizho-battery.conf"
@@ -887,6 +891,8 @@ jobs:
         run: udevadm verify system/udev/90-nizho-modemmanager.rules
       - name: Check the udev rule that lets the logged-in user open USB serial boards
         run: udevadm verify system/udev/70-nizho-serial.rules
+      - name: Check the udev rule that lets a second NVIDIA card sleep when no driver runs it
+        run: udevadm verify system/udev/81-nizho-unused-nvidia.rules && python3 -I scripts/test-unused-nvidia.py
       - name: Test the measurement script's window report against fake /proc and /sys trees
         run: shellcheck scripts/measure-baseline.sh && python3 -I scripts/test-measure-baseline.py
       - name: Test the update gate (battery, metered network, days since the last one) against fakes
