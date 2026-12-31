@@ -151,7 +151,7 @@ def reason_text(kind, repo, connected):
 
 
 DAMAGED = ("could be damaged", "invalid data returned", "ciphertext verification failed", "file is too short", "repository contains errors",
-           "wrong hash returned", "hash mismatch", "unable to load index", "not found in repository")
+           "wrong hash returned", "hash mismatch", "unable to load index", "not found in repository", "missing in repo")
 
 
 def locked(code, words):
@@ -957,9 +957,14 @@ def make_folder(dest):
 LISTED = 1000  # names kept of what was not saved; the number is kept in any case
 
 
+# restic misses pieces of an older copy of a file, reads the file again and saves it: nothing is left out.
+SAVED_AGAIN = "not found in the repository index; storing the file again"
+
+
 def not_saved(stderr, home):
-    """What restic could not read: how many (None if it did not name each), and [path, why] of the first ones."""
-    found, unnamed = {}, False
+    """What restic could not read: how many (None if it did not name each), and [path, why] of the first ones.
+    None when it only missed pieces of older copies."""
+    found, unnamed, again = {}, False, False
     for line in stderr.splitlines():
         try:
             m = json.loads(line) if line.startswith("{") else {}
@@ -967,15 +972,20 @@ def not_saved(stderr, home):
             continue
         if m.get("message_type") != "error" or m.get("during") == "scan":
             continue  # what only the count beforehand could not read is still tried, and named again if it fails
+        error = m.get("error") if isinstance(m.get("error"), dict) else {}
+        if (error.get("message") or "").endswith(SAVED_AGAIN):
+            again = True
+            continue
         path = m.get("item") or ""
         if not path:
             unnamed = True
             continue
-        error = m.get("error") if isinstance(m.get("error"), dict) else {}
         why = (error.get("message") or "").rsplit(": ", 1)[-1]
         if not why and isinstance(error.get("Err"), int):
             why = os.strerror(error["Err"])  # restic 0.16
         found[os.path.relpath(path, home) if path.startswith(home + os.sep) else path] = why.lower()
+    if again and not found and not unnamed:
+        return None
     return {"count": None if unnamed or not found else len(found), "items": [list(x) for x in found.items()][:LISTED]}
 
 
@@ -1063,14 +1073,23 @@ def cmd_now(a):
     partial = p.returncode == 3
     cfg["last_id"] = saved_id(p.stdout)
     told, new = rec.get("told") or {}, {}
+    left_out = not_saved(p.stderr, cfg["paths"][0]) if partial else None
+    if partial and not left_out:
+        partial = False
+        cfg.pop("looked", None)  # the older copies miss something: "tidy" looks today
     if partial:
-        new["unsaved"] = not_saved(p.stderr, cfg["paths"][0])
+        new["unsaved"] = left_out
         told = tell_left_out(told, new["unsaved"], a.quiet)
+    if "damaged" in rec:
+        new["damaged"] = rec["damaged"]  # a new copy does not mend the older ones
     write_record(dict(new, told=told) if told else new)
     cfg["last_ok"] = now_text()
     cfg.pop("last_failed", None)
     cfg.pop("failure_told", None)
     save_config(cfg)
+    if "damaged" in rec and not a.quiet:  # after the timer's run, "tidy" looks
+        with contextlib.suppress(Fail):
+            look_over(cfg)
     drive_now(cfg)  # kept for when the drive is away
     with contextlib.suppress(FileNotFoundError):
         os.unlink(waiting_path())
@@ -1095,7 +1114,8 @@ def free_space(folder):
 def save_or_make_room(cfg):
     """Runs the backup. On a full drive the daily tidying never got its turn, because it follows a backup that worked:
     here it goes first, by the same rule as always, and then the backup is tried once more."""
-    damaged = (read_record().get("failed") or {}).get("kind") == "damaged"  # then nothing is removed there
+    rec = read_record()
+    damaged = "damaged" in rec or (rec.get("failed") or {}).get("kind") == "damaged"  # then nothing is removed there
     if drive_connected(cfg) and not damaged and free_space(cfg["repo"]) < LITTLE:
         with contextlib.suppress(Fail):  # if it is needed, it is told below
             tidy(cfg, room=True)
@@ -1103,7 +1123,7 @@ def save_or_make_room(cfg):
     try:
         return save_files(cfg)
     except Problem as e:
-        if e.kind != "full":
+        if e.kind != "full" or damaged:
             raise
         try:
             tidy(cfg, room=True)
@@ -1249,6 +1269,8 @@ def cmd_status(a):
             info["problem"] = {"kind": failed.get("kind"), "text": reason_text(failed.get("kind"), cfg["repo"], connected)
                                + (OTHERS if failed.get("kind") in ("full", "full_stuck") and cfg.get("others") else ""),
                                "detail": failed.get("detail") or ""}
+        elif "damaged" in rec:
+            info["problem"] = {"kind": "damaged", "text": reason_text("damaged", cfg["repo"], True), "detail": rec["damaged"].get("detail") or ""}
         if (info.get("problem") or {}).get("kind") in ("full", "full_stuck"):
             info["drive"].pop("nearly_full", None)  # said already, and stronger
     if left:  # it stops the backup or the tidying, so it comes first
@@ -1475,14 +1497,14 @@ def move_out(src, dest):
         os.chmod(dest, stat.S_IMODE(st.st_mode))
 
 
-def incomplete(missing, why, target, some):
+def incomplete(missing, why, target, some, repo):
     names = ", ".join(plain(n) for n in missing[:3]) + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
     text = f"Not everything came back. {len(missing)} files or folders are missing: {names}." if some else f"Nothing came back. Missing: {names}."
     if some and len(missing) == 1:
         text = f"Not everything came back. 1 file or folder is missing: {names}."
     if "no space left on device" in why:
         text += " That disk is full. Choose a folder on another disk."
-    if any(mark in why for mark in DAMAGED):
+    if any(mark in why for mark in DAMAGED) or os.path.join(repo, "data") + os.sep in why:
         text += " Part of the backup could not be read. It may be damaged. Do not delete anything on the drive."
     if some:
         with contextlib.suppress(OSError):
@@ -1578,7 +1600,7 @@ def cmd_restore(a):
     finally:
         clear(staging)
     if lost:
-        raise incomplete(sorted(os.path.relpath(p, base) for p in lost), " ".join(lost.values()), target, bool(done))
+        raise incomplete(sorted(os.path.relpath(p, base) for p in lost), " ".join(lost.values()), target, bool(done), cfg["repo"])
     for dest in done:
         print(f"Restored to {shown(dest)}")
     print("Your existing files were not touched. Copy back what you need.")
@@ -1598,9 +1620,57 @@ def cmd_tidy(a):
         if a.scheduled:
             return
         raise Fail("The backup drive is not connected: " + cfg["repo"])
-    removed = tidy(cfg)
+    if "damaged" in read_record():
+        look_over(cfg)  # nothing is removed from a backup that may be damaged, until it is found whole
+    try:
+        removed = tidy(cfg)
+    except ResticFail as e:
+        note_damage(cfg, e, a.scheduled)
+        raise
+    if a.scheduled and look_due(cfg):
+        look_over(cfg, told=True)
     print("Old backups removed. Kept 7 daily, 4 weekly and 6 monthly." if removed else
           "No backup was removed: by its time the newest one would have gone. The clock of this computer was wrong when it was made.")
+
+
+LOOK_DAYS = 7
+
+
+def look_due(cfg):
+    try:
+        return abs((dt.date.today() - dt.date.fromisoformat(cfg["looked"])).days) >= LOOK_DAYS
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
+def look_over(cfg, told=False):
+    """Asks restic whether every file that the saved copies need is on the drive, in its full size. A backup that works
+    does not show it: restic adds to what is there and does not look at the rest. What the files hold is not read."""
+    try:
+        run_restic(cfg, ["check", "--with-cache"], capture=True)
+    except ResticFail as e:
+        note_damage(cfg, e, told)
+        raise
+    rec = read_record()
+    if rec.pop("damaged", None):
+        write_record(rec)
+    cfg["looked"] = dt.date.today().isoformat()
+    save_config(cfg)
+
+
+DAMAGED_TITLE = "Part of the backup may be damaged"
+DAMAGED_BODY = "Some saved files could not be read. Open Settings, Backup, to see what to do."
+
+
+def note_damage(cfg, e, tell):
+    """Kept until a look at the backup finds it whole. TELL: also one notification."""
+    if not drive_connected(cfg) or classify(e.code, e.words, cfg["repo"]) != "damaged":
+        return
+    rec = read_record()
+    old = rec.get("damaged") or {}
+    rec["damaged"] = {"detail": f"restic stopped with an error (code {e.code}).\n{e.words}".strip(), "when": old.get("when") or now_text(),
+                      "told": bool(old.get("told") or tell and notify(DAMAGED_TITLE, DAMAGED_BODY))}
+    write_record(rec)
 
 
 def clean(cfg):

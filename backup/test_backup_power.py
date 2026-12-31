@@ -83,7 +83,7 @@ class Power(unittest.TestCase):
         self.laptop(7, plugged=True)
         self.assertNotIn("Waiting", self.status()["text"], "on the charger it is not waiting for one")
         self.scheduled()
-        self.assertEqual(self.ran(), ["backup", "forget"])
+        self.assertEqual(self.ran(), ["backup", "forget", "check"])  # the check is due once a week
         self.assertFalse(self.waiting())
         self.assertEqual(self.status()["text"], "Last backup: just now.")
 
@@ -116,25 +116,25 @@ class Power(unittest.TestCase):
     def test_above_twenty_runs_on_battery(self):
         self.laptop(21, plugged=False)
         self.scheduled()
-        self.assertEqual(self.ran(), ["backup", "forget"])
+        self.assertEqual(self.ran(), ["backup", "forget", "check"])  # the check is due once a week
 
     def test_no_battery_no_change(self):
         self.supply("AC", type="Mains", online=0)
         self.supply("mouse", type="Battery", scope="Device", capacity=3)
         self.scheduled()
-        self.assertEqual(self.ran(), ["backup", "forget"])
+        self.assertEqual(self.ran(), ["backup", "forget", "check"])  # the check is due once a week
 
     def test_two_batteries_count_together(self):
         self.supply("AC", type="Mains", online=0)
         self.supply("BAT0", type="Battery", energy_now=1, energy_full=100)
         self.supply("BAT1", type="Battery", energy_now=80, energy_full=100)
         self.scheduled()
-        self.assertEqual(self.ran(), ["backup", "forget"])
+        self.assertEqual(self.ran(), ["backup", "forget", "check"])  # the check is due once a week
 
     def test_an_unreadable_level_does_not_hold_the_backup(self):
         self.supply("BAT0", type="Battery", capacity="?")
         self.scheduled()
-        self.assertEqual(self.ran(), ["backup", "forget"])
+        self.assertEqual(self.ran(), ["backup", "forget", "check"])  # the check is due once a week
 
     def test_the_timers_unit_uses_the_rule(self):
         with open(UNIT) as f:

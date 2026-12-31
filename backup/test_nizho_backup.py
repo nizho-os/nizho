@@ -190,7 +190,7 @@ class Rules(Env):
             said = "".join(f"ignoring error for {name}: {e}\n" for e in errors) + "Fatal: There were 2 errors\n"
             lost = nb.not_restored(said, self.tmp, lambda paths: {name})
             self.assertEqual(list(lost), [name])
-            text = str(nb.incomplete(["Work/film: one.bin"], lost[name], self.tmp, True))
+            text = str(nb.incomplete(["Work/film: one.bin"], lost[name], self.tmp, True, self.tmp))
             self.assertIn("Part of the backup could not be read.", text)
             self.assertEqual("That disk is full." in text, full in errors)
 
@@ -1686,6 +1686,48 @@ for s in json.load(sys.stdin): print("copy", s["hostname"][-2:] == "ff", s["time
         self.assertIsNone(json.loads(self.run_cli("status", "--json")[1])["last_ok"])
 
 
+    def test_a_part_of_the_backup_that_is_gone_is_told_and_can_be_mended(self):
+        with open(os.path.join(self.home, "photo.jpg"), "wb") as f:
+            f.write(os.urandom(3000000))
+        told = os.path.join(self.tmp, "told")
+        os.environ["NIZHO_GDBUS"] = os.path.join(self.tmp, "gdbus")
+        with open(os.environ["NIZHO_GDBUS"], "w") as f:
+            f.write(f'#!/bin/sh\necho "$@" >> "{told}"\n')
+        os.chmod(f.name, 0o755)
+        self.run_cli("setup", "--to", self.repo)
+
+        def daily():
+            return self.run_cli("now", "--quiet", "--scheduled")[0], self.run_cli("tidy", "--scheduled")[0]
+
+        def problem():
+            return (json.loads(self.run_cli("status", "--json")[1]).get("problem") or {}).get("kind")
+        self.assertEqual((daily(), problem()), ((0, 0), None))
+        packs = [os.path.join(r, n) for r, _, names in os.walk(os.path.join(self.repo, "data")) for n in names]
+        os.unlink(max(packs, key=os.path.getsize))
+        self.assertEqual(nb.load_config().get("looked"), dt.date.today().isoformat(), "the next look is in a week")
+        self.assertIn("Do not delete anything on the drive", self.run_cli("restore", "photo.jpg", "--to", os.path.join(self.tmp, "no"))[2])
+        cfg = nb.load_config()
+        cfg["looked"] = "2026-01-01"
+        nb.save_config(cfg)
+        self.assertEqual((daily(), problem()), ((0, 1), "damaged"))
+        said = json.loads(self.run_cli("status", "--json")[1])
+        self.assertIn("Last backup: just now.", said["text"])
+        self.assertNotIn("failed", said["text"])
+        self.assertIn("does not exist", said["problem"]["detail"])
+        self.assertEqual((daily(), problem()), ((0, 1), "damaged"), "a new backup does not take it back")
+        with open(told) as f:
+            self.assertEqual(len(f.read().splitlines()), 1)
+        # As docs/BACKUP.md says: what is still on this computer is then saved again.
+        env = dict(os.environ, RESTIC_REPOSITORY=self.repo, RESTIC_PASSWORD_FILE=nb.key_path())
+        for mend in (["repair", "index"], ["repair", "snapshots", "--forget"]):  # the second: what only old copies had is lost
+            subprocess.run([RESTIC] + mend, env=env, capture_output=True, check=True)
+            self.assertEqual(self.run_cli("now")[0], 0)
+        self.assertEqual((problem(), daily()), (None, (0, 0)))
+        code, _, err = self.run_cli("restore", "photo.jpg", "--to", os.path.join(self.tmp, "back"))
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(self.tmp, "back", "photo.jpg"), "rb") as a, open(os.path.join(self.home, "photo.jpg"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
     def test_a_damaged_file_with_an_odd_name_does_not_hold_back_the_others(self):
         for name in ("line\nbreak.jpg".encode(), b"caf\xe9.jpg", "\u0ba4\u0bae\u0bbf\u0bb4\u0bcd: 1.jpg".encode()):
             top = os.path.join(self.tmp, "again")
@@ -1845,6 +1887,33 @@ for s in json.load(sys.stdin): print("copy", s["hostname"][-2:] == "ff", s["time
             os.rename(self.drive + ".away", self.drive)
             self.assertEqual((code, out, err), (1, "", "nizho-backup: The backup drive went away before this was finished. Connect it, then try again.\n"), args)
         self.assertEqual(os.listdir(os.path.join(self.tmp, "back")), [])
+
+    def test_files_saved_again_after_a_repair_are_not_called_left_out(self):
+        if "0.16" in subprocess.run([RESTIC, "version"], capture_output=True, text=True).stdout:
+            self.skipTest("restic 0.16 does not say why")
+        for name in ("one.bin", "two.bin"):
+            with open(os.path.join(self.home, "Documents", name), "wb") as f:
+                f.write(os.urandom(6 << 20))
+        self.run_cli("setup", "--to", self.repo)
+        self.run_cli("now")
+        for folder, _, files in os.walk(os.path.join(self.repo, "data")):
+            for name in files:
+                if os.path.getsize(os.path.join(folder, name)) > 1 << 20:  # contents of files, not the lists of names
+                    os.unlink(os.path.join(folder, name))
+        env = dict(os.environ, RESTIC_REPOSITORY=self.repo, RESTIC_PASSWORD_FILE=nb.key_path())
+        subprocess.run([RESTIC, "repair", "index"], env=env, check=True, capture_output=True)
+        self.assertEqual(self.run_cli("now"), (0, "Backup finished.\n", ""))
+        state = json.loads(self.run_cli("status", "--json")[1])
+        self.assertIsNone(state.get("unsaved"), state)
+        back = os.path.join(self.tmp, "back")
+        self.assertEqual(self.run_cli("restore", "Documents", "--to", back)[0], 0)
+        for name in ("one.bin", "two.bin"):
+            with open(os.path.join(self.home, "Documents", name), "rb") as a, open(os.path.join(back, "Documents", name), "rb") as b:
+                self.assertEqual(a.read(), b.read(), name)
+        # A file that cannot be read is still named beside them.
+        again = {"message_type": "error", "during": "archival", "item": self.home + "/a", "error": {"message": "parts of /a not found in the repository index; storing the file again"}}
+        lost = dict(again, item=self.home + "/b", error={"message": "open /b: permission denied"})
+        self.assertEqual(nb.not_saved(json.dumps(again) + "\n" + json.dumps(lost), self.home), {"count": 1, "items": [["b", "permission denied"]]})
 
     def letter(self, text, when, zone="Asia/Kolkata"):
         """The daily run at WHEN, by the clock of a computer in ZONE, after TEXT was written."""
