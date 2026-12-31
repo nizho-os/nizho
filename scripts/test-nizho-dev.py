@@ -924,6 +924,78 @@ class DnfMappingTest(Prepared):
         self.assertIn("System Updates", result.stdout)
         self.assertEqual([c for c in self.env.calls() if "dnf" in c], [])
 
+    # Without a container: a question must not download one (about 500 MB).
+
+    def without_container(self, *words, **extra):
+        (self.env.dir / "container").unlink(missing_ok=True)
+        self.env.log.write_text("")
+        result = self.env.run("dnf", *words, **extra)
+        calls = self.env.calls()
+        self.assertFalse([c for c in calls if c.startswith("distrobox")], words)
+        return result, [c for c in calls if c.startswith("hostdnf")]
+
+    def test_questions_about_the_package_sources_go_to_the_hosts_dnf(self):
+        for words in (["search", "x"], ["se", "x"], ["if", "x"], ["rq", "x"], ["repoinfo"], ["repolist"], ["group", "list"], ["grp", "info", "x"],
+                      ["environment", "list"], ["module", "list"], ["changelog", "x"], ["download", "x"], ["instal", "x"], ["help"],
+                      ["help", "install"], ["help", "builddep"], ["instal", "install"]):
+            with self.subTest(words):
+                result, host = self.without_container(*words)
+                self.assertEqual((result.returncode, host), (0, ["hostdnf " + " ".join(words)]))
+
+    def test_questions_about_a_container_that_is_not_there_get_one_line(self):
+        line = "There is no developer container yet. dnf install makes it."
+        for words in (["check-update"], ["check-upgrade"], ["history"], ["history", "list"], ["updateinfo"], ["advisory", "list"], ["check"], ["leaves"],
+                      ["needs-restarting"], ["clean", "all"], ["makecache"], ["mc"], ["--refresh", "makecache"], ["copr", "list"], ["autoremove"]):
+            with self.subTest(words):
+                result, host = self.without_container(*words)
+                self.assertEqual((result.returncode, result.stdout.strip(), host), (0, line, []))
+
+    def test_changes_to_a_container_that_is_not_there_say_the_same_and_fail(self):
+        for words in (["downgrade", "x"], ["distro-sync"], ["swap", "a", "b"], ["mark", "user", "x"], ["versionlock", "add", "x"], ["group", "remove", "x"],
+                      ["history", "undo", "last"], ["copr", "disable", "a/b"]):
+            with self.subTest(words):
+                result, host = self.without_container(*words)
+                self.assertEqual((result.returncode, host), (1, []))
+                self.assertIn("There is no developer container yet.", result.stdout)
+
+    def test_update_without_a_container_makes_none(self):
+        for words in (["update"], ["upgrade", "--refresh"], ["up", "-y"]):
+            with self.subTest(words):
+                result, host = self.without_container(*words)
+                self.assertEqual((result.returncode, result.stdout.strip(), host), (0, "The system itself is updated in System Updates.", []))
+
+    def test_help_and_version_are_dnfs_own(self):
+        for words in (["--version"], ["--help"], ["-h"], ["install", "--help"], ["remove", "-h"], ["copr", "--help"], ["upgrade", "--help"]):
+            with self.subTest(words):
+                result, host = self.without_container(*words)
+                self.assertEqual((result.returncode, host), (0, ["hostdnf " + " ".join(words)]))
+        self.env.run("setup")
+        self.env.log.write_text("")
+        for words in ("--version", "help install"):
+            self.env.run("dnf", *words.split())
+        self.assertEqual([c for c in self.env.calls() if "dnf" in c], ["hostdnf --version", "hostdnf help install"])
+
+    def test_what_needs_a_container_still_makes_it(self):
+        for words in (["copr", "enable", "x/y"], ["config-manager", "setopt", "a=1"], ["builddep", "x"], ["module", "enable", "x"],
+                      ["--repo", "fedora", "install", "x"]):
+            with self.subTest(words):
+                (self.env.dir / "container").unlink(missing_ok=True)
+                self.env.log.write_text("")
+                self.assertEqual(self.env.run("dnf", *words).returncode, 0)
+                self.assertIn(" ".join(CREATE), self.env.calls())
+
+    def test_the_status_of_check_update_is_dnfs_own(self):
+        (self.env.bin / "distrobox").write_text("#!/bin/sh\nexit 100\n")  # 100: there are updates
+        self.assertEqual(self.env.run("dnf", "check-update").returncode, 100)
+
+    def test_a_question_does_not_wait_for_an_install(self):
+        lock = self.env.home / ".local/state/nizho-dev/lock"
+        with open(lock, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            for words in (["--version"], ["install", "--help"], ["check-update"], ["history"], ["repoinfo"]):
+                with self.subTest(words):
+                    self.assertEqual(self.env.run("dnf", *words, timeout=10).returncode, 0)
+
     def test_other_verbs_run_in_the_container(self):
         self.env.run("dnf", "makecache")
         self.assertIn(self.enter("sudo -n dnf makecache -y"), self.env.calls())

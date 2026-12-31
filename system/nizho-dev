@@ -127,7 +127,19 @@ GROUP_VERBS = frozenset({"group"})
 REMOVE_VERBS = frozenset({"remove", "rm", "erase"})
 UPDATE_VERBS = frozenset({"upgrade", "update", "up", "upgrade-minimal"})
 SYSTEM_UPGRADE_VERBS = frozenset({"system-upgrade", "offline-upgrade", "offline-distrosync", "offline"})
-READ_VERBS = frozenset({"search", "info", "list", "provides", "repoquery", "repolist", "repo", "whatprovides"})
+READ_VERBS = frozenset({"search", "se", "info", "if", "list", "ls", "provides", "whatprovides", "repoquery", "rq", "repolist",
+                        "repoinfo", "repo"})
+# What dnf5 5.4 has besides, for a computer without a container. These need one, so it is made:
+MAKE_VERBS = frozenset({"config-manager", "builddep", "debuginfo-install"})
+MAKE_PAIRS = frozenset({("copr", "enable"), ("module", "enable"), ("environment", "install")})
+# These ask about the packages in it, or tidy up in it: nothing to do. (True: only looks.)
+IDLE_VERBS = {"check-update": True, "check-upgrade": True, "history": True, "advisory": True, "updateinfo": True, "check": True, "leaves": True,
+              "needs-restarting": True, "clean": False, "makecache": False, "mc": False, "autoremove": False}
+IDLE_PAIRS = frozenset({("copr", "list"), ("copr", "debug")})
+HISTORY_CHANGES = frozenset({"undo", "redo", "rollback"})
+# And these change packages in it: they can't be done.
+CHANGE_VERBS = frozenset({"downgrade", "dg", "distro-sync", "dsync", "swap", "mark", "versionlock", "do", "replay", "copr", "module"})
+# All others ask about the package sources, or are no dnf command at all: dnf on the host gives the answer.
 
 # Every sentence the command prints for people, in one place so it is easy to check.
 TEXT = {
@@ -150,6 +162,7 @@ TEXT = {
     "bad_name": "{item} is not a plain package name or a .rpm file.",
     "bad_file": "{item} is not a .rpm file that can be read.",
     "dnf_usage": "Say what dnf should do, for example: nizho-dev dnf install PACKAGE",
+    "no_container": "There is no developer container yet. dnf install makes it.",
     "went_into": "{names} went into your developer container, because Nizho's system is read-only.",
     "commands": " Commands: {commands} in ~/.local/bin.",
     "group_added": "The group went into your developer container, because Nizho's system is read-only.",
@@ -1261,9 +1274,48 @@ def dnf_raw_in_container(ctx, args, sudo=True):
     return code
 
 
+def asks_dnf_itself(args):
+    return args[:1] == ["help"] or any(a in ("--help", "-h", "--version") for a in args)
+
+
+def only_looks(words):
+    """Whether a dnf command changes nothing, with and without a container."""
+    if words[0] == "history":
+        return words[1:2] == [] or words[1] not in HISTORY_CHANGES
+    return words[0] in READ_VERBS or IDLE_VERBS.get(words[0], False)
+
+
+def host_dnf(ctx, args):
+    code, _ = ctx.run(["dnf", *args])
+    return code if 0 <= code <= 125 else FAILED
+
+
+def dnf_without_container(ctx, rest, words):
+    """The exit status, or None when the container has to be made for it."""
+    verb, pair = words[0], tuple(words[:2])
+    if verb in MAKE_VERBS or pair in MAKE_PAIRS:
+        return None
+    if verb == "history" and not only_looks(words):
+        print(TEXT["no_container"])
+        return FAILED
+    if verb in IDLE_VERBS or pair in IDLE_PAIRS or pair == ("copr",):
+        print(TEXT["no_container"])
+        return OK
+    looks = words[1:2] and words[1] in ("list", "info")
+    if (verb in CHANGE_VERBS and not looks) or (verb in ("group", "grp", "environment") and words[1:2] and not looks):
+        print(TEXT["no_container"])
+        return FAILED
+    # The value of an option can come first: dnf --repo fedora install NAME.
+    if rest[0].startswith("-") and verb not in READ_VERBS and any(w in ADD_VERBS | MAKE_VERBS for w in words[1:]):
+        return None
+    return host_dnf(ctx, rest)
+
+
 def cmd_dnf(ctx, args):
     refuse_root_or_container(ctx)
     rest = list(args.rest)
+    if asks_dnf_itself(rest):
+        return host_dnf(ctx, rest)
     words, options = split_dnf(rest)
     if not words:
         raise Fail(TEXT["dnf_usage"], BAD_ARGS)
@@ -1299,20 +1351,24 @@ def cmd_dnf(ctx, args):
                 code = FAILED
         return code
     if verb in UPDATE_VERBS:
-        update_container(ctx)
+        if ctx.container_exists():
+            update_container(ctx)
         print(TEXT["system_updates"])
         return OK
     if verb in SYSTEM_UPGRADE_VERBS:
         print(TEXT["system_upgrade"])
         return FAILED
-    if verb in READ_VERBS:
-        if ctx.container_exists():
-            return OK if dnf_raw_in_container(ctx, rest, sudo=False) == 0 else FAILED
-        code, _ = ctx.run(["dnf", *rest])
-        return OK if code == 0 else FAILED
-    # copr, config-manager and everything else run in the container, which is made first if needed.
-    ensure_container(ctx)
-    return OK if dnf_raw_in_container(ctx, rest) == 0 else FAILED
+    if not ctx.container_exists():
+        code = dnf_without_container(ctx, rest, words)
+        if code is not None:
+            return code
+    elif verb in READ_VERBS:
+        return OK if dnf_raw_in_container(ctx, rest, sudo=False) == 0 else FAILED
+    if not only_looks(words):
+        ensure_container(ctx)
+    code = dnf_raw_in_container(ctx, rest)
+    # check-update ends with 100 when there are updates.
+    return code if code in (OK, 100) else FAILED
 
 
 COMMANDS = {"setup": cmd_setup, "status": cmd_status, "lang": cmd_lang, "add": cmd_add, "remove": cmd_remove,
@@ -1329,7 +1385,8 @@ def lock_for(args):
         return None
     if args.command == "dnf":
         words = split_dnf(args.rest)[0]
-        return None if not words or words[0] in READ_VERBS | SYSTEM_UPGRADE_VERBS else ("lock", TEXT["waiting"])
+        looks = not words or asks_dnf_itself(args.rest) or only_looks(words) or words[0] in SYSTEM_UPGRADE_VERBS
+        return None if looks else ("lock", TEXT["waiting"])
     return None if args.command in ("status", "list") else ("lock", TEXT["waiting"])
 
 

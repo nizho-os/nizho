@@ -98,11 +98,13 @@ Nothing asks you to confirm.
 | `install`, `in`, `reinstall`, `localinstall` | Added to the container, like `nizho-dev add`. |
 | `group install`, or a name starting with `@` | Installed into the container as a group. Not tracked for `remove`. |
 | `remove`, `rm`, `erase` | Removed from the container if it is there. Otherwise a one-line explanation. |
-| `upgrade`, `update`, `up` | The container is updated. The system itself updates through System Updates. |
+| `upgrade`, `update`, `up` | The container is updated, if there is one. The system itself updates through System Updates. |
 | `search`, `info`, `list`, `provides`, `repoquery` | Run in the container if it exists, else on the host. |
-| `copr`, `config-manager` | The container is made if needed, and the command runs there. |
+| `copr enable`, `config-manager`, `builddep`, `module enable` | The container is made if needed, and the command runs there. |
+| `--help`, `-h`, `--version`, `help` | The host's own dnf answers. |
 | `system-upgrade`, `offline-upgrade` | One line saying the system updates as a whole image in System Updates. |
-| anything else | Runs in the container. |
+| `check-update`, `history`, `clean`, `makecache`, `leaves`, `downgrade`, `mark` and others about installed packages | Run in the container. Without one: one line, and none is made. |
+| anything else | Runs in the container if it exists, else on the host. |
 
 After an install you see one line, for example:
 
