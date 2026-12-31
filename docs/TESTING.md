@@ -28,7 +28,7 @@ cat /var/log/nizho/privacy.jsonl | tail   # nizhod enforcing
 
 6. Privacy proofs (each phase's doc has the full procedure):
    - sandbox: sentinel in real home unreadable via `firefox --shell`
-   - DNS: `resolvectl status` shows DoT to 9.9.9.9
+   - DNS: `resolvectl status` shows DoT to 9.9.9.9 (and 2620:fe::fe on a network with IPv6 only)
    - MAC randomization conf present; hostname is `nizho`
 
 ## Driving the VM without a keyboard (headless/CI)

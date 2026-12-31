@@ -28,9 +28,16 @@ const ANNOUNCED_AGAIN: Duration = Duration::from_secs(60);
 
 type EventLog = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
+/// Nizho's server and its IPv6 address, the same service under the same name (docs.quad9.net/services).
+const USUAL: (&str, &str, &str) = ("9.9.9.9", "dns.quad9.net", "2620:fe::fe");
+
 pub struct DnsEnforcer {
     server: String,
     tls_name: String,
+    /// The way to the internet is IPv6 only, so the resolver file has the IPv6 address too (`follow_ipv6`).
+    only_ipv6: std::sync::atomic::AtomicBool,
+    /// How long IPv4 may take to come after IPv6 before a network counts as IPv6 only.
+    ipv4_wait: Duration,
     log: EventLog,
     exceptions: Mutex<ExceptionTracker>,
     pauses: Mutex<PauseTracker>,
@@ -699,6 +706,8 @@ impl DnsEnforcer {
         Self {
             server: cfg.dns.server.clone(),
             tls_name: cfg.dns.tls_name.clone(),
+            only_ipv6: std::sync::atomic::AtomicBool::new(false),
+            ipv4_wait: Duration::from_secs(3),
             log,
             exceptions: Mutex::new(ExceptionTracker::default()),
             pauses: Mutex::new(PauseTracker::default()),
@@ -771,7 +780,7 @@ impl DnsEnforcer {
         if !start { return (result, None); }
         let (tracker, nm, prober, server, settle, state) = (
             self.reach.clone(), self.probe.clone(), self.prober.clone(),
-            self.server.clone(), self.settle, state.clone(),
+            self.address(), self.settle, state.clone(),
         );
         let handle = tokio::spawn(async move {
             let Some(outcome) = reach_episode(&tracker, epoch, nm.as_ref(), prober.as_ref(), &server, settle).await
@@ -842,11 +851,10 @@ impl DnsEnforcer {
     }
 
     /// Told after the resolver file was written again. `before` is what it said, None without one. Another
-    /// one of our two forms is Nizho's own doing, and so is a file that was not seen right before: an
+    /// one of our forms is Nizho's own doing, and so is a file that was not seen right before: an
     /// update can bring a new one.
     fn file_put_back(&self, before: Option<&str>) {
-        let ours = before.is_some_and(|b| b == self.conf_content(false) || b == self.conf_content(true));
-        if ours || !self.file_seen.load(std::sync::atomic::Ordering::SeqCst) { return; }
+        if before.and_then(|b| self.form(b)).is_some() || !self.file_seen.load(std::sync::atomic::Ordering::SeqCst) { return; }
         self.back.say("dns", &["dns file".into()], "The file with the computer's DNS setting was changed, so Nizho set it back", |_|
             ("The file with this computer's DNS setting was changed outside Settings. Nizho set it back. To use a DNS server of your own on a network so that it stays, use that network's settings: Wi-Fi in Settings, More network settings.".into(), "Wi-Fi"));
     }
@@ -868,11 +876,55 @@ impl DnsEnforcer {
     /// "~." in the running resolver, and the empty value removes it. Being the last file read
     /// (99-), this also clears global domains from other files in resolved.conf.d while the
     /// VPN form is in place.
+    ///
+    /// Where the way to the internet is IPv6 only, the server's IPv6 address stands after the other (`follow_ipv6`).
     pub(super) fn conf_content(&self, vpn_dns: bool) -> String {
+        self.written(vpn_dns, self.only_ipv6.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn written(&self, vpn_dns: bool, only_ipv6: bool) -> String {
+        let six = self.ipv6_address().filter(|_| only_ipv6).map(|ip| format!(" {ip}#{}", self.tls_name)).unwrap_or_default();
         format!(
-            "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\n{}FallbackDNS=\nDNSSEC=allow-downgrade\nLLMNR=no\nMulticastDNS=no\n",
+            "[Resolve]\nDNS={}#{}{six}\nDNSOverTLS=yes\n{}FallbackDNS=\nDNSSEC=allow-downgrade\nLLMNR=no\nMulticastDNS=no\n",
             self.server, self.tls_name, if vpn_dns { "Domains=\n" } else { "Domains=~.\n" }
         )
+    }
+
+    /// Which of our forms this is: (for a VPN's or a network's own DNS, with the IPv6 address). None when it is not ours.
+    fn form(&self, conf: &str) -> Option<(bool, bool)> {
+        [(false, false), (true, false), (false, true), (true, true)].into_iter().find(|(vpn, six)| conf == self.written(*vpn, *six))
+    }
+
+    /// The IPv6 address of Nizho's own server. None for a server somebody wrote into nizhod.toml: that stays the only one.
+    fn ipv6_address(&self) -> Option<&'static str> {
+        ((self.server.as_str(), self.tls_name.as_str()) == (USUAL.0, USUAL.1)).then_some(USUAL.2)
+    }
+
+    /// The address that can be connected to on this network.
+    fn address(&self) -> String {
+        self.ipv6_address().filter(|_| self.only_ipv6.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(&self.server).into()
+    }
+
+    /// Whether the server's IPv6 address belongs into the resolver file: only while the computer has a way out over IPv6
+    /// and none over IPv4. `follow_vpn` then writes it.
+    ///
+    /// It is not there all the time. The resolver takes the next server after any broken connection, and stays with it
+    /// (dns_transaction_retry() in resolved-dns-transaction.c, systemd 259). Without a way out that costs nothing, as connecting fails at once.
+    /// But many networks give IPv6 addresses and lead nowhere, and there it waits up to 10 seconds
+    /// before it goes back.
+    ///
+    /// A network often has IPv6 a moment before IPv4, so IPv4 gets `ipv4_wait` to come. Without any way out nothing changes.
+    async fn follow_ipv6(&self, tools: &Tools<'_>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.ipv6_address().is_none() { return; }
+        let begun = Instant::now();
+        loop {
+            match ways_out(tools.routes) {
+                (false, true) if !self.only_ipv6.load(SeqCst) && begun.elapsed() < self.ipv4_wait => tokio::time::sleep(Duration::from_millis(250)).await,
+                (false, false) => return,
+                (four, _) => return self.only_ipv6.store(!four, SeqCst),
+            }
+        }
     }
 
     /// Makes the running resolver read its file again and returns its status after that.
@@ -919,7 +971,8 @@ impl DnsEnforcer {
         let current = std::fs::read_to_string(tools.conf).ok();
         let mut text = text;
         let mut changed = false;
-        if conf_needs_switch(current.as_deref(), &self.conf_content(false), &self.conf_content(true), want) {
+        // Ours and written for another case. A missing or foreign file is not switched here: `enforce` writes it.
+        if current.as_deref().is_some_and(|c| self.form(c).is_some() && c != self.conf_content(want)) {
             let switched = match super::write_whole(tools.conf, &self.conf_content(want)) {
                 Ok(()) => self.resync(tools, want, text.clone()).await.ok(),
                 Err(_) => None,
@@ -1269,6 +1322,7 @@ impl DnsEnforcer {
     /// VPN's DNS coming into use or going. Returns the reading and whether one of our two
     /// resolver files is in place.
     async fn check(&self, tools: &Tools<'_>, stub: bool, text: String) -> (Reading, bool) {
+        self.follow_ipv6(tools).await;
         let networks = saved_networks(tools.nmcli, &text, tools.sys).await;
         let text = self.use_chosen_servers(tools, text, &networks).await;
         let (vpn, text) = self.follow_vpn(tools, text, &networks).await;
@@ -1276,7 +1330,7 @@ impl DnsEnforcer {
         self.note_own_names(&own);
         let text = self.drop_announced(tools, text, &networks).await;
         let conf = std::fs::read_to_string(tools.conf).unwrap_or_default();
-        let (normal, vpn_form) = (conf == self.conf_content(false), conf == self.conf_content(true));
+        let (normal, vpn_form) = self.form(&conf).map_or((false, false), |(vpn, _)| (!vpn, vpn));
         if normal || vpn_form { self.file_seen.store(true, std::sync::atomic::Ordering::SeqCst); }
         // A VPN device left behind without a link says nothing about where names go. Only
         // such a device is taken out: a network that drops for a moment is back a second later.
@@ -1426,16 +1480,6 @@ fn system_tools() -> Tools<'static> {
         routes: Path::new("/proc/net"),
         ip: "ip",
         endings: Path::new(endings::LIST),
-    }
-}
-
-/// True when the resolver file is ours (one of the two forms) and written for the other case.
-/// A missing or foreign file is not switched here: `enforce` writes it.
-fn conf_needs_switch(current: Option<&str>, normal: &str, vpn: &str, want_vpn: bool) -> bool {
-    match current {
-        Some(c) if c == normal => want_vpn,
-        Some(c) if c == vpn => !want_vpn,
-        _ => false,
     }
 }
 
@@ -1756,6 +1800,14 @@ fn deciding(tools: &Tools<'_>, resolvectl: &str, networks: &[Network]) -> Option
     carries_traffic(tools.routes, &devs).or_else(up)
 }
 
+/// Whether there is a default route for IPv4 and one for IPv6. A route of `lo` is the kernel's "no way there".
+fn ways_out(proc_net: &Path) -> (bool, bool) {
+    let any = |file: &str, is: fn(&[&str]) -> bool| std::fs::read_to_string(proc_net.join(file)).unwrap_or_default().lines()
+        .any(|l| is(&l.split_whitespace().collect::<Vec<_>>()));
+    (any("route", |f| f.len() >= 8 && f[1] == "00000000" && f[7] == "00000000" && f[0] != "lo"),
+     any("ipv6_route", |f| f.len() == 10 && f[0].bytes().all(|b| b == b'0') && f[1] == "00" && f[9] != "lo"))
+}
+
 /// The device among `devs` with the kernel's preferred way out: the default route with the lowest
 /// metric, of IPv4, or of IPv6 where none of them has one. A VPN's route is not among them.
 fn carries_traffic(proc_net: &Path, devs: &[&str]) -> Option<String> {
@@ -2067,8 +2119,10 @@ impl AsyncEnforcer for DnsEnforcer {
     fn name(&self) -> &'static str { "dns" }
 
     async fn enforce(&self) -> Result<(), NizhodError> {
-        let expected = self.conf_content(self.vpn_mode.load(std::sync::atomic::Ordering::SeqCst));
         let before = std::fs::read_to_string(RESOLVED_CONF).ok();
+        // With the IPv6 address, from an earlier run: the resolver is not restarted for it, the check decides.
+        if before.as_deref().and_then(|b| self.form(b)).is_some_and(|(_, six)| six) { self.only_ipv6.store(true, std::sync::atomic::Ordering::SeqCst); }
+        let expected = self.conf_content(self.vpn_mode.load(std::sync::atomic::Ordering::SeqCst));
         let changed = before.as_ref() != Some(&expected);
         std::fs::create_dir_all("/etc/systemd/resolved.conf.d")?;
         if changed { super::write_whole(Path::new(RESOLVED_CONF), &expected)?; }
@@ -2154,11 +2208,10 @@ impl AsyncEnforcer for DnsEnforcer {
 }
 
 impl DnsEnforcer {
-    /// The status, when the resolver answered and `conf` is one of our two files.
+    /// The status, when the resolver answered and `conf` is one of our files.
     fn finding_with(&self, conf: &str) -> Option<String> {
         let status = self.last_status.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
-        let ours = conf == self.conf_content(false) || conf == self.conf_content(true);
-        (ours && status != DnsStatus::Error).then(|| format!("{status:?}"))
+        (self.form(conf).is_some() && status != DnsStatus::Error).then(|| format!("{status:?}"))
     }
 }
 
@@ -2861,13 +2914,84 @@ mod tests {
         for form in [&normal, &vpn] {
             assert!(form.starts_with("[Resolve]\n") && form.contains("\nLLMNR=no\nMulticastDNS=no\n"), "both announce nothing in both forms: {form}");
         }
-        // Ours and written for the other case: switched. Missing or someone else's: left to enforce.
-        assert!(conf_needs_switch(Some(&normal), &normal, &vpn, true));
-        assert!(conf_needs_switch(Some(&vpn), &normal, &vpn, false));
-        assert!(!conf_needs_switch(Some(&normal), &normal, &vpn, false));
-        assert!(!conf_needs_switch(Some(&vpn), &normal, &vpn, true));
-        assert!(!conf_needs_switch(None, &normal, &vpn, true));
-        assert!(!conf_needs_switch(Some("[Resolve]\nDNS=192.0.2.1\n"), &normal, &vpn, true));
+        // Ours, and which: what is not is left to enforce.
+        assert_eq!((e.form(&normal), e.form(&vpn)), (Some((false, false)), Some((true, false))));
+        assert_eq!((e.form("[Resolve]\nDNS=192.0.2.1\n"), e.form("")), (None, None));
+    }
+
+    impl ResolvedBench {
+        /// Default routes as in /proc/net, and the kernel's own entry that says there is none.
+        fn ways(&self, four: bool, six: bool) {
+            let zero = "0".repeat(32);
+            std::fs::write(self.dir.join("route"), format!("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nwlp2s0\t0032A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n{}",
+                if four { "wlp2s0\t00000000\t0132A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n" } else { "" })).unwrap();
+            std::fs::write(self.dir.join("ipv6_route"), format!("{}{zero} 00 {zero} 00 {zero} ffffffff 00000001 00000000 00200200       lo\n",
+                if six { format!("{zero} 00 {zero} 00 fe800000000000000000000000000001 00000258 00000001 00000000 00000003   wlp2s0\n") } else { String::new() })).unwrap();
+        }
+        fn file(&self) -> String { std::fs::read_to_string(&self.conf).unwrap() }
+    }
+    const BOTH: &str = "\nDNS=9.9.9.9#dns.quad9.net 2620:fe::fe#dns.quad9.net\n";
+    const FOUR: &str = "\nDNS=9.9.9.9#dns.quad9.net\n";
+
+    /// Seen on 30 December 2026: on a network with IPv6 only, the resolver had only an IPv4 address to ask.
+    #[tokio::test]
+    async fn on_a_network_with_ipv6_only_the_server_has_its_ipv6_address_too() {
+        let mut b = ResolvedBench::new("six");
+        b.e.ipv4_wait = Duration::ZERO;
+        let nm = vpn_and_wifi("-1 (default)");
+        assert!(include_str!("../../99-nizhod-dot.conf").contains(FOUR), "the shipped file");
+        for (four, six, file, address, reloads) in [
+            (true, true, FOUR, "9.9.9.9", 0), (true, false, FOUR, "9.9.9.9", 0),
+            (false, true, BOTH, "2620:fe::fe", 1), (false, true, BOTH, "2620:fe::fe", 0),
+            // The network is gone for a moment: nothing is written for that.
+            (false, false, BOTH, "2620:fe::fe", 0),
+            // Another network, where IPv6 can lead nowhere.
+            (true, true, FOUR, "9.9.9.9", 1), (false, false, FOUR, "9.9.9.9", 0),
+        ] {
+            b.ways(four, six);
+            let _ = std::fs::remove_file(b.dir.join("calls"));
+            assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted, "{four} {six}");
+            assert!(b.file().contains(file), "{four} {six}: {}", b.file());
+            assert_eq!(b.systemctl_calls(), vec!["reload-or-restart systemd-resolved"; reloads], "{four} {six}");
+            assert_eq!(b.e.address(), address, "what the test connection goes to");
+            assert!(b.e.finding_with(&b.file()).is_none_or(|f| f == "Encrypted"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ipv6_address_stays_with_a_vpn_and_never_joins_another_server() {
+        let mut b = ResolvedBench::office("sixvpn", "");
+        b.e.ipv4_wait = Duration::ZERO;
+        b.ways(false, true);
+        let nm = vpn_and_wifi("-1 (default)");
+        b.links(&format!("{WIFI_STRICT}{VPN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert!(b.file().contains(BOTH) && b.file().contains("\nDomains=\n"));
+        b.links(WIFI_STRICT);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted);
+        assert!(b.file().contains(BOTH) && b.file().contains("\nDomains=~.\n"));
+        // A file of ours from an earlier run or in another form is Nizho's own doing.
+        assert_eq!([(false, true), (true, true)].map(|(v, s)| b.e.form(&b.e.written(v, s))), [Some((false, true)), Some((true, true))]);
+        // A server written into nizhod.toml is the only one, also Quad9's others.
+        for (server, name) in [("192.0.2.1", "dns.example.net"), ("9.9.9.11", "dns11.quad9.net"), ("2620:fe::fe", "dns.quad9.net")] {
+            let mut cfg = Config::default();
+            (cfg.dns.server, cfg.dns.tls_name) = (server.into(), name.into());
+            let e = DnsEnforcer::with_log(&cfg, Arc::new(|_, _, _| {}));
+            e.only_ipv6.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(e.conf_content(false).contains(&format!("\nDNS={server}#{name}\n")));
+            assert_eq!(e.address(), server);
+        }
+    }
+
+    #[tokio::test]
+    async fn ipv4_that_comes_a_moment_after_ipv6_is_waited_for() {
+        let mut b = ResolvedBench::new("sixfirst");
+        b.e.ipv4_wait = Duration::from_secs(20);
+        b.ways(false, true);
+        let nm = vpn_and_wifi("-1 (default)");
+        let later = async { tokio::time::sleep(Duration::from_millis(600)).await; b.ways(true, true); };
+        let (status, ()) = tokio::join!(b.check(nm.path()), later);
+        assert!(status == DnsStatus::Encrypted && b.file().contains(FOUR) && b.systemctl_calls().is_empty());
     }
 
     #[test]

@@ -198,6 +198,9 @@ exactly that: we haven't tried it.
   for up to a minute. OpenVPN profiles that name their domains only with `DOMAIN-ROUTE` do not work with this:
   NetworkManager ignores it. Type the domain into the connection's search domains. Tried in a closed test network, not
   yet in a VM or with a company's VPN.
+- **DNS on IPv6-only networks.** Where a network has no IPv4, `nizhod` also sets Quad9's IPv6 address, about 3 seconds after
+  connecting. Sites that have only IPv4 may still not load there, because Nizho does not use the network's own DNS server,
+  which would help there. Tried in a closed test network, not on a real one.
 - **Your own choices stay.** A DNS server you type into a network's settings, with that
   network's automatic DNS off, is used at once and is the only one asked there. A VPN with
   its own DNS server for all names comes first while it is on. A name an administrator gives this computer

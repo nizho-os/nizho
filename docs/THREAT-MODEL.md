@@ -398,13 +398,22 @@ Nizho does not set it again.
   (DHCP, router advertisement), also one as large as `com`, and NetworkManager hands them to the resolver, which
   then asks the network's own server for every name under them. nizhod takes them off again, except those saved
   in the connection's own settings and private endings that no public name has (`lan`, `home`, `corp`, `internal`,
-  `intranet`, `private`, `home.arpa`), which stay with the network unless a VPN that is on claims the same one. That is about a second after the network connects or announces something new,
+  `intranet`, `private`, `home.arpa`), which stay with the network unless a VPN that is on claims the same one. That is about a second after the network connects or announces something new, or up to 4 where the network gives IPv6 before IPv4,
   and up to 60 seconds when the message about it does not arrive. Mobile broadband and PPPoE are meant to be
   handled the same way but were not tried. Until then such a server gets
   these names if it takes DNS over TLS with a certificate valid for its address; otherwise they are not found. Tried on
   29 December 2026 with NetworkManager 1.58 and systemd-resolved 261 in a closed test network, not on a real one: with a
   network that announced `com` every 2 seconds, its server got 120 of 120 names before this change and 5 of 120 after it. Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
+- **DNS on a network with IPv6 only:** the DNS server is Quad9 at `9.9.9.9`. While the computer has a default route
+  for IPv6 and none for IPv4, nizhod adds Quad9's IPv6 address, `2620:fe::fe`, with the same certificate name and DNS-over-TLS. It
+  waits 3 seconds for IPv4 first, as many networks bring it a moment later, and takes the address out again when there is
+  IPv4. A server written into `nizhod.toml` stays the only one. The address is not there all the time: on networks
+  whose IPv6 leads nowhere, the resolver would wait for it after each broken connection (8 seconds in a test). On such an
+  IPv6-only network, sites that have only IPv4 need a translation (NAT64). The network's own DNS server would give the
+  addresses for that (DNS64). Quad9's list of services names none, so these sites do not load unless the computer has a
+  translated IPv4 way out (464XLAT); then `9.9.9.9` is asked as usual. A phone hotspot normally gives IPv4 and is not
+  affected. Tried on 30 December 2026 in a closed test network, not on a real one; NAT64 was not tried.
 - **DNS on a network you allowed:** "Allow on this network only" saves two things in the
   network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network
   is in use, nizhod writes its resolver setting with an empty domain list, as with a VPN

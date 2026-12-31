@@ -56,6 +56,8 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   inside the VPN, without DNS encryption unless its server offers it, and Settings lists the domains. All other names
   go where they went before. A VPN that claims a public ending such as `com` is not asked without encryption. Tried in
   a closed test network, not yet in a Nizho image or with a company's VPN.
+- On a network that has only IPv6, Quad9 is asked at its IPv6 address, so names are found there. Tried in a closed test
+  network, not on a real one.
 - Settings names the ports that another program opened in the firewall, and asks if they stay open. It can't tell
   which app uses them. Tested with stand-ins, not yet tried in a Nizho image.
 - Crest has pages for Clipboard, Timer, Files, Projects, System and Privacy beside its Home. Tried in hidden
