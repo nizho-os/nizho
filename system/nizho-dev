@@ -465,9 +465,21 @@ def export_bin(ctx, name):
 
 
 def export_app(ctx, app):
-    code, _ = ctx.run(enter(ctx, "distrobox-export", "--app", app))
+    """Export /usr/share/applications/APP.desktop to the menu.
+
+    By its path: a bare name is a text that distrobox-export looks for in every menu entry it can see, the person's own
+    and Flatpak's too. For the same reason entries are taken away by delete_exports and never by its --delete."""
+    file = f"/usr/share/applications/{app}.desktop"
+    code, _ = ctx.run(enter(ctx, "distrobox-export", "--app", file))
     if code != 0:
         raise Fail(TEXT["export_failed"].format(name=app))
+    entry = ctx.apps_dir / f"{NAME}-{app}.desktop"
+    try:  # what was exported becomes the window's class if the entry names none, and that would be the path
+        text = entry.read_text()
+        if f"StartupWMClass={file}\n" in text:
+            entry.write_text(text.replace(f"StartupWMClass={file}\n", f"StartupWMClass={app}\n"))
+    except (OSError, ValueError):
+        pass
 
 
 def made_by_us(path):
@@ -696,8 +708,6 @@ def remove_package(ctx, name):
     if code != 0:
         raise Fail(TEXT["remove_failed"].format(name=name))
     ctx.say("export")
-    for app in info["apps"]:
-        ctx.run(enter(ctx, "distrobox-export", "--app", app, "--delete"))
     delete_exports(ctx, info["commands"], info["apps"])
     del state["packages"][name]
     if name == "code":
@@ -821,11 +831,14 @@ def cmd_vscode(ctx, args):
         if text is not None and not in_container(ctx, "test", "-s", "/etc/yum.repos.d/vscode.repo"):
             raise Fail(TEXT["vscode_failed"])
     ctx.say("export")
-    export_app(ctx, "code")
+    # Its menu entry, and the one that answers vscode: links, for example after a sign-in in the browser.
+    apps = sorted({m.group(1) for f in package_files(ctx, "code") for m in [DESKTOP_FILE.match(f)] if m}) or ["code"]
+    for app in apps:
+        export_app(ctx, app)
     commands = ["code"] if export_bin(ctx, "code") else []
     state = ctx.read_state()
     state["vscode"] = True
-    state["packages"]["code"] = {"commands": commands, "apps": ["code"]}
+    state["packages"]["code"] = {"commands": commands, "apps": apps}
     state["commands"]["code"] = commands
     ctx.write_state(state)
     ctx.say("done")

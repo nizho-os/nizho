@@ -539,7 +539,7 @@ class AddRemoveTest(Prepared):
         self.assertEqual(host.returncode, 0, host.stderr)
         calls = self.env.calls()
         self.assertIn(self.enter("sudo -n dnf install -y foo"), calls)
-        self.assertIn(self.enter("distrobox-export --app foo"), calls)
+        self.assertIn(self.enter("distrobox-export --app /usr/share/applications/foo.desktop"), calls)
         self.assertTrue((self.env.home / ".local/bin/foo").exists())
         self.assertFalse((self.env.home / ".local/bin/python3").exists())
         self.assertEqual(self.env.state()["packages"]["foo"], {"commands": ["foo"], "apps": ["foo"]})
@@ -602,6 +602,24 @@ class AddRemoveTest(Prepared):
         self.assertFalse(desktop.exists())
         self.assertNotIn("foo", self.env.state()["packages"])
         self.assertNotIn("foo", self.env.state()["commands"])
+
+    def test_menu_entries_are_named_by_their_file_and_never_deleted_by_a_search(self):
+        # distrobox-export takes a bare name as text to look for in every menu entry, also the person's own ones, and
+        # with --delete it deletes each one it finds. "code" is in "barcode".
+        self.rpm_files("/usr/bin/foo", "/usr/share/applications/foo.desktop")
+        self.env.run("add", "foo")
+        self.env.run("remove", "foo")
+        exports = [c.split("distrobox-export ")[1] for c in self.env.calls() if "distrobox-export --app" in c]
+        self.assertEqual(exports, ["--app /usr/share/applications/foo.desktop"])
+
+    def test_the_window_class_is_the_name_and_not_the_file(self):
+        self.rpm_files("/usr/share/applications/foo.desktop")
+        entry = self.env.home / ".local/share/applications/nizho-dev-foo.desktop"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("[Desktop Entry]\nExec=distrobox-enter -n nizho-dev\n"
+                         "StartupWMClass=/usr/share/applications/foo.desktop\n")  # as distrobox-export writes it
+        self.assertEqual(self.env.run("add", "foo").returncode, 0)
+        self.assertIn("\nStartupWMClass=foo\n", entry.read_text())
 
     def test_a_command_provided_by_another_package_is_found_through_whatprovides(self):
         self.rpm_files("/usr/bin/foo")
@@ -818,10 +836,10 @@ class VscodeTest(Prepared):
         wanted = [self.enter("sudo -n tee /etc/yum.repos.d/vscode.repo"),
                   self.enter("sudo -n rpm --import https://packages.microsoft.com/keys/microsoft.asc"),
                   self.enter("sudo -n dnf install -y code"),
-                  self.enter("distrobox-export --app code")]
+                  self.enter("distrobox-export --app /usr/share/applications/code.desktop")]
         positions = [calls.index(w) for w in wanted]
         self.assertEqual(positions, sorted(positions))
-        for call in calls:
+        for call in filter(None, calls):  # rpm's --qf ends with a line break
             self.assertTrue(call.startswith(("distrobox enter --no-tty nizho-dev -- ", "podman")), call)
 
     def test_the_repo_file_text_is_exact_and_checks_signatures(self):
@@ -877,6 +895,16 @@ class VscodeTest(Prepared):
         (self.env.dir / "container").unlink()
         self.assertEqual(self.env.run("vscode").returncode, 0)
         self.assertIn(" ".join(CREATE), self.env.calls())
+
+    def test_the_entry_for_vscode_links_comes_and_goes_with_it(self):
+        self.rpm_files("/usr/bin/code", "/usr/share/applications/code-url-handler.desktop", "/usr/share/applications/code.desktop")
+        self.assertEqual(self.env.run("vscode").returncode, 0)
+        self.assertIn(self.enter("distrobox-export --app /usr/share/applications/code-url-handler.desktop"), self.env.calls())
+        entry = self.env.home / ".local/share/applications/nizho-dev-code-url-handler.desktop"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("[Desktop Entry]\nExec=distrobox-enter -n nizho-dev\n")
+        self.assertEqual(self.env.run("remove", "code").returncode, 0)
+        self.assertFalse(entry.exists())
 
     def test_removing_code_clears_the_flag(self):
         self.env.run("vscode")
