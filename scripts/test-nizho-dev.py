@@ -906,6 +906,14 @@ class DnfMappingTest(Prepared):
             self.assertIn(self.enter("sudo -n dnf upgrade -y --refresh"), self.env.calls())
             self.assertEqual(result.stdout.strip().splitlines()[-1], "The system itself is updated in System Updates.")
 
+    def test_upgrade_of_one_package_names_it(self):
+        for words, given in ((["upgrade", "htop"], ["htop"]), (["update", "-y", "htop", "git*"], ["htop", "git*"]), (["up", "-x", "foo", "htop"], ["-x", "foo", "htop"])):
+            with self.subTest(words):
+                self.env.log.write_text("")
+                result = self.env.run("dnf", *words)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(self.enter(" ".join(["sudo -n dnf upgrade -y --refresh", *given])), self.env.calls())
+
     def test_search_runs_in_the_container_when_it_exists(self):
         self.env.run("dnf", "search", "ripgrep")
         self.assertIn(self.enter("dnf search ripgrep"), self.env.calls())

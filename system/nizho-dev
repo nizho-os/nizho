@@ -1265,10 +1265,10 @@ def cmd_list(ctx, args):
     return OK
 
 
-def update_container(ctx, options=()):
+def update_container(ctx, more=()):
     ensure_container(ctx)
     ctx.say("packages", text=TEXT["updating"])
-    code, _ = dnf_in_container(ctx, "upgrade", "-y", "--refresh", *options)
+    code, _ = dnf_in_container(ctx, "upgrade", "-y", "--refresh", *more)
     if code != 0:
         raise Fail(TEXT["update_failed"])
     ctx.say("done")
@@ -1392,7 +1392,7 @@ def cmd_dnf(ctx, args):
     if verb in UPDATE_VERBS:
         options = [o for o in options_for_change(options) if o != "--refresh"]
         if ctx.container_exists():
-            update_container(ctx, options)
+            update_container(ctx, options + names)
         print(TEXT["system_updates"])
         return OK
     if verb in SYSTEM_UPGRADE_VERBS:

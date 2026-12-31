@@ -98,7 +98,7 @@ Nothing asks you to confirm.
 | `install`, `in`, `reinstall`, `localinstall` | Added to the container, like `nizho-dev add`. |
 | `group install`, or a name starting with `@` | Installed into the container as a group. Not tracked for `remove`. |
 | `remove`, `rm`, `erase` | Removed from the container if it is there. Otherwise a one-line explanation. |
-| `upgrade`, `update`, `up` | The container is updated, if there is one. The system itself updates through System Updates. |
+| `upgrade`, `update`, `up` | The container is updated, if there is one; with package names, only those and what they need. The system itself updates through System Updates. |
 | `search`, `info`, `list`, `provides`, `repoquery` | Run in the container if it exists, else on the host. |
 | `copr enable`, `config-manager`, `builddep`, `module enable` | The container is made if needed, and the command runs there. |
 | `--help`, `-h`, `--version`, `help` | The host's own dnf answers. |
