@@ -155,6 +155,12 @@ class Env:
         return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], env=env, capture_output=True,
                               text=True, stdin=subprocess.DEVNULL, timeout=timeout)
 
+    def start(self, *args):
+        env = {"PATH": f"{self.bin}:{self.hostbin}", "HOME": str(self.home), "FAKE_LOG": str(self.log), "FAKE_DIR": str(self.dir),
+               "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file")}
+        return subprocess.Popen([sys.executable, "-I", str(SCRIPT), *args], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
     def calls(self):
         return [line.replace(str(self.bin) + "/", "") for line in self.log.read_text().splitlines()]
 
@@ -995,6 +1001,19 @@ class DnfMappingTest(Prepared):
             for words in (["--version"], ["install", "--help"], ["check-update"], ["history"], ["repoinfo"]):
                 with self.subTest(words):
                     self.assertEqual(self.env.run("dnf", *words, timeout=10).returncode, 0)
+
+    def test_a_reader_that_goes_away_is_no_error(self):
+        # dnf search x | head -1: head ends after one line, and the rest goes to nobody.
+        (self.env.bin / "distrobox").write_text("#!/bin/sh\ni=0; while [ $i -lt 20000 ]; do echo \"line $i\"; i=$((i+1)); done; : > \"$FAKE_DIR/whole\"\n")
+        for words in (["search", "x"], ["update"]):
+            with self.subTest(words):
+                (self.env.dir / "whole").unlink(missing_ok=True)
+                with self.env.start("dnf", *words) as process:
+                    process.stdout.readline()
+                    process.stdout.close()
+                    said = process.stderr.read()
+                self.assertEqual((process.returncode, said), (0, ""))
+                self.assertTrue((self.env.dir / "whole").exists(), "a change is not cut off in the middle")
 
     def test_a_dry_run_changes_nothing(self):
         # -y is always added, so an option that says "only try it" must not be dropped.

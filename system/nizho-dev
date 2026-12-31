@@ -248,6 +248,13 @@ class Fail(Exception):
         self.code = code
 
 
+def nobody_reads():
+    """The program behind the pipe has ended: what is still said goes nowhere, and Python has nothing to complain about."""
+    nowhere = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(nowhere, sys.stdout.fileno())
+    os.close(nowhere)
+
+
 class Context:
     """Everything that depends on the environment, so tests can replace it."""
 
@@ -318,8 +325,11 @@ class Context:
         last = ""
         for line in self.child.stdout:
             if log:
-                sys.stdout.write(line)
-                sys.stdout.flush()
+                try:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                except BrokenPipeError:
+                    nobody_reads()  # dnf search x | head: what runs is not cut off
             self.lines.append(line.rstrip("\n"))
             if line.strip():
                 last = line.strip()
@@ -1514,10 +1524,15 @@ def main(argv=None):
         if lock:
             refuse_root_or_container(ctx)
             one_at_a_time(ctx, *lock)
-        return COMMANDS[args.command](ctx, args)
+        code = COMMANDS[args.command](ctx, args)
+        sys.stdout.flush()
+        return code
     except Fail as failure:
         print(str(failure), file=sys.stderr)
         return failure.code
+    except BrokenPipeError:
+        nobody_reads()
+        return FAILED
 
 
 if __name__ == "__main__":
