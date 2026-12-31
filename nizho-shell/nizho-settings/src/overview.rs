@@ -1500,7 +1500,8 @@ mod tests {
         seen(true);
         spin(100);
         assert_eq!(machine.reads.load(SeqCst), 1, "saying it twice read twice");
-        assert!(spin(1200) > 0, "the clock runs while the window is seen");
+        // GLib may let a clock of whole seconds start up to a second late.
+        assert!((0..8).any(|_| spin(500) > 0), "the clock runs while the window is seen");
 
         // Hidden while the value changes: nothing is done; back: the new value at once.
         seen(false);
