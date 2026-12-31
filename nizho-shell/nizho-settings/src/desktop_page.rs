@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +14,7 @@ use crate::bar::{self, Bar};
 use crate::desktop;
 use crate::paged::{Content, Mode, Paged};
 use crate::parts;
+use crate::projects::{self, Refused};
 
 /// One setting that is on or off. `get` reads what is set; `set` is true when the change worked.
 #[derive(Clone)]
@@ -44,12 +46,26 @@ pub struct Rest {
     pub set: Arc<dyn Fn(bool) -> bool + Send + Sync>,
 }
 
+/// The folders on Crest's Projects page.
+#[derive(Clone)]
+pub struct Projects {
+    pub folders: Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
+    pub add: Arc<dyn Fn(&Path) -> Result<(), Refused> + Send + Sync>,
+    /// True when the folder is out of the list.
+    pub remove: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+    /// Asks the person for a folder and hands it over; nothing when they changed their mind.
+    pub choose: Rc<dyn Fn(&gtk4::Widget, Box<dyn FnOnce(PathBuf)>)>,
+}
+
 pub struct Desktop {
     pub top_bar: Option<TopBar>,
     pub rest: Option<Rest>,
     pub programs: Vec<Switch>,
     /// None where there is no Crest.
     pub crest: Option<Switch>,
+    /// What Crest's pages show, beside the switch; it stays when Crest is off.
+    pub copied: Option<Switch>,
+    pub projects: Option<Projects>,
     pub helpers: Vec<Switch>,
     /// Opens the system's page of keys.
     pub change_key: Rc<dyn Fn()>,
@@ -84,6 +100,24 @@ pub fn system(change_key: impl Fn() + 'static) -> Desktop {
             set: Arc::new(move |always| bar::rest_set(&write, always)),
         }
     });
+    let copied = crest.is_some().then(|| {
+        let (read, write) = (places.crest.clone(), places.crest.clone());
+        Switch {
+            title: COPIED,
+            subtitle: COPIED_SUB,
+            get: Arc::new(move || bar::copied_on_home(&std::fs::read_to_string(&read).unwrap_or_default())),
+            set: Arc::new(move |on| bar::copied_on_home_set(&write, on)),
+        }
+    });
+    let projects = crest.is_some().then(|| {
+        let (read, add, remove) = (projects::list_file(), projects::list_file(), projects::list_file());
+        Projects {
+            folders: Arc::new(move || projects::folders(&read)),
+            add: Arc::new(move |folder| projects::add(&add, folder)),
+            remove: Arc::new(move |folder| projects::remove(&remove, folder)),
+            choose: Rc::new(choose_folder),
+        }
+    });
     let (read, write) = (places.state.clone(), places.clone());
     let top_bar = Some(TopBar {
         now: Arc::new(move || bar::read(&read, &screens())),
@@ -93,7 +127,17 @@ pub fn system(change_key: impl Fn() + 'static) -> Desktop {
         dots: Arc::new(|| desktop::AUTOSTARTS.first().is_some_and(desktop::is_on)),
         watch: Some(places.state),
     });
-    Desktop { top_bar, rest, programs, crest, helpers, change_key: Rc::new(change_key) }
+    Desktop { top_bar, rest, programs, crest, copied, projects, helpers, change_key: Rc::new(change_key) }
+}
+
+fn choose_folder(from: &gtk4::Widget, then: Box<dyn FnOnce(PathBuf)>) {
+    let dialog = gtk4::FileDialog::builder().title("Choose a project folder").accept_label("Add").initial_folder(&gio::File::for_path(glib::home_dir())).build();
+    let window = from.root().and_downcast::<gtk4::Window>();
+    dialog.select_folder(window.as_ref(), gio::Cancellable::NONE, move |chosen| {
+        if let Some(path) = chosen.ok().and_then(|f| f.path()) {
+            then(path);
+        }
+    });
 }
 
 /// The names of the screens, as the bars know them.
@@ -110,15 +154,20 @@ fn screens() -> Vec<String> {
 type Failed = Rc<RefCell<HashSet<&'static str>>>;
 
 fn problem(still: &str) -> gtk4::Box {
+    problem_saying("Couldn\u{2019}t change this.", &format!("It is still {still}. Try again."))
+}
+
+/// What is so, in bold, and what to do next, which may be nothing.
+fn problem_saying(what: &str, next: &str) -> gtk4::Box {
     let line = gtk4::Box::new(Orientation::Horizontal, 8);
     line.set_margin_top(6);
     let sign = parts::icon("warning-circle", 16, "ic-warn");
     sign.set_valign(gtk4::Align::Start);
     sign.set_margin_top(2);
     line.append(&sign);
-    let (what, next) = ("Couldn\u{2019}t change this.", format!("It is still {still}. Try again."));
-    let words = parts::paragraph(&format!("{what} {next}"), "pg-text");
-    words.set_markup(&format!("<b>{what}</b> {next}"));
+    let said = format!("{what} {next}");
+    let words = parts::paragraph(said.trim_end(), "pg-text");
+    words.set_markup(format!("<b>{what}</b> {next}").trim_end());
     line.append(&words);
     line
 }
@@ -153,9 +202,7 @@ fn row(item: &Switch, failed: &Failed, height: i32, after: &After) -> parts::Fac
             // The switch shows what is now set, not what was asked.
             let now = (item.get)();
             // Said under the description, which stays.
-            while words.observe_children().n_items() > 2 {
-                if let Some(old) = words.last_child() { words.remove(&old); }
-            }
+            clear_said(&words);
             if !ok || now != want {
                 failed.borrow_mut().insert(item.title);
                 words.append(&problem(if now { "on" } else { "off" }));
@@ -211,6 +258,10 @@ const DOTS_MOVE: &str = " Camera and microphone dots move to the top middle.";
 const PLAYING: &str = "Only while something plays";
 const ALWAYS: &str = "Always";
 const ALWAYS_SUB: &str = "A thin line when nothing plays.";
+pub const COPIED: &str = "Copied items on Home";
+pub const COPIED_SUB: &str = "The last thing you copied, on Crest\u{2019}s first page. People who see your screen can see it too.";
+const PROJECTS: &str = "Projects";
+const PROJECTS_SUB: &str = "Commits, and what is still to commit or push. Crest reads these folders each time it opens.";
 
 /// What the bars do when it is neither of the two choices.
 fn other(bar: Bar) -> &'static str {
@@ -294,7 +345,87 @@ fn top_bar(state: &TopBar, height: i32, after: &After) -> Option<gtk4::Widget> {
     Some(group.upcast())
 }
 
-/// The Crest switch and, under it, when Crest is there.
+/// What is under a row's words since the last try goes away.
+fn clear_said(words: &gtk4::Box) {
+    while words.observe_children().n_items() > 2 {
+        if let Some(old) = words.last_child() { words.remove(&old); }
+    }
+}
+
+const FOLDER: &str = "project:";
+
+/// Under the row "Projects", at the end of its list: a row for each folder, with a button that takes it out.
+fn folder_rows(state: &Projects, list: &gtk4::ListBox, words: &gtk4::Box, add: &gtk4::Button, height: i32) {
+    while let Some(row) = list.last_child().filter(|r| r.widget_name().starts_with(FOLDER)) {
+        list.remove(&row);
+    }
+    let home = glib::home_dir();
+    for folder in (state.folders)() {
+        let (name, place) = projects::shown(&folder, &home);
+        let out = parts::icon_button("x", &format!("Take {name} out of Crest"));
+        out.set_widget_name(&format!("{}{FOLDER}{}", parts::KEEP, folder.display()));
+        let (line, _) = parts::words_and_end(&name, &place, Some(out.upcast_ref()));
+        line.set_spacing(16);
+        line.prepend(&parts::icon("folder-simple", 20, "ic"));
+        line.set_height_request(height);
+        let row = gtk4::ListBoxRow::builder().activatable(false).selectable(false).focusable(false).child(&line).build();
+        row.set_widget_name(&format!("{FOLDER}{}", folder.display()));
+        list.append(&row);
+        let (state, list, words, add) = (state.clone(), list.downgrade(), words.downgrade(), add.downgrade());
+        out.connect_clicked(move |button| {
+            let (Some(list), Some(words), Some(add)) = (list.upgrade(), words.upgrade(), add.upgrade()) else { return };
+            button.set_sensitive(false);
+            let (state, folder, name) = (state.clone(), folder.clone(), name.clone());
+            glib::spawn_future_local(async move {
+                let (remove, gone) = (state.remove.clone(), folder.clone());
+                let ok = gio::spawn_blocking(move || remove(&gone)).await.unwrap_or(false);
+                clear_said(&words);
+                if ok {
+                    nizho_shell_common::announce(&add, &format!("{name} is out of Crest."));
+                } else {
+                    words.append(&problem_saying("Couldn\u{2019}t take this folder out.", "Try again."));
+                }
+                // The row with the button goes, so the keyboard moves to what is left.
+                add.grab_focus();
+                folder_rows(&state, &list, &words, &add, height);
+            });
+        });
+    }
+}
+
+/// The row "Projects": its button, and the words that something can be said under.
+fn projects_row(height: i32) -> (parts::Fact, gtk4::Box, gtk4::Button) {
+    let add = parts::button("Add a folder", parts::Kind::Quiet, None);
+    add.add_css_class("pg");
+    add.set_widget_name(&format!("{}add-project", parts::KEEP));
+    add.update_property(&[gtk4::accessible::Property::Description(PROJECTS_SUB)]);
+    let (line, words) = parts::words_and_end(PROJECTS, PROJECTS_SUB, Some(add.upcast_ref()));
+    (parts::custom(line, height), words, add)
+}
+
+fn connect_projects(state: &Projects, list: &gtk4::ListBox, words: &gtk4::Box, add: &gtk4::Button, height: i32) {
+    folder_rows(state, list, words, add, height);
+    let (state, list, words) = (state.clone(), list.downgrade(), words.downgrade());
+    add.connect_clicked(move |add| {
+        let (state, list, words, button) = (state.clone(), list.clone(), words.clone(), add.downgrade());
+        (state.choose.clone())(add.upcast_ref(), Box::new(move |folder| {
+            glib::spawn_future_local(async move {
+                let write = state.add.clone();
+                let answer = gio::spawn_blocking(move || write(&folder)).await.unwrap_or(Err(Refused::Failed));
+                let (Some(list), Some(words), Some(add)) = (list.upgrade(), words.upgrade(), button.upgrade()) else { return };
+                clear_said(&words);
+                if let Err(why) = answer {
+                    let (what, next) = why.words();
+                    words.append(&problem_saying(what, next));
+                    nizho_shell_common::announce(&add, format!("{what} {next}").trim_end());
+                }
+                folder_rows(&state, &list, &words, &add, height);
+            });
+        }));
+    });
+}
+
+/// The Crest switch and, under it, when Crest is there and what its pages show.
 fn crest(state: &Desktop, failed: &Failed, height: i32, after: &After) -> Option<gtk4::Widget> {
     let item = state.crest.as_ref()?;
     let mut rows = vec![row(item, failed, height, after)];
@@ -336,7 +467,19 @@ fn crest(state: &Desktop, failed: &Failed, height: i32, after: &After) -> Option
         rows.push(first);
         rows.push(second);
     }
+    if let Some(copied) = &state.copied {
+        rows.push(row(copied, failed, height, after));
+    }
+    // Last in its group: the folders come under it.
+    let projects = state.projects.as_ref().map(|state| (state, projects_row(height)));
+    let projects = projects.map(|(state, (fact, words, add))| {
+        rows.push(fact);
+        (state, words, add)
+    });
     let group = parts::settings("Crest", rows);
+    if let (Some((state, words, add)), Some(list)) = (projects, group.last_child().and_downcast::<gtk4::ListBox>()) {
+        connect_projects(state, &list, &words, &add, height);
+    }
     group.append(&note);
     Some(group.upcast())
 }
@@ -459,7 +602,7 @@ mod tests {
         let value = Arc::new(AtomicBool::new(true));
         let read = value.clone();
         let item = Switch { title: "Format wheel", subtitle: "A description.", get: Arc::new(move || read.load(Ordering::SeqCst)), set: Arc::new(|_| false) };
-        let paged = page(Desktop { top_bar: None, rest: None, programs: vec![item], crest: None, helpers: vec![], change_key: Rc::new(|| {}) });
+        let paged = page(Desktop { top_bar: None, rest: None, programs: vec![item], crest: None, copied: None, projects: None, helpers: vec![], change_key: Rc::new(|| {}) });
         let window = gtk4::Window::builder().default_width(960).default_height(700).child(paged.widget()).build();
         window.present();
         settle();
@@ -516,7 +659,7 @@ mod tests {
             Rest { always: Arc::new(move || read.load(Ordering::SeqCst)), set: Arc::new(move |v| { write.store(v, Ordering::SeqCst); true }) }
         };
         let crest = Switch { title: "Show Crest", subtitle: "A description.", get: Arc::new(|| true), set: Arc::new(|_| true) };
-        let paged = page(Desktop { top_bar: Some(top), rest: Some(rest), programs: vec![], crest: Some(crest), helpers: vec![], change_key: Rc::new(|| {}) });
+        let paged = page(Desktop { top_bar: Some(top), rest: Some(rest), programs: vec![], crest: Some(crest), copied: None, projects: None, helpers: vec![], change_key: Rc::new(|| {}) });
         let window = gtk4::Window::builder().default_width(960).default_height(700).child(paged.widget()).build();
         window.present();
         settle();
@@ -547,7 +690,7 @@ mod tests {
         libadwaita::init().expect("GTK display for the page test");
         let rest = Rest { always: Arc::new(|| false), set: Arc::new(|_| false) };
         let crest = Switch { title: "Show Crest", subtitle: "A description.", get: Arc::new(|| true), set: Arc::new(|_| true) };
-        let paged = page(Desktop { top_bar: None, rest: Some(rest), programs: vec![], crest: Some(crest), helpers: vec![], change_key: Rc::new(|| {}) });
+        let paged = page(Desktop { top_bar: None, rest: Some(rest), programs: vec![], crest: Some(crest), copied: None, projects: None, helpers: vec![], change_key: Rc::new(|| {}) });
         let window = gtk4::Window::builder().default_width(960).default_height(700).child(paged.widget()).build();
         window.present();
         settle();
@@ -567,7 +710,7 @@ mod tests {
     fn a_setting_made_in_plasma_is_shown_and_neither_choice_is_marked() {
         libadwaita::init().expect("GTK display for the page test");
         let top = TopBar { now: Arc::new(|| Some(Bar::AutoHide)), set: Arc::new(|_, _| panic!("nothing may be asked for")), opens_crest: Arc::new(|| false), dots: Arc::new(|| false), watch: None };
-        let paged = page(Desktop { top_bar: Some(top), rest: None, programs: vec![], crest: None, helpers: vec![], change_key: Rc::new(|| {}) });
+        let paged = page(Desktop { top_bar: Some(top), rest: None, programs: vec![], crest: None, copied: None, projects: None, helpers: vec![], change_key: Rc::new(|| {}) });
         let window = gtk4::Window::builder().default_width(960).default_height(700).child(paged.widget()).build();
         window.present();
         settle();
@@ -580,6 +723,76 @@ mod tests {
         let words: Vec<String> = words.iter().map(|w| w.replace('\u{a0}', " ")).collect();
         assert!(words.iter().any(|w| w == "Set to hide in Plasma\u{2019}s panel settings."), "{words:?}");
         assert!(words.iter().any(|w| w == EDGE), "{words:?}");
+        window.destroy();
+    }
+
+    fn buttons(widget: &gtk4::Widget, out: &mut Vec<gtk4::Button>) {
+        if let Some(button) = widget.downcast_ref::<gtk4::Button>().filter(|b| b.is_mapped() && b.widget_name().contains("project")) {
+            out.push(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            buttons(&c, out);
+            child = c.next_sibling();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+    fn project_folders_are_added_and_taken_out_and_a_refusal_is_said() {
+        libadwaita::init().expect("GTK display for the page test");
+        let list = Arc::new(std::sync::Mutex::new(vec![PathBuf::from("/nowhere/kolam")]));
+        let asked = Rc::new(std::cell::RefCell::new(Vec::from(["/nowhere/kolam", "/nowhere/second"])));
+        let (read, add, remove) = (list.clone(), list.clone(), list.clone());
+        let projects = Projects {
+            folders: Arc::new(move || read.lock().unwrap().clone()),
+            add: Arc::new(move |p| {
+                let mut all = add.lock().unwrap();
+                if all.iter().any(|q| q == p) { return Err(Refused::Already); }
+                all.push(p.to_path_buf());
+                Ok(())
+            }),
+            remove: Arc::new(move |p| { remove.lock().unwrap().retain(|q| q != p); true }),
+            choose: Rc::new(move |_, then| then(PathBuf::from(asked.borrow_mut().remove(0)))),
+        };
+        let on = Arc::new(AtomicBool::new(false));
+        let (now, set) = (on.clone(), on.clone());
+        let copied = Switch { title: COPIED, subtitle: COPIED_SUB, get: Arc::new(move || now.load(Ordering::SeqCst)), set: Arc::new(move |v| { set.store(v, Ordering::SeqCst); true }) };
+        // Crest is off: what its pages show can still be set
+        let crest = Switch { title: "Show Crest", subtitle: "A description.", get: Arc::new(|| false), set: Arc::new(|_| true) };
+        let paged = page(Desktop { top_bar: None, rest: None, programs: vec![], crest: Some(crest), copied: Some(copied), projects: Some(projects), helpers: vec![], change_key: Rc::new(|| {}) });
+        let window = gtk4::Window::builder().default_width(960).default_height(700).child(paged.widget()).build();
+        window.present();
+        settle();
+        let words = || { let mut w = Vec::new(); shown(window.upcast_ref(), &mut w); w.iter().map(|w| w.replace('\u{a0}', " ")).collect::<Vec<_>>() };
+        let has = |what: &str| words().iter().any(|w| w == what);
+        let found = || { let mut b = Vec::new(); buttons(window.upcast_ref(), &mut b); b };
+        assert!(has("Copied items on Home") && words().iter().any(|w| w.contains("People who see your screen can see it too.")), "{:?}", words());
+        assert!(has("kolam") && has("/nowhere/kolam"), "{:?}", words());
+
+        let mut all = Vec::new();
+        switches(window.upcast_ref(), &mut all);
+        assert!(!all[1].is_active(), "off at first");
+        all[1].set_active(true);
+        settle();
+        assert!(on.load(Ordering::SeqCst));
+
+        found()[0].emit_clicked();
+        settle();
+        assert!(words().iter().any(|w| w.trim() == "This folder is already in the list."), "{:?}", words());
+        found()[0].emit_clicked();
+        settle();
+        assert!(has("second") && !words().iter().any(|w| w.contains("already")), "said only until the next try: {:?}", words());
+        assert_eq!(found().len(), 3);
+
+        let out = found()[1].clone();
+        assert_eq!(out.tooltip_text().as_deref(), Some("Take kolam out of Crest"));
+        out.grab_focus();
+        out.emit_clicked();
+        settle();
+        assert!(!has("kolam") && has("second"), "{:?}", words());
+        assert_eq!(*list.lock().unwrap(), [PathBuf::from("/nowhere/second")]);
+        assert_eq!(gtk4::prelude::GtkWindowExt::focus(&window).as_ref(), Some(found()[0].upcast_ref()), "the keyboard is not left in nothing");
         window.destroy();
     }
 }

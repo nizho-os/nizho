@@ -26,6 +26,8 @@ mod paged;
 mod parts;
 #[path = "../src/phone.rs"]
 mod phone;
+#[path = "../src/projects.rs"]
+mod projects;
 #[path = "../src/sign_in.rs"]
 mod sign_in;
 #[path = "../src/split.rs"]

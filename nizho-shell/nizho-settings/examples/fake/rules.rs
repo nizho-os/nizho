@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gtk4::prelude::*;
 
 use crate::bar::Bar;
-use crate::desktop_page::{Desktop, Rest, Switch, TopBar};
+use crate::desktop_page::{Desktop, Projects, Rest, Switch, TopBar, COPIED, COPIED_SUB};
 use crate::general_page::{General, Open};
 use crate::{desktop, general, sign_in};
 
@@ -44,7 +44,9 @@ pub fn desktop(refuse: bool) -> Desktop {
     let always = Arc::new(AtomicBool::new(chosen));
     let read = always.clone();
     let rest = Some(Rest { always: Arc::new(move || read.load(Ordering::SeqCst)), set: Arc::new(move |to| { always.store(to, Ordering::SeqCst); true }) });
-    Desktop { top_bar, rest, programs, crest: Some(switch(desktop::CREST_TITLE, desktop::CREST_SUBTITLE, true, true)), helpers, change_key: Rc::new(|| {}) }
+    let copied = Some(switch(COPIED, COPIED_SUB, false, true));
+    let projects = Some(Projects { folders: Arc::new(|| vec!["/nowhere/kolam".into()]), add: Arc::new(|_| Ok(())), remove: Arc::new(|_| true), choose: Rc::new(|_, _| {}) });
+    Desktop { top_bar, rest, programs, crest: Some(switch(desktop::CREST_TITLE, desktop::CREST_SUBTITLE, true, true)), copied, projects, helpers, change_key: Rc::new(|| {}) }
 }
 
 fn open(rows: &[crate::devices::Device]) -> Vec<Open> {

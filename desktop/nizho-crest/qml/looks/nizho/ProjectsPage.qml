@@ -44,7 +44,7 @@ Page {
         else if (current >= upper + shownRows) upper = current - shownRows + 1
     }
 
-    readonly property var failures: ({ missing: "Folder not found", "no-project": "No Git project here", network: "On a network drive",
+    readonly property var failures: ({ missing: "Folder not found", "no-project": "No Git project here", network: "Crest skips this drive",
         "other-account": "Belongs to another account", "too-big": "Too big to read here", unreadable: "Git could not read it" })
     function count(n, one, many, more) { return n + (more ? "+ " : " ") + (n === 1 && !more ? one : many) }
     // the first of these that is true

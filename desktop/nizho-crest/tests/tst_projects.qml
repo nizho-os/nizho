@@ -52,6 +52,7 @@ PageCase {
         mouseClick(page, 300, 60); compare(box.calls.length, 0, "a row that cannot be read opens nothing")
         mouseClick(button("Remove old-site from Crest")); compare(box.calls.join(), "remove /x/old-site"); compare(box.rows.length, 2)
         ;["network", "other-account", "too-big", "unreadable"].forEach(function (s) { box.rows = [row("a", { state: s })]; verify(says(page.failures[s]), s); verify(!says(page.failures[s]).truncated, s); compare(dots().length, 0) })
+        verify(!/network/i.test(page.failures.network), "a Windows disk opened by ntfs-3g and a vault get this state too: " + page.failures.network)
         box.rows = [row("a", { state: "reading", branch: "", days: [] })]; compare(dots().length, 0); verify(says("a")); verify(!says("no branch"))
         verify(!says("Reading"), "most answers come at once"); tryVerify(function () { return !!says("Reading") }, 1000); compare(bars().join("; "), "24,61 58x8"); places(1); apart()
         box.rows = [row("a")]; compare(bars().length, 0); compare(page.slow, false); verify(!says("Reading"))

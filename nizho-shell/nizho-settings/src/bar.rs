@@ -132,32 +132,42 @@ pub fn crest_takes_push() -> bool {
     push_opens(takes, bars)
 }
 
-/// Does Crest's file say Rest=always? Anything else is "only while something plays".
-pub fn rest_always(text: &str) -> bool {
+/// The value of a key in Crest's file; the last one counts, as for Crest.
+fn value<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let mut general = true;
-    let mut always = false;
+    let mut found = None;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
             general = line == "[General]";
         } else if let Some((key, value)) = line.split_once('=') {
-            if general && key.trim() == "Rest" {
-                always = value.trim() == "always";
+            if general && key.trim() == name {
+                found = Some(value.trim());
             }
         }
     }
-    always
+    found
 }
 
-/// The file with Rest set, everything else as it was.
-pub fn rest_with(text: &str, always: bool) -> String {
-    let line = format!("Rest={}", if always { "always" } else { "playing" });
+/// Does Crest's file say Rest=always? Anything else is "only while something plays".
+pub fn rest_always(text: &str) -> bool {
+    value(text, "Rest") == Some("always")
+}
+
+/// Does Crest's first page show the last thing copied? Only when the file says so.
+pub fn copied_on_home(text: &str) -> bool {
+    value(text, "HomeClipboard") == Some("true")
+}
+
+/// The file with one key set, everything else as it was.
+fn with(text: &str, name: &str, value: &str) -> String {
+    let line = format!("{name}={value}");
     let mut out: Vec<String> = Vec::new();
     let (mut general, mut done) = (true, false);
     for old in text.lines() {
         let trimmed = old.trim();
         if trimmed.starts_with('[') {
             general = trimmed == "[General]";
-        } else if general && trimmed.split_once('=').is_some_and(|(k, _)| k.trim() == "Rest") {
+        } else if general && trimmed.split_once('=').is_some_and(|(k, _)| k.trim() == name) {
             if !done {
                 out.push(line.clone());
                 done = true;
@@ -179,6 +189,14 @@ pub fn rest_with(text: &str, always: bool) -> String {
 }
 
 pub fn rest_set(file: &Path, always: bool) -> bool {
+    set_key(file, "Rest", if always { "always" } else { "playing" })
+}
+
+pub fn copied_on_home_set(file: &Path, on: bool) -> bool {
+    set_key(file, "HomeClipboard", if on { "true" } else { "false" })
+}
+
+fn set_key(file: &Path, name: &str, value: &str) -> bool {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -188,7 +206,7 @@ pub fn rest_set(file: &Path, always: bool) -> bool {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(file, rest_with(&text, always))
+        std::fs::write(file, with(&text, name, value))
     };
     write().is_ok()
 }
@@ -276,14 +294,21 @@ mod tests {
     fn crests_file_keeps_everything_else() {
         assert!(!rest_always(""));
         assert!(!rest_always("[General]\nRest=sometimes\n"));
-        assert_eq!(rest_with("", true), "[General]\nRest=always\n");
+        assert_eq!(with("", "Rest", "always"), "[General]\nRest=always\n");
         let old = "[General]\nHomeClipboard=true\nRest=playing\n\n[Other]\nRest=x\n";
-        let new = rest_with(old, true);
+        let new = with(old, "Rest", "always");
         assert_eq!(new, "[General]\nHomeClipboard=true\nRest=always\n\n[Other]\nRest=x\n");
         assert!(rest_always(&new));
-        assert_eq!(rest_with("[General]\nHomeClipboard=true\n", false), "[General]\nRest=playing\nHomeClipboard=true\n");
+        assert_eq!(with("[General]\nHomeClipboard=true\n", "Rest", "playing"), "[General]\nRest=playing\nHomeClipboard=true\n");
         let d = tmp("rest");
         assert!(rest_set(&d.join("sub/rc"), true));
         assert!(rest_always(&std::fs::read_to_string(d.join("sub/rc")).unwrap()));
+        // the last thing copied: off until somebody turns it on
+        assert!(!copied_on_home("") && !copied_on_home("[General]\nHomeClipboard=\n") && !copied_on_home("[Other]\nHomeClipboard=true\n"));
+        assert!(copied_on_home_set(&d.join("sub/rc"), true));
+        let text = std::fs::read_to_string(d.join("sub/rc")).unwrap();
+        assert!(copied_on_home(&text) && rest_always(&text), "{text}");
+        assert!(copied_on_home_set(&d.join("sub/rc"), false));
+        assert_eq!(std::fs::read_to_string(d.join("sub/rc")).unwrap(), "[General]\nHomeClipboard=false\nRest=always\n");
     }
 }

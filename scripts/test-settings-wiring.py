@@ -373,6 +373,24 @@ class Hangs(unittest.TestCase):
 
 
 class Runs(unittest.TestCase):
+    def test_what_settings_writes_for_crest_is_what_crest_reads(self):
+        """One file for its settings and one for the folders, with the same keys, limit and kinds of network drive."""
+        crest = read("desktop/nizho-crest/main.cpp")
+        for key in ("HomeClipboard", "Rest"):
+            self.assertIn(f'value(QStringLiteral("{key}"))', crest)
+            self.assertIn(f'"{key}"', CODE["nizho-settings/src/bar.rs"])
+        self.assertRegex(read("desktop/nizho-crest/CMakeLists.txt"), r"CREST_CONFIG\W+(nizhocrestrc|\$\{CREST_BRAND\}crestrc)")
+        self.assertIn('"nizhocrestrc"', CODE["nizho-settings/src/bar.rs"])
+        rows, projects = CODE["nizho-settings/src/projects.rs"], read("desktop/nizho-crest/data/projects.cpp") + read("desktop/nizho-crest/data/projects.h")
+        self.assertIn('"nizho-crest/projects"', rows)
+        self.assertIn('"/" CREST_APP "/projects"', projects)
+        most = re.search(r"\bMOST = (\d+)", projects)
+        self.assertEqual(most.group(1), re.search(r"\bMOST: usize = (\d+)", rows).group(1))
+        self.assertIn(f"up to {most.group(1)} folders", rows)
+        kinds = [set(re.findall(r'"(\w+)"', re.search(start + r"(.*?)[\]}];", text, re.S).group(1)))
+                 for start, text in ((r"network\[\] = \{", read("desktop/nizho-crest/media.cpp")), (r"NETWORK: \[&str; \d+\] = \[", rows))]
+        self.assertEqual(*kinds)
+
     def test_a_change_to_the_desktop_files_alone_runs_this_test(self):
         workflow = (ROOT / ".github/workflows/checks.yml").read_text()
         self.assertEqual(workflow.count('      - "desktop/**"\n'), 2, "for a push and for a pull request")
