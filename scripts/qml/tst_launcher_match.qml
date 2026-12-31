@@ -76,5 +76,8 @@ TestCase {
         compare(Match.letter("7-Zip"), "#");
         compare(Match.letter("தமிழ் அகராதி"), "த");
         compare(Match.letter(""), "#");
+        compare(Match.letter("😀 Faces"), "#", "a sign of two units is not cut in half");
+        compare(Match.letter("★ Stars"), "#");
+        compare(Match.letter("한국어"), "한");
     }
 }

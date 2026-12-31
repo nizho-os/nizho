@@ -70,9 +70,12 @@ function shown(typed, name, description) {
         || known(want, words(name).concat(words(description)))
 }
 
-// The letter an app is listed under: accents dropped, digits and signs together under "#".
+// The letter an app is listed under: accents dropped, digits and signs together under "#". The first character is taken
+// whole: an emoji is two units, and half of it is drawn as a box with a question mark; a Korean syllable is put together again.
 function letter(name) {
     const w = words(name)
-    const first = w.length > 0 ? w[0].charAt(0).toUpperCase() : "#"
-    return /[0-9]/.test(first) ? "#" : first
+    const first = w.length > 0 ? String.fromCodePoint(w[0].normalize("NFC").codePointAt(0)).toUpperCase() : "#"
+    const at = first.codePointAt(0)
+    const sign = at >= 0x2070 && at < 0x2c00 || at >= 0xe000 && at < 0xf900 || at >= 0x1f000 && at < 0x20000
+    return sign || /[0-9]/.test(first) ? "#" : first
 }
