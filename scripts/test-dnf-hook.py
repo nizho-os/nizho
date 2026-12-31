@@ -155,6 +155,19 @@ class HookTest(unittest.TestCase):
                     self.assertNotIn("syntax", result.stderr)
                     self.assertEqual(self.calls(), ["sudo apt install y"])
 
+    def test_read_again_with_the_persons_own_aliases(self):
+        # `source ~/.bashrc` reads this file a second time, and then the aliases are there already.
+        for alias, line, want in (("alias dnf='sudo dnf'", "dnf install x", "nizho-dev dnf install x"), ("alias sudo='sudo -E'", "sudo ls", "sudo -E ls"),
+                                  ("alias dnf5='dnf5 -q'", "dnf5 info x", "nizho-dev dnf -q info x"), ("alias yum='dnf'", "yum info x", "nizho-dev dnf info x")):
+            with self.subTest(alias):
+                self.log.write_text("")
+                rc = self.dir / "rc"
+                rc.write_text(f"{alias}\nsource {shlex.quote(str(HOOK))}\n")
+                result = subprocess.run(["bash", "--rcfile", str(rc), "-i"], input=line + "\nexit 0\n", capture_output=True, text=True,
+                                        env={"PATH": f"{self.bin}:{self.tools}", "HOME": str(self.dir), "FAKE_LOG": str(self.log), "NIZHO_DNF_MARKS": str(self.dir / "none")})
+                self.assertNotIn("syntax error", result.stderr)
+                self.assertEqual(self.calls(), [want])
+
     def test_sudo_with_options_or_after_unset_is_the_real_sudo(self):
         self.bash("sudo -E apt install x; unset -f apt; sudo apt install y")
         self.assertEqual(self.calls(), ["sudo -E apt install x", "sudo apt install y"])

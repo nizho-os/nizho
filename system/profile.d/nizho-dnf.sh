@@ -40,9 +40,11 @@ done
 IFS=$nizho_dnf_old_ifs
 unset nizho_dnf_marks nizho_dnf_old_ifs nizho_dnf_mark
 
-dnf() { nizho-dev dnf "$@"; }
-dnf5() { nizho-dev dnf "$@"; }
-yum() { nizho-dev dnf "$@"; }
+# With the word "function", because bash replaces the first word of a line by the person's alias of that name, for example
+# when ~/.bashrc is read a second time.
+function dnf { nizho-dev dnf "$@"; }
+function dnf5 { nizho-dev dnf "$@"; }
+function yum { nizho-dev dnf "$@"; }
 
 # $1 is the command that was typed; the rest are its arguments.
 nizho_use_dnf() {
@@ -72,7 +74,7 @@ for nizho_other in apt apt-get pacman yay; do
 done
 unset nizho_other
 
-sudo() {
+function sudo {
     case ${1:-} in
         dnf | dnf5 | yum)
             shift
