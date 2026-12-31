@@ -6,12 +6,15 @@
 The fakes only write their argument lists to a log file. Real distrobox and podman are never called.
 """
 import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pty
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -1276,7 +1279,7 @@ import os, sys
 from pathlib import Path
 a = sys.argv[1:]
 root = Path(os.environ["FAKE_DIR"]) / "db"
-for kind in ("container", "volume", "secret", "image"):
+for kind in ("container", "volume", "secret", "image", "ports"):
     (root / kind).mkdir(parents=True, exist_ok=True)
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write("podman " + " ".join(a) + "\\n")
@@ -1305,9 +1308,13 @@ elif a[0] == "run":
     port = a[a.index("--publish") + 1].split(":")[1]
     have("container", name).write_text("running " + port)
     have("volume", name).touch()
-elif a[0] in ("start", "stop"):
+    if not os.environ.get("FAKE_PORT_DEAD"): have("ports", port).touch()
+elif a[0] in ("start", "stop", "restart"):
     c = have("container", a[1])
-    c.write_text(("running " if a[0] == "start" else "exited ") + c.read_text().split()[1])
+    port = c.read_text().split()[1]
+    c.write_text(("exited " if a[0] == "stop" else "running ") + port)
+    if a[0] == "stop": have("ports", port).unlink(missing_ok=True)
+    elif not os.environ.get("FAKE_PORT_DEAD"): have("ports", port).touch()
 elif a[0] == "rm":
     have("container", a[-1]).unlink(missing_ok=True)
 elif a[0] == "exec":
@@ -1328,6 +1335,7 @@ class DatabaseTest(unittest.TestCase):
         return (self.env.dir / "db" / kind / f"nizho-db-{engine}").exists()
 
     def run_db(self, *args, **extra):
+        extra.setdefault("NIZHO_DEV_DB_PORTS", str(self.env.dir / "db/ports"))
         return self.env.run("database", *args, NIZHO_DEV_DB_WAIT="0", **extra)
 
     def password(self):
@@ -1357,6 +1365,61 @@ class DatabaseTest(unittest.TestCase):
         self.assertGreaterEqual(len(self.password()), 20)
         self.assertFalse([c for c in self.env.calls() if self.password() in c])
         self.assertIn("postgresql://postgres@127.0.0.1:5432/postgres", result.stdout)
+
+    def test_a_running_database_whose_port_is_dead_is_started_again(self):
+        # pasta holds the port. It can be stopped while the container goes on, and podman still says that it runs.
+        self.run_db("start", "redis")
+        (self.env.dir / "db/ports/6379").unlink()
+        self.env.log.write_text("")
+        result = self.run_db("start", "redis")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("podman restart nizho-db-redis", self.env.calls())
+        self.assertIn("Redis is running", result.stdout)
+        self.env.log.write_text("")
+        self.run_db("start", "redis")
+        self.assertNotIn("podman restart nizho-db-redis", self.env.calls())
+
+    def test_a_port_that_stays_dead_is_not_called_running(self):
+        result = self.run_db("start", "redis", FAKE_PORT_DEAD="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("is running", result.stdout)
+        self.assertIn("port 6379 does not answer", result.stderr)
+        self.assertTrue(self.has("volume", "redis"))
+
+    def test_the_port_is_really_tried(self):
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            port = str(server.getsockname()[1])
+            self.assertEqual(self.run_db("start", "redis", "--port", port, NIZHO_DEV_DB_PORTS=None).returncode, 1)
+            server.listen()
+            self.assertEqual(self.run_db("start", "redis", NIZHO_DEV_DB_PORTS=None).returncode, 0)
+
+    def service(self, line):
+        (self.env.dir / "cgroup").write_text(line + "\n")
+        fake = self.env.bin / "systemd-run"
+        fake.write_text("#!/bin/sh\nprintf '%s\\n' \"systemd-run $*\" >> \"$FAKE_LOG\"\n"
+                        "while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n")
+        fake.chmod(0o755)
+        return {"NIZHO_DEV_CGROUP": str(self.env.dir / "cgroup"), "XDG_RUNTIME_DIR": str(self.env.dir)}
+
+    USER = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+
+    def test_the_port_outlives_the_service_that_asked(self):
+        # When a service ends, systemd stops all that it started: pasta too, which podman leaves there. conmon has a scope of its own.
+        extra = self.service(self.USER + "own.service")
+        scope = "systemd-run --user --scope --quiet --collect -- podman "
+        self.assertEqual(self.run_db("start", "redis", **extra).returncode, 0)
+        self.assertTrue([c for c in self.env.calls() if c.startswith(scope + "run --detach --name nizho-db-redis ")])
+        self.run_db("stop", "redis", **extra)
+        self.run_db("start", "redis", **extra)
+        self.assertIn(scope + "start nizho-db-redis", self.env.calls())
+
+    def test_no_scope_where_nothing_is_stopped(self):
+        for line in (self.USER + "app-konsole-1.scope", "0::/user.slice/user-1000.slice/session-2.scope", "0::/system.slice/own.service"):
+            with self.subTest(line):
+                self.assertEqual(self.run_db("start", "redis", **self.service(line)).returncode, 0)
+                self.run_db("remove", "redis")
+        self.assertFalse([c for c in self.env.calls() if c.startswith("systemd-run")])
 
     def test_no_password_on_any_command_line_for_any_engine(self):
         for engine in ("postgres", "mariadb", "redis"):
@@ -1403,6 +1466,25 @@ class DatabaseTest(unittest.TestCase):
                 self.run_db("stop", "postgres", timeout=1)
             self.assertIn("running", self.run_db("status", "postgres").stdout)
         self.assertEqual(self.run_db("stop", "postgres").returncode, 0)
+
+    def test_the_redis_server_is_the_first_process_so_that_stop_reaches_it(self):
+        # podman stop asks the container's first process only. A shell there does not pass it on: ten seconds, then killed.
+        folder = self.env.dir / "image"
+        folder.mkdir()
+        entry = folder / "docker-entrypoint.sh"
+        entry.write_text("#!/bin/sh\necho pid=$$\necho \"args=$*\"\nwhile IFS= read -r l; do echo \"conf=$l\"; done\n")
+        entry.chmod(0o755)
+        self.assertEqual(self.run_db("start", "redis").returncode, 0)
+        argv = next(c for c in self.env.calls() if "podman run" in c)
+        self.assertNotIn("s3cret", argv)
+        loader = importlib.machinery.SourceFileLoader("nizho_dev", str(SCRIPT))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("nizho_dev", loader))
+        loader.exec_module(module)
+        proc = subprocess.Popen(module.DATABASES["redis"]["command"], stdout=subprocess.PIPE, text=True,
+                                env={"PATH": f"{folder}:/usr/bin:/bin", "REDIS_PASSWORD": "s3cret-$x"})
+        said = proc.communicate(timeout=10)[0].splitlines()
+        self.assertEqual(said, [f"pid={proc.pid}", "args=redis-server -", "conf=requirepass s3cret-$x", "conf=appendonly yes",
+                                "conf=dir /data"])
 
     def test_password_is_printed_on_request(self):
         self.run_db("start", "postgres")

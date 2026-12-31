@@ -29,7 +29,8 @@ Test hooks (environment): NIZHO_DEV_DISTROBOX and NIZHO_DEV_PODMAN name the prog
 replaces the user id for the root check; NIZHO_DEV_CONTAINER_MARKS (paths separated by ":") replaces the files
 that mean "inside a container"; NIZHO_DEV_FREE_BYTES replaces the free-space reading; NIZHO_DEV_MIN_FREE_BYTES
 replaces the space needed; NIZHO_DEV_PKEXEC, NIZHO_DEV_RPMOSTREE and NIZHO_DEV_SYSTEMCTL name those programs;
-NIZHO_DEV_DB_WAIT is how many seconds `database start` waits for an answer.
+NIZHO_DEV_DB_WAIT is how many seconds `database start` waits for an answer; NIZHO_DEV_DB_PORTS is a folder with one file
+for each port that answers; NIZHO_DEV_CGROUP replaces /proc/self/cgroup.
 """
 import argparse
 import fcntl
@@ -39,6 +40,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -98,9 +100,9 @@ DATABASES = {
     # the command line would show in the process list.
     "redis": {"label": "Redis", "image": "docker.io/library/redis:8", "port": 6379,
               "data": "/data", "env": "REDIS_PASSWORD", "user": "default",
-              "command": ["sh", "-c",
-                          "printf 'requirepass %s\\nappendonly yes\\ndir /data\\n' \"$REDIS_PASSWORD\" "
-                          "| exec docker-entrypoint.sh redis-server -"],
+              # Not through a pipe: the shell would stay the container's first process, and `podman stop` asks only that one.
+              "command": ["sh", "-c", "exec docker-entrypoint.sh redis-server - <<END\nrequirepass $REDIS_PASSWORD\n"
+                          "appendonly yes\ndir /data\nEND"],
               "probe": ["redis-cli", "ping"],
               "url": "redis://default@127.0.0.1:{port}/",
               # Through a file in the container: redis-cli takes the server's 40-byte end mark off a file, not off its output.
@@ -188,6 +190,8 @@ TEXT = {
     "db_port_fixed": "{label} already exists. To change its port: nizho-dev database remove {engine}, then start it "
                      "with --port. Your data is kept.",
     "db_no_answer": "{label} did not answer in {seconds} seconds. See: podman logs {name}",
+    "db_port_dead": "{label} runs, but port {port} does not answer on this computer. Try: nizho-dev database stop {engine}, "
+                    "then start it again.",
     "db_running": "{label} is running. It listens on 127.0.0.1, port {port}. User: {user}. Password: "
                   "nizho-dev database password {engine}\n{url}",
     "db_not_backed_up": "Do not rely on Nizho's backup for this database. To save it to a file (not tried on Nizho yet):\n"
@@ -235,6 +239,8 @@ class Context:
         self.rpm_ostree = env.get("NIZHO_DEV_RPMOSTREE", "rpm-ostree")
         self.systemctl = env.get("NIZHO_DEV_SYSTEMCTL", "systemctl")
         self.db_wait = int(env.get("NIZHO_DEV_DB_WAIT", "90"))
+        self.db_ports = env.get("NIZHO_DEV_DB_PORTS")
+        self.cgroup = Path(env.get("NIZHO_DEV_CGROUP", "/proc/self/cgroup"))
         self.euid = int(env["NIZHO_DEV_EUID"]) if "NIZHO_DEV_EUID" in env else os.geteuid()
         marks = env.get("NIZHO_DEV_CONTAINER_MARKS")
         self.container_marks = tuple(m for m in marks.split(":") if m) if marks is not None else CONTAINER_MARKS
@@ -954,6 +960,38 @@ def db_save_command(db, name):
     return f"{db['save'].replace('{name}', name)} > {db['file']}.new && mv {db['file']}.new {db['file']}"
 
 
+def port_answers(ctx, port):
+    if ctx.db_ports is not None:
+        return os.path.exists(os.path.join(ctx.db_ports, str(port)))
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+def db_wait_for_answer(ctx, db, name):
+    deadline = time.monotonic() + ctx.db_wait
+    while podman_quiet(ctx, "exec", name, *db["probe"])[0] != 0:
+        if db_state(ctx, name) != "running" or time.monotonic() >= deadline:
+            raise Fail(TEXT["db_no_answer"].format(label=db["label"], seconds=ctx.db_wait, name=name))
+        time.sleep(1)
+
+
+def podman_that_stays(ctx, *args):
+    """podman, in a scope of its own when nizho-dev runs in a service of the account (a task, a timer, some apps).
+
+    When a service ends, systemd stops everything it started. podman gives conmon a scope of its own but not pasta, which holds
+    the port: the container would go on without its port. podman's own podman.service has KillMode=process for this."""
+    try:
+        group = ctx.cgroup.read_text().strip()
+    except OSError:
+        group = ""
+    if "/user@" in group and group.endswith(".service") and os.environ.get("XDG_RUNTIME_DIR") and shutil.which("systemd-run"):
+        return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", ctx.podman, *args]
+    return [ctx.podman, *args]
+
+
 def db_start(ctx, engine, db, name, port):
     label = db["label"]
     state = db_state(ctx, name)
@@ -961,7 +999,7 @@ def db_start(ctx, engine, db, name, port):
         if port is not None and port != db_configured_port(ctx, name, db["port"]):
             raise Fail(TEXT["db_port_fixed"].format(label=label, engine=engine))
         if state != "running":
-            code, _ = ctx.run([ctx.podman, "start", name], log=False)
+            code, _ = ctx.run(podman_that_stays(ctx, "start", name), log=False)
             if code != 0:
                 raise Fail(TEXT["db_failed"].format(label=label, port=db_configured_port(ctx, name, db["port"])))
     else:
@@ -978,22 +1016,24 @@ def db_start(ctx, engine, db, name, port):
             print(TEXT["db_image"].format(label=label), flush=True)
             if ctx.run([ctx.podman, "pull", db["image"]])[0] != 0:
                 raise Fail(TEXT["db_pull_failed"].format(label=label))
-        code, last = ctx.run([ctx.podman, "run", "--detach", "--name", name,
-                              "--publish", f"127.0.0.1:{port}:{db['port']}",
-                              "--volume", f"{name}:{db['data']}",
-                              "--secret", f"{name},type=env,target={db['env']}",
-                              db["image"], *db["command"]], log=False)
+        code, last = ctx.run(podman_that_stays(ctx, "run", "--detach", "--name", name,
+                                               "--publish", f"127.0.0.1:{port}:{db['port']}",
+                                               "--volume", f"{name}:{db['data']}",
+                                               "--secret", f"{name},type=env,target={db['env']}",
+                                               db["image"], *db["command"]), log=False)
         if code != 0:
             # A container that could not be started is left behind by podman run; the data volume is not touched.
             podman_quiet(ctx, "rm", "--force", name)
             print(last, flush=True)
             raise Fail(TEXT["db_failed"].format(label=label, port=port))
-    deadline = time.monotonic() + ctx.db_wait
-    while podman_quiet(ctx, "exec", name, *db["probe"])[0] != 0:
-        if db_state(ctx, name) != "running" or time.monotonic() >= deadline:
-            raise Fail(TEXT["db_no_answer"].format(label=label, seconds=ctx.db_wait, name=name))
-        time.sleep(1)
+    db_wait_for_answer(ctx, db, name)
     port = db_port(ctx, name, db["port"]) or db_configured_port(ctx, name, db["port"])
+    if not port_answers(ctx, port):
+        # The server answers inside its container only. A new start gives the port a new pasta.
+        if ctx.run(podman_that_stays(ctx, "restart", name), log=False)[0] == 0:
+            db_wait_for_answer(ctx, db, name)
+        if not port_answers(ctx, port):
+            raise Fail(TEXT["db_port_dead"].format(label=label, port=port, engine=engine))
     print(TEXT["db_running"].format(label=label, port=port, user=db["user"], engine=engine,
                                     url=db["url"].format(port=port)))
     print(TEXT["db_not_backed_up"].format(command=db_save_command(db, name)))
