@@ -32,6 +32,7 @@ replaces the space needed; NIZHO_DEV_PKEXEC, NIZHO_DEV_RPMOSTREE and NIZHO_DEV_S
 NIZHO_DEV_DB_WAIT is how many seconds `database start` waits for an answer.
 """
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -168,6 +169,8 @@ TEXT = {
     "system_updates": "The system itself is updated in System Updates.",
     "system_upgrade": "Nizho's system is updated as a whole image in System Updates. dnf system-upgrade does not apply to it.",
     "stopped": "Stopped.",
+    "waiting": "Another change to the developer container is still running. This one starts after it.",
+    "db_waiting": "Another command for {label} is still running. This one starts after it.",
     "containers_packages": "Installing the podman client in the developer container",
     "containers_socket": "Your podman socket could not be turned on, so nothing was changed in the container.",
     "containers_failed": "The developer container could not be connected to podman. Check your network and try again.",
@@ -245,6 +248,7 @@ class Context:
         self.storage = self.home / ".local" / "share" / "containers"
         self.os_release = Path(env.get("NIZHO_DEV_OS_RELEASE", "/usr/lib/os-release"))
         self.child = None
+        self.lock = None
         self.lines = []
 
     def image(self):
@@ -1257,6 +1261,34 @@ COMMANDS = {"setup": cmd_setup, "status": cmd_status, "lang": cmd_lang, "add": c
             "containers": cmd_containers, "database": cmd_database}
 
 
+def lock_for(args):
+    """(name of the lock file, what is said while waiting), or None for a command that only looks."""
+    if args.command == "database":
+        if args.action in ("start", "stop", "remove"):
+            return f"lock-{args.engine}", TEXT["db_waiting"].format(label=DATABASES[args.engine]["label"])
+        return None
+    if args.command == "dnf":
+        words = split_dnf(args.rest)[0]
+        return None if not words or words[0] in READ_VERBS | SYSTEM_UPGRADE_VERBS else ("lock", TEXT["waiting"])
+    return None if args.command in ("status", "list") else ("lock", TEXT["waiting"])
+
+
+def one_at_a_time(ctx, name, waiting):
+    """Hold the lock file NAME until this program ends, however it ends. Two buttons pressed one after the other would
+    otherwise make the container twice, or write the state over each other."""
+    try:
+        ctx.state_file.parent.mkdir(parents=True, exist_ok=True)
+        ctx.lock = open(ctx.state_file.parent / name, "a")
+    except OSError:
+        return  # a full or read-only home folder: the command itself says what is wrong
+    try:
+        fcntl.flock(ctx.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print(waiting, flush=True)
+        ctx.say("packages", text=waiting)
+        fcntl.flock(ctx.lock, fcntl.LOCK_EX)
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         self.print_usage(sys.stderr)
@@ -1332,6 +1364,10 @@ def main(argv=None):
     if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:  # nohup
         signal.signal(signal.SIGHUP, on_term)
     try:
+        lock = lock_for(args)
+        if lock:
+            refuse_root_or_container(ctx)
+            one_at_a_time(ctx, *lock)
         return COMMANDS[args.command](ctx, args)
     except Fail as failure:
         print(str(failure), file=sys.stderr)

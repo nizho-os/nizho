@@ -5,6 +5,7 @@
 
 The fakes only write their argument lists to a log file. Real distrobox and podman are never called.
 """
+import fcntl
 import json
 import os
 import pty
@@ -137,7 +138,7 @@ class Env:
         path.write_text("#!/bin/sh\n")
         path.chmod(0o755)
 
-    def run(self, *args, **extra):
+    def run(self, *args, timeout=None, **extra):
         env = {"PATH": f"{self.bin}:{self.hostbin}", "HOME": str(self.home), "FAKE_LOG": str(self.log),
                "FAKE_DIR": str(self.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
                "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file"),
@@ -148,7 +149,7 @@ class Env:
         env.update(extra)
         env = {k: v for k, v in env.items() if v is not None}
         return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], env=env, capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL)
+                              text=True, stdin=subprocess.DEVNULL, timeout=timeout)
 
     def calls(self):
         return [line.replace(str(self.bin) + "/", "") for line in self.log.read_text().splitlines()]
@@ -410,6 +411,52 @@ class TerminalStopTest(unittest.TestCase):
         finally:
             proc.send_signal(signal.SIGTERM)
             proc.wait(timeout=20)
+
+
+class OneAtATimeTest(unittest.TestCase):
+    """Settings has a button for each language: two can be pressed, and one can be pressed while a .rpm is installed."""
+
+    def start(self, env, *args, **extra):
+        return subprocess.Popen([sys.executable, "-I", str(SCRIPT), *args], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                env={"PATH": f"{env.bin}:{env.hostbin}", "HOME": str(env.home), "FAKE_LOG": str(env.log),
+                                     "FAKE_DIR": str(env.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
+                                     "NIZHO_DEV_CONTAINER_MARKS": str(env.dir / "none"), **extra})
+
+    def hang(self, env, *args, where):
+        proc = self.start(env, *args, FAKE_HANG=where)
+        for _ in range(100):
+            if (env.dir / "grandchild").exists():
+                return proc
+            time.sleep(0.05)
+        self.fail("the first one did not get to its long step")
+
+    def test_two_first_presses_make_one_container(self):
+        env = Env(self)
+        first = self.hang(env, "lang", "go", where="create")
+        second = self.start(env, "lang", "rust")
+        time.sleep(1)
+        waiting = second.poll() is None
+        creates = len([c for c in env.calls() if c.startswith("distrobox create")])
+        first.send_signal(signal.SIGTERM)
+        first.communicate(timeout=20)
+        said, _ = second.communicate(timeout=20)
+        self.assertTrue(waiting, "the second one did not wait")
+        self.assertEqual(creates, 1)
+        self.assertIn("Another change", said)
+        self.assertEqual(second.returncode, 0, said)
+        self.assertEqual(env.state()["languages"], ["rust"])
+
+    def test_looking_never_waits(self):
+        env = Env(self)
+        self.assertEqual(env.run("setup").returncode, 0)
+        first = self.hang(env, "update", where="enter")
+        try:
+            status = self.start(env, "status", "--json")
+            self.assertEqual(json.loads(status.communicate(timeout=5)[0])["container"], "present")
+        finally:
+            first.send_signal(signal.SIGTERM)
+            first.communicate(timeout=20)
 
 
 class DnfNameTest(unittest.TestCase):
@@ -1346,6 +1393,16 @@ class DatabaseTest(unittest.TestCase):
                     podman.chmod(0o755)
                     done = subprocess.run(["/bin/sh", "-c", command], cwd=folder, env={"PATH": f"{folder}:/usr/bin:/bin"})
                     self.assertEqual((done.returncode, (Path(folder) / name).read_text()), (code, kept))
+
+    def test_two_starts_at_once_do_not_take_each_others_container_away(self):
+        lock = self.env.home / ".local/state/nizho-dev/lock-postgres"
+        self.assertEqual(self.run_db("start", "postgres").returncode, 0)
+        with open(lock) as held:  # the first one is still at work
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.run_db("stop", "postgres", timeout=1)
+            self.assertIn("running", self.run_db("status", "postgres").stdout)
+        self.assertEqual(self.run_db("stop", "postgres").returncode, 0)
 
     def test_password_is_printed_on_request(self):
         self.run_db("start", "postgres")
