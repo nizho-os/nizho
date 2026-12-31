@@ -11,16 +11,21 @@ Numbers are in units of a 1280x720 screen (u); each set is drawn at its own size
 
 A line is three layers, and GRUB draws them in this order:
   1. a box: on_* for the chosen line (the ribbon, and a white plate behind the words), off_* for the others
-     (nothing but a grey bar, see below);
+     (empty, see below);
   2. the line's picture, icons/CLASS.png: icon, name and explanation in Inter. The letters are partly
      see-through, so they are dim on black and light up on the white plate;
-  3. the entry's title in GRUB's own letters: light on the chosen line, black on black on the others.
+  3. the entry's title in GRUB's own letters, the small technical name to the right of the words: light on
+     the chosen line, dim on the others.
 
 An entry without a picture (no class yet, because ostree has just written the file again, or a picture that
-is missing or damaged) must stay readable at any moment, without a program having to run first. So off_*
-holds a grey bar where the title stands: the black title is readable on it. Every line's picture covers that
-bar with solid black. Take the picture away and the name appears, chosen or not. Do not remove the bar, and
-do not make the pictures narrower: check() stops the build if they no longer cover it.
+is missing or damaged) must stay readable at any moment, without a program having to run first. Its title
+does that: it is drawn on every line, on black, in a colour that can be read there. So nothing may be put
+under the titles, and item_color must never be black again. One case is left: the chosen line without its
+picture shows the bare white plate, and on a screen wider than the set's narrowest the plate reaches under
+the light title. The lines above and below stay readable, and nizho-grub-theme writes a damaged picture again.
+
+off_* stays although it is empty: GRUB takes the place of a line's picture and title from the larger edge of
+both boxes, and 12_nizho_menu.cfg in each computer's grub.cfg looks for these files.
 """
 import io
 import os
@@ -37,10 +42,12 @@ ITEM, PITCH, ABOVE, BELOW = 40, 90, 20, 44      # a line's box; from line to lin
 WORDS, NAME, SAY = 58, (29, 560), (15, 430)     # name and explanation: from the margin, Inter size and weight
 MID = 46         # the middle of the name in a line's picture, which is 92 high
 # Per set: pixels a unit, and the narrowest and widest screen it is used for (nizho-grub-theme picks). GRUB
-# stretches the boxes to the screen's width and not the pictures, so the pictures must cover both plates at
-# both ends. Last: where the title starts. The grey bar is stretched too: it must begin after the longest name
-# on the narrowest screen, or it shines through the letters, and before the title on the widest.
-SETS = {"720": (1, 1024, 1720, 612), "1080": (1.5, 1580, 2700, 618), "1440": (2, 2150, 3860, 646)}
+# stretches the boxes to the screen's width and not the pictures, so the pictures must cover the white plate
+# at both ends.
+SETS = {"720": (1, 1024, 1720), "1080": (1.5, 1580, 2700), "1440": (2, 2150, 3860)}
+# Where the title starts, and its colour on the lines not chosen: as in the approved picture
+# (835 of 1920 pixels; 7.0:1 on black).
+TITLE, DIM = 556, "#8C9993"
 LINES = {"nizho": ("Nizho", "The current version"),
          "nizho-previous": ("Previous version", "If an update goes wrong. Your files stay."),
          "nizho-newer": ("Newer version", "Not in use now. Your files stay."),
@@ -100,20 +107,20 @@ def title_size(k):
     return round(14.8 * k)
 
 
-def theme_text(k, title, lines, clock, picture):
+def theme_text(k, lines, clock, picture):
     """The theme file for a number of lines; clock and picture are the widths of those pictures in pixels."""
     def p(v):
         return int(round(v * k))
     down = DOWN[lines]
     return THEME.format(foot=round(FOOT * 100), left=p(MARGIN), keys=p(38 + down), clock_top=p(34 + down), clock=clock,
                         clock_left=p(MARGIN) + clock, clock_height=p(32), top=p(68 + down), icon=picture, icon_height=p(2 * MID),
-                        space=p(title - MARGIN) - picture, item=p(ITEM), spacing=p(PITCH) - p(ITEM), font=title_size(k), bar=p(6))
+                        space=p(TITLE - MARGIN) - picture, dim=DIM, item=p(ITEM), spacing=p(PITCH) - p(ITEM), font=title_size(k), bar=p(6))
 
 
 class Set:
     def __init__(self, src, out, name, font, art):
         self.src, self.out, self.font_file, self.art = src, out, font, art
-        self.k, lo, hi, self.title = SETS[name]
+        self.k, lo, hi = SETS[name]
         stretch = [(w - self.px(MARGIN)) / (self.k * (1280 - MARGIN)) for w in (lo, hi)]
         self.least, self.most = stretch
         os.makedirs(f"{out}/icons", exist_ok=True)
@@ -185,15 +192,12 @@ class Set:
         self.save(Image.new("RGBA", (4, 4), rgb("#94A39C") + (70,)), "track_c")
 
     def plates(self):
-        """Where the white plate (chosen) and the grey bar (not chosen) lie, and what covers them, in pixels of a line."""
+        """Where the white plate of the chosen line lies, and what covers it, in pixels of a line."""
         k = self.k
-        self.names = max(WORDS + self.font(*NAME).getlength(name) / 4 / k for name, _ in LINES.values()) + 1
         self.words = max(WORDS + self.font(*style).getlength(t) / 4 / k for line in LINES.values() for t, style in zip(line, (NAME, SAY))) + 1
         self.white = (self.px(1), self.px(self.words / self.least))                     # from the margin, before stretching
-        self.bar = (int(np.ceil(self.px(self.names) / self.least)) + 1, self.px(1100))
-        self.bar_rows = (int(-12 * k), int(5 * k))                                      # from the middle of the name
-        self.cover = (int(np.ceil(self.white[1] * self.most)) + 1, int(np.ceil(self.bar[1] * self.most)) + 1)
-        self.cover_rows = ((self.px(-23), int(34.5 * k)), (self.bar_rows[0] - 1, self.bar_rows[1]))
+        self.cover = int(np.ceil(self.white[1] * self.most)) + 1                        # the pictures' width
+        self.cover_rows = (self.px(-23), int(34.5 * k))                                 # from the middle of the name
 
     def boxes(self):
         """on_*: one satin band of the logo's ribbon. It lies thin under the chosen name, turns over once and opens
@@ -229,12 +233,11 @@ class Set:
         left, mid = self.px(MARGIN), int(name)
         ImageDraw.Draw(on).rectangle((left + self.white[0], mid + self.px(-22), left + self.white[1], mid + self.px(34) - 1), (255, 255, 255, 255))
         off = Image.new("RGBA", on.size)
-        ImageDraw.Draw(off).rectangle((left + self.bar[0], mid + self.bar_rows[0], left + self.bar[1], mid + self.bar_rows[1] - 1), rgb("#94A39C") + (255,))
         for im, name in ((on, "on"), (off, "off")):
             self.nine(im, name, left, self.px(ABOVE), self.px(BELOW))
 
     def pictures(self):
-        size = (self.cover[1], self.px(2 * MID))
+        size = (self.cover, self.px(2 * MID))
         for cls, (name, say) in LINES.items():
             layers = []
             for part, keep in (("icon", .60), ("name", .60), ("say", .72)):       # how solid: the rest is the light behind it
@@ -251,8 +254,8 @@ class Set:
                     self.text(im, WORDS, MID + 31, say, *SAY, "#BAC7C0")
                 layers.append((np.asarray(im, float), keep))
             alpha, colour = np.zeros(size[::-1]), np.zeros((*size[::-1], 3))
-            for x, (y0, y1) in zip(self.cover, self.cover_rows):                   # solid black over both plates
-                alpha[self.px(MID) + y0:self.px(MID) + y1, :x] = 255
+            y0, y1 = self.cover_rows                                               # solid black over the white plate
+            alpha[self.px(MID) + y0:self.px(MID) + y1] = 255
             for layer, keep in layers:
                 a = layer[..., 3] / 255
                 colour = colour * (1 - a[..., None]) + layer[..., :3] * keep * a[..., None]
@@ -270,25 +273,26 @@ class Set:
         f = title_size(self.k)
         for n in DOWN:
             with open(f"{self.out}/theme-{n}.txt", "w") as out:
-                out.write(theme_text(self.k, self.title, n, self.clock, self.cover[1]))
+                out.write(theme_text(self.k, n, self.clock, self.cover))
         # Read only without Secure Boot: with it GRUB refuses font files and uses its own letters.
         mkfont = shutil.which("grub2-mkfont") or shutil.which("grub-mkfont")
         subprocess.run([mkfont, "-n", "NizhoSans", "-s", str(f), "-o", f"{self.out}/sans.pf2", self.font_file], stderr=subprocess.DEVNULL, check=True)
 
     def check(self):
-        """The pictures cover both plates on every screen this set is used for, and never cut the ribbon."""
-        words, title = self.cover
+        """The pictures cover the white plate on every screen this set is used for, never cut the ribbon, and leave
+        the titles alone."""
         assert self.white[1] * self.least >= self.px(self.words) - 1, "the white plate is shorter than the words"
-        assert self.white[1] * self.most < words <= self.px(ribbon_top(34.5)) * self.least, "the ribbon runs through the words' black"
-        assert self.bar[0] * self.least >= self.px(self.names), "the grey bar shines through the names"
-        assert self.bar[0] * self.most < self.px(self.title - MARGIN) - 4, "the grey bar starts after the title"
-        assert self.bar[1] * self.most < title and self.bar_rows[1] <= 5 * self.k < 5.7 * self.k, "the grey bar is not covered"
-        assert ribbon_top(5.7) == 1280 - MARGIN, "the ribbon runs through the title's black"
+        assert self.white[1] * self.most < self.cover <= self.px(ribbon_top(34.5)) * self.least, "the ribbon runs through the words' black"
+        assert self.px(self.words) + self.px(8) <= self.px(TITLE - MARGIN), "the words run into the title"
+        assert ribbon_top(5.7) == 1280 - MARGIN, "the ribbon runs through the titles"
+        assert DIM.upper() != "#000000" and min(rgb(DIM)) >= 0x80, "the title of a line that is not chosen cannot be read on black"
+        mid, (y0, y1) = self.px(MID), self.cover_rows
         for cls in LINES:
             a = np.asarray(Image.open(f"{self.out}/icons/{cls}.png"))
-            mid = self.px(MID)
-            strip = a[mid + self.bar_rows[0]:mid + self.bar_rows[1], self.px(self.names):]
-            assert (strip == (0, 0, 0, 255)).all(), f"{cls}: the title's place is not solid black"
+            assert a.shape[1] == self.cover and (a[mid + y0:mid + y1, :, 3] > 0).all(), f"{cls}: the white plate shows beside the picture"
+            assert (a[mid + y0:mid + y1, self.px(self.words):] == (0, 0, 0, 255)).all(), f"{cls}: the title's place is not solid black"
+        for piece in ("nw", "n", "w", "c", "sw", "s"):
+            assert not np.asarray(Image.open(f"{self.out}/off_{piece}.png"))[..., 3].any(), "something lies under the titles"
 
 
 THEME = """# Nizho start menu, written by make-theme.py. How the layers work together is explained there.
@@ -330,7 +334,7 @@ terminal-height: "{foot}%"
     item_icon_space = {space}
     item_height = {item}
     item_spacing = {spacing}
-    item_color = "#000000"
+    item_color = "{dim}"
     selected_item_color = "#F2F6F4"
     item_pixmap_style = "off_*.png"
     selected_item_pixmap_style = "on_*.png"

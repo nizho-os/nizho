@@ -64,9 +64,19 @@ def parse(text):
 
 
 def layout(screen, lines):
-    k, _, _, title = theme.SETS[service.pick_set(screen)[0]]
-    clock, picture = round(314 * k), round(1700 * k)
-    return k, picture, parse(theme.theme_text(k, title, lines, clock, picture))
+    k = theme.SETS[service.pick_set(screen)[0]][0]
+    clock, picture = round(314 * k), round(600 * k)
+    return k, picture, parse(theme.theme_text(k, lines, clock, picture))
+
+
+def contrast(a, b):
+    """WCAG contrast of two "#rrggbb" colours."""
+    def light(c):
+        parts = [int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in parts)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    hi, lo = sorted((light(a), light(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 def each(lines=theme.DOWN):
@@ -97,18 +107,31 @@ class Layout(unittest.TestCase):
             with self.subTest(screen=(w, h), lines=n):
                 self.assertGreaterEqual(room // step, n)
 
-    def test_the_title_shows_only_on_the_chosen_line(self):
+    def test_the_technical_name_shows_on_every_line(self):
+        # Approved 24 December (17-start-menu/01 and 02): the small name stands on every line, light on the chosen
+        # one and dim on the others, 835 pixels from the left of a 1920 wide screen. It is also all that is left of
+        # a line whose picture is missing or damaged, so it must be readable on the black ground by itself.
         for (w, h), n, (k, picture, (top, parts)) in each([5]):
-            title = theme.SETS[service.pick_set((w, h))[0]][3] - theme.MARGIN
-            menu = parts["boot_menu"]
-            self.assertEqual(menu["item_color"], "#000000")
-            self.assertEqual(top["desktop-color"], "#000000")
-            self.assertNotEqual(menu["selected_item_color"], "#000000")
-            # GRUB puts the title this far right of the margin: inside the picture, whose black hides the grey bar.
-            self.assertEqual(int(menu["icon_width"]) + int(menu["item_icon_space"]), round(title * k))
-            self.assertLess(round(title * k), picture)
-            # The longest title this program writes fits on the line.
-            self.assertLess(round((title + theme.MARGIN) * k) + 8 * len("Nizho 0.1.0-dp1, previous version"), w)
+            with self.subTest(screen=(w, h)):
+                menu = parts["boot_menu"]
+                self.assertEqual(top["desktop-color"], "#000000")
+                self.assertGreaterEqual(contrast(menu["item_color"], "#000000"), 4.5, "a line that is not chosen cannot be read")
+                self.assertGreater(contrast(menu["selected_item_color"], "#000000"), contrast(menu["item_color"], "#000000") + 3,
+                                   "the chosen line does not stand out")
+                # GRUB starts the title this far right of the margin (gui_list.c: the boxes' left edge, icon_width, item_icon_space).
+                start = round(theme.MARGIN * k) + int(menu["icon_width"]) + int(menu["item_icon_space"])
+                self.assertLessEqual(abs(start / k - 835 / 1.5), 1, "not where the approved picture has it")
+                # The longest title this program writes fits on the line, in GRUB's own letters and in ours.
+                self.assertLess(start + max(8, round(0.62 * theme.title_size(k))) * len("Nizho 0.1.0-dp1, previous version"), w)
+        self.assertEqual((theme.TITLE, theme.DIM), (556, "#8C9993"))
+
+    def test_nothing_lies_under_the_titles(self):
+        # A bar under the titles (there until 29 December) would show on every line now. make-theme.py checks the
+        # drawn files in the image build; this is the same promise without drawing.
+        source = (HERE / "make-theme.py").read_text()
+        boxes = source.split("    def boxes(self):")[1].split("    def pictures(self):")[0]
+        self.assertEqual(boxes.count(".rectangle("), 1, "only the white plate of the chosen line is drawn into a box")
+        self.assertIn('assert not np.asarray(Image.open(f"{self.out}/off_{piece}.png"))[..., 3].any()', source)
 
     def test_no_font_is_needed(self):
         # With Secure Boot GRUB refuses font files: a font for the window could also move it.
