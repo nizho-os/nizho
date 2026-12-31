@@ -20,10 +20,16 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "system" / "nizho-plasma-firstrun"
 
 DBUS = """#!/bin/sh
-# Answer "is plasmashell running" with yes; record every script sent to it.
+# Answer "are the desktops there" from the question $READY_AT on, with the widgets of $LIVE; record every other script
+# sent to Plasma. Before that Plasma is not there (nobody gets the script) or, with $EMPTY, has no desktop yet.
 for a in "$@"; do
   case "$a" in
-    string:org.kde.plasmashell) echo "   boolean true"; exit 0 ;;
+    string:*nizho-ready*) echo asked >> "$ASKED"
+      if [ "$(wc -l < "$ASKED")" -lt "${READY_AT:-1}" ]; then
+        [ -n "$EMPTY" ] && { echo '   string ""'; exit 0; }
+        echo "Error org.freedesktop.DBus.Error.ServiceUnknown" >&2; exit 1
+      fi
+      echo "   string \"nizho-ready $LIVE\""; exit 0 ;;
     string:*) printf '%s\\n----\\n' "${a#string:}" >> "$DBUS_RECORD" ;;
   esac
 done
@@ -70,12 +76,12 @@ class FirstRun(unittest.TestCase):
         self.record = root / "dbus.txt"
         self.calls = root / "calls.txt"
 
-    def run_script(self, panels, panels_for=0):
+    def run_script(self, panels, panels_for=0, **more):
         (self.home / ".config" / "plasma-org.kde.plasma.desktop-appletsrc").write_text(appletsrc(panels))
         env = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin", "DBUS_RECORD": str(self.record),
                "NIZHO_LAYOUT": str(self.layout),
-               "CALLS": str(self.calls), "PANELS_FOR": str(panels_for)}
-        subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
+               "CALLS": str(self.calls), "PANELS_FOR": str(panels_for), "ASKED": str(self.record.with_name("asked")), **more}
+        self.done = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
         sent = self.record.read_text().split("----\n") if self.record.exists() else []
         return [s.strip() for s in sent if s.strip()]
 
@@ -98,6 +104,44 @@ class FirstRun(unittest.TestCase):
         self.assertIn("WantedBy=plasma-workspace.target", unit)
         self.assertEqual(re.findall(r"^Type=(.*)$", unit, re.M), ["exec"])
         self.assertNotIn("RemainAfterExit", unit)      # a new screen starts it again
+
+    def entry(self):
+        return (self.home / ".config" / "autostart" / "nizho-plasma-firstrun.desktop").exists()
+
+    def test_a_desktop_that_takes_long_still_gets_the_layout(self):
+        """30 s until Plasma is there, or until it has its desktops: more than the 20 s this once waited."""
+        for empty in ("", "1"):
+            with self.subTest(empty=empty):
+                self.record.unlink(missing_ok=True)
+                self.record.with_name("asked").unlink(missing_ok=True)
+                sent = self.run_script([(4, STOCK)], READY_AT="60", EMPTY=empty)
+                self.assertEqual(sent, ["var nizhoReshape = true; var nizhoLayout = 1;"])
+                self.assertEqual(self.done.returncode, 0)
+                self.assertGreaterEqual(self.record.with_name("asked").read_text().count("asked"), 60)
+
+    def test_a_desktop_that_never_answers_is_set_up_at_the_next_sign_in(self):
+        for empty in ("", "1"):
+            with self.subTest(empty=empty):
+                self.record.with_name("asked").unlink(missing_ok=True)
+                self.assertEqual(self.run_script([(4, STOCK)], READY_AT="100000", EMPTY=empty), [])
+                self.assertNotEqual(self.done.returncode, 0)
+                self.assertTrue(self.entry(), "the one-shot entry stays until the work is done")
+        self.record.with_name("asked").unlink()
+        self.assertEqual(len(self.run_script([(4, STOCK)])), 1)
+        self.assertFalse(self.entry())
+
+    def test_a_desktop_that_never_answers_is_not_tried_for_ever(self):
+        codes = []
+        for _ in range(3):
+            self.run_script([(4, STOCK)], READY_AT="100000")
+            codes.append((self.done.returncode, self.entry()))
+        self.assertEqual(codes, [(1, True), (1, True), (0, False)])
+        self.assertFalse((self.home / ".local/state/nizho/firstrun-tries").exists())
+
+    def test_a_new_desktop_whose_file_is_not_written_yet_is_left_alone(self):
+        sent = self.run_script([], LIVE="org.nizho.launcher org.kde.plasma.systemtray")
+        self.assertEqual(sent, [])
+        self.assertFalse(self.entry())
 
     def test_a_desktop_without_the_nizho_bar_gets_the_whole_layout(self):
         sent = self.run_script([(4, STOCK)])

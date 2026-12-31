@@ -23,13 +23,27 @@ LOOK=$(cat "$HOME/.config/nizho-look" 2>/dev/null)
 # Reshape the desktop toward the Nizho layout (top bar + floating dock +
 # launcher) via Plasma's scripting API.
 LAYOUT=${NIZHO_LAYOUT:-/usr/share/nizho/nizho-layout.js}
-# nizho-apply-look restarts plasmashell; wait (up to 20 s) until it is back on
-# the session bus before sending it the layout script.
-for _ in $(seq 1 40); do
-    dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
-        org.freedesktop.DBus.NameHasOwner string:org.kde.plasmashell 2>/dev/null | grep -q "boolean true" && break
-    sleep 0.5
+# nizho-apply-look restarts plasmashell. Wait (up to a minute) until it answers and has its desktops: before that
+# a script reaches nobody, or finds no desktop to change (Plasma loads them after its name is on the bus). The
+# answer also names the widgets on its panels, because a new account's file may not be written yet.
+READY_JS="if (desktops().length > 0) { print('nizho-ready ' + panels().map(function (p) { return p.widgets().map(function (w) { return w.type; }).join(' '); }).join(' ')); }"
+READY="" LIMIT=$((SECONDS + 60))
+for try in $(seq 1 120); do
+    REPLY=$(dbus-send --session --print-reply --reply-timeout=5000 --type=method_call --dest=org.kde.plasmashell \
+        /PlasmaShell org.kde.PlasmaShell.evaluateScript string:"$READY_JS" 2>/dev/null)
+    case $REPLY in *nizho-ready*) READY=$REPLY; break ;; esac
+    [ "$SECONDS" -lt "$LIMIT" ] || break
+    [ "$try" = 120 ] || sleep 0.5
 done
+TRIES=$HOME/.local/state/nizho/firstrun-tries
+if [ -z "$READY" ] && [ "$(cat "$TRIES" 2>/dev/null)" != 2 ]; then
+    # Nothing was changed: the autostart entry stays, so the next sign-in does it. The third one is the last: every
+    # try applies the look again, which restarts Plasma's desktop.
+    mkdir -p "${TRIES%/*}"
+    if [ -e "$TRIES" ]; then echo 2 > "$TRIES"; else echo 1 > "$TRIES"; fi
+    echo "nizho-plasma-firstrun: the desktop did not answer in time; trying again at the next sign-in" >&2
+    exit 1
+fi
 sleep 1
 # New desktops get the Nizho layout from the Nizho global theme; only
 # reshape a desktop that doesn't have it yet (e.g. created before that existed).
@@ -39,7 +53,8 @@ APPLETSRC=$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc
 # This clean-up removes only a side or bottom panel holding Plasma's stock set and nothing else,
 # so a panel the user made or added a widget to stays.
 STOCK_PANEL_JS="panels().forEach(function (p) { if (p.location == 'top') { return; } var t = p.widgets().map(function (w) { return w.type; }); if (['org.kde.plasma.kickoff', 'org.kde.plasma.pager', 'org.kde.plasma.icontasks', 'org.kde.plasma.showdesktop'].every(function (x) { return t.indexOf(x) >= 0; }) && t.every(function (x) { return ['org.kde.plasma.kickoff', 'org.kde.plasma.pager', 'org.kde.plasma.icontasks', 'org.kde.plasma.marginsseparator', 'org.kde.plasma.systemtray', 'org.kde.plasma.digitalclock', 'org.kde.plasma.showdesktop', 'org.kde.plasma.kimpanel'].indexOf(x) >= 0; })) { p.remove(); } });"
-if [ -f "$LAYOUT" ] && ! grep -q -e "org.nizho.launcher" -e "org.kde.plasma.kickerdash" "$APPLETSRC" 2>/dev/null; then
+if [ -f "$LAYOUT" ] && [[ $READY != *org.nizho.launcher* && $READY != *org.kde.plasma.kickerdash* ]] &&
+    ! grep -q -e "org.nizho.launcher" -e "org.kde.plasma.kickerdash" "$APPLETSRC" 2>/dev/null; then
     dbus-send --session --type=method_call --dest=org.kde.plasmashell \
         /PlasmaShell org.kde.PlasmaShell.evaluateScript \
         string:"var nizhoReshape = true; $(cat "$LAYOUT")" 2>/dev/null || true
@@ -56,4 +71,4 @@ fi
 /usr/libexec/nizho-wallpaper location
 
 # One-shot: remove the autostart entry so this never runs again.
-rm -f "$HOME/.config/autostart/nizho-plasma-firstrun.desktop"
+rm -f "$HOME/.config/autostart/nizho-plasma-firstrun.desktop" "$TRIES"
