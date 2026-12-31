@@ -125,8 +125,9 @@ next guest image. A complete dependency advisory scan was not run. The updated
 The boot option `lockdown=integrity` (`system/kernel/10-nizho-hardening.toml`) turns hibernation off.
 Under lockdown the kernel does not offer hibernation, because it cannot check that the saved
 memory image was not changed on disk. Nizho has no hibernate. Suspend to RAM is not affected by lockdown. Suspend and resume were seen to work once,
-on the Nokia laptop on 2026-09-13, with an ArkaOS-era image. They have not been tested on a Nizho
-image or on any other machine.
+on the Nokia laptop on 2026-09-13, with an ArkaOS-era image. With a Nizho test build,
+sleep and wake worked on an HP Victus 15 on 25 and 26 December 2026 ([test log](TEST-LOG.md)). The public image was
+not tried.
 
 ### Image and hardware gates
 
@@ -165,9 +166,8 @@ Nothing here is fixed by this section.
   may run `nizho-oobe-apply` and `nizho-firstboot` as root through sudo with no
   password. Anyone at the keyboard in that window can create a `wheel` account.
   `nizho-oobe-apply` removes the rule when it finishes.
-- `nizhod.service` runs as root with no systemd sandboxing. Proposed and
-  untested: `NoNewPrivileges=`, `ProtectHome=`, `PrivateTmp=`,
-  `ProtectKernelModules=`, `ProtectControlGroups=`, `CapabilityBoundingSet=`.
+- `nizhod.service` runs as root. It has systemd limits (`ProtectSystem=strict`, `ProtectHome=yes` and
+  others), but neither `NoNewPrivileges=` nor `CapabilityBoundingSet=`.
 - The signed image policy proves who signed an image. It does not prove
   freshness, so a downgrade to an older signed image is not blocked.
 - Archon's polkit prompt does not name the package it is asking about.

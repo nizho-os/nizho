@@ -75,6 +75,12 @@ jobs:
             --label org.opencontainers.image.revision=${{ github.sha }} \
             -t localhost/nizho:build .
 
+      # Only a warning on the run's page: it never stops the build (see the script).
+      - name: Mark file labels that the public version does not know
+        continue-on-error: true
+        timeout-minutes: 25
+        run: bash scripts/new-file-labels.sh "$IMAGE" localhost/nizho:build
+
       # On test branches the Live ISO workflow puts this same image in its ISO instead of
       # building it a second time (see live-iso.yml). Compressed, it is about a third the size.
       - name: Hand the image to the Live ISO workflow

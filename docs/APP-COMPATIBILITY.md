@@ -39,8 +39,10 @@ particular app works.
   experimental and not published. It ran on one laptop on 27 December 2026; sleep and the screen after waking needed repairs by hand that have not been tried as part of an image yet ([what was seen](TEST-LOG.md#checked-on-2026-12-27-private-nvidia-test-image)).
 - **Printers, Wi-Fi, Bluetooth, sleep.** These depend on your hardware. Nizho has been installed on one real
   laptop ([what was tested](HARDWARE.md)). Try it from a USB stick before you install.
-- **Video and audio formats.** Fedora's media libraries leave out some patented formats. If a file
-  does not play, tell us which format it was.
+- **Video and audio formats.** Fedora's media libraries leave out some patented formats, so H.265 video
+  or AAC audio, for example, may not play. We have not tested this. VLC is in App Library's suggested list, as a
+  sandboxed Flatpak from Flathub, and brings its own codecs. It should cover most of these files; we have not
+  checked that either. If a file does not play, tell us which format it was.
 - **Command-line tools.** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](INSTALLING-SOFTWARE.md).
 
 If an app you need is not on this page, assume it is untested.

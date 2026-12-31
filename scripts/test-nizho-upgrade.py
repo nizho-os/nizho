@@ -125,6 +125,15 @@ class UpgradeTest(unittest.TestCase):
         self.assertNotIn("ExecStart=/usr/bin/bootc upgrade --quiet", text)
         self.assertIn("COPY system/nizho-upgrade /usr/libexec/nizho-upgrade", text)
 
+    def test_the_units_give_bootc_the_domain_it_needs(self):
+        """bootc started by a script of a unit stays in initrc_t or unconfined_service_t, where it may not write a label that
+        the version in use does not know. Seen in a VM: such an update was refused every day (fsetxattr: Invalid argument)."""
+        line = "SELinuxContext=-system_u:system_r:unconfined_t:s0"
+        for name in ("nizho-bootc-status.service", "bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf"):
+            lines = (ROOT / "system" / "systemd" / name).read_text().splitlines()
+            self.assertEqual([l for l in lines if l.startswith("SELinuxContext=")], [line], name)
+            self.assertGreater(lines.index(line), lines.index("[Service]"), name)
+
     def test_the_updates_app_uses_it(self):
         text = (ROOT / "nizho-shell" / "nizho-update" / "src" / "operation.rs").read_text()
         self.assertIn("sudo /usr/libexec/nizho-upgrade check", text)

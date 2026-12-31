@@ -10,6 +10,12 @@ daily driving, from real experience (`docs/FIELD-NOTES.md`). Candidate future
 work — hardware, FDE, installer, the service-abstraction direction, and the rest
 — lives in `docs/FUTURE-CONSIDERATIONS.md`, which is committed to nothing.
 
+<p align="center">
+  <img src="../assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1: first version (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far Nizho test builds and ArkaOS builds on a few laptops); Beta, RC and 1.0 not started; dates are announced when they are fixed"/>
+</p>
+
+Dates are announced in the README when they are fixed.
+
 The theme of the work recorded here was *paying down Hyprland → Plasma debt*.
 This file was written on ArkaOS builds, before the rename to Nizho on 2026-11-01.
 The Hyprland shell crates it mentions were deleted on 2026-10-18 (commit

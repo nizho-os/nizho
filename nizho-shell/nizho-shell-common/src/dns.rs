@@ -7,6 +7,9 @@ pub enum DnsStatus {
     /// Encrypted DNS is switched off on the running connection only, so the
     /// network's own sign-in page can load. The saved profile is unchanged.
     PausedForSignIn,
+    /// A VPN is on and brings its own DNS server for all names, so names are looked up there
+    /// and not at the encrypted DNS server. Nizho does not check the VPN's server.
+    VpnDns,
     /// Encrypted DNS is set up and its server answers a connection on port 443,
     /// but name lookups still fail (the network may block encrypted DNS).
     ServerUnreachable,
@@ -30,6 +33,7 @@ impl DnsStatus {
             Self::Degraded        => "Degraded",
             Self::ForcedPlaintext => "ForcedPlaintext",
             Self::PausedForSignIn => "PausedForSignIn",
+            Self::VpnDns          => "VpnDns",
             Self::ServerUnreachable => "ServerUnreachable",
             Self::Offline         => "Offline",
             Self::Error           => "Error",
@@ -46,6 +50,7 @@ impl From<String> for DnsStatus {
             "Degraded"        => Self::Degraded,
             "ForcedPlaintext" => Self::ForcedPlaintext,
             "PausedForSignIn" => Self::PausedForSignIn,
+            "VpnDns"          => Self::VpnDns,
             "ServerUnreachable" => Self::ServerUnreachable,
             "Offline"         => Self::Offline,
             "Error"           => Self::Error,
@@ -69,7 +74,7 @@ mod tests {
     #[test]
     fn only_encrypted_is_positive() {
         assert!(DnsStatus::from("Encrypted").is_encrypted());
-        for value in ["Plaintext", "Degraded", "ForcedPlaintext", "PausedForSignIn", "ServerUnreachable", "Offline", "Error", "Unknown", "Initializing", "", "DoT active", "future-state"] {
+        for value in ["Plaintext", "Degraded", "ForcedPlaintext", "PausedForSignIn", "VpnDns", "ServerUnreachable", "Offline", "Error", "Unknown", "Initializing", "", "DoT active", "future-state"] {
             assert!(!DnsStatus::from(value).is_encrypted(), "{value}");
         }
     }

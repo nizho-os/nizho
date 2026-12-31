@@ -60,6 +60,7 @@ source or licence. These are open items for the owner.
 | Music and sound in the tour video | inside `media/nizho-tour.mp4` in [nizho-os/nizhoweb](https://github.com/nizho-os/nizhoweb) | Origin not recorded in the repository. Its source and licence. |
 | Wordmarks and marks | `assets/branding/nizho-wordmark*.svg`, `assets/branding/nizho-mark*.png` | Origin not recorded in the repository. The commit history says they were drawn for Nizho, and no file states the author or the tools. |
 | Logo images used by the boot splash and login screen | `desktop/plymouth-theme-nizho/logo-src.png`, `desktop/sddm-theme-nizho/logo-*.png` | Origin not recorded in the repository. |
-| Website and README images | `img/` in [nizho-os/nizhoweb](https://github.com/nizho-os/nizhoweb), `assets/branding/*.svg`, `assets/bar.gif` | Origin not recorded in the repository. |
+| README pictures | `assets/readme/*.png` | Screenshots of Nizho test builds in a virtual machine, taken for this project in December 2026. They show KDE Plasma and app icons such as Firefox's. |
+| Website images and drawings | `img/` in [nizho-os/nizhoweb](https://github.com/nizho-os/nizhoweb), `assets/branding/*.svg`, `assets/bar.gif` | Origin not recorded in the repository. |
 
 No licence is claimed here for anything in this last table.

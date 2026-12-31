@@ -7,5 +7,11 @@ Documentation=file:///usr/share/doc/nizho
 [Service]
 Type=oneshot
 TimeoutStartSec=30s
-ExecStopPost=/bin/sh -c 'if [ "$SERVICE_RESULT" != success ]; then rm -f /run/nizho/bootc-status.json; fi'
+# bootc needs SELinux's domain install_t, and tests for it with chcon at each start. Fedora's policy gives it that domain
+# from unconfined_t (a terminal) and from systemd itself, but not from a script of a unit (initrc_t, unconfined_service_t):
+# there each run was refused twice (mac_admin), every hour. No rule is added; all of these domains are unconfined.
+# The "-": if a later policy has no such domain, the status is still written. The "+": if a policy refuses the change into
+# it, the old status is still taken away, and Updates says that it could not check.
+SELinuxContext=-system_u:system_r:unconfined_t:s0
+ExecStopPost=+/bin/sh -c 'if [ "$SERVICE_RESULT" != success ]; then rm -f /run/nizho/bootc-status.json; fi'
 ExecStart=/bin/sh -c 'mkdir -p /run/nizho && bootc status --json --format-version=1 > /run/nizho/bootc-status.json.tmp && chmod 0644 /run/nizho/bootc-status.json.tmp && mv -f /run/nizho/bootc-status.json.tmp /run/nizho/bootc-status.json'

@@ -64,7 +64,7 @@ fn build_ui(app: &adw::Application) {
     sub.set_margin_top(8);
     col.append(&sub);
 
-    // Shown only while nizho-image-ref-check.service has left a warning in /run.
+    // Shown only while the start check or the daily download has left a warning in /run.
     let ref_warning = label("", "up-warn");
     ref_warning.set_margin_top(16);
     ref_warning.set_selectable(true);
@@ -155,7 +155,7 @@ fn build_ui(app: &adw::Application) {
         let ref_warning = ref_warning.clone();
         std::rc::Rc::new(move || {
             let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
-            let warning = nizho_update::status::read_image_ref_warning();
+            let warning = nizho_update::status::read_warnings();
             ref_warning.set_visible(warning.is_some());
             ref_warning.set_label(warning.as_deref().unwrap_or(""));
             gtk4::glib::spawn_future_local(async move {

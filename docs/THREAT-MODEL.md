@@ -178,21 +178,151 @@ does not prove every browser path works.
   as Needs attention (lookups fail but the server answers on port 443) or Unavailable
   (neither works). At most 6 of
   each per hour. It does not inspect every packet, check reachability while
-  connectivity looks full, or govern every application's resolver. Destination IPs,
+  connectivity looks full, or govern every application's resolver. Names under a
+  domain a VPN claims still go to that VPN's DNS server, and the
+  one name of the connectivity check (below) can go to the network's. A network can announce domains too
+  (DHCP, router advertisement), also one as large as `com`, and NetworkManager hands them to the resolver, which
+  then asks the network's own server for every name under them. nizhod takes them off again, except those saved
+  in the connection's own settings and private endings that no public name has (`lan`, `home`, `corp`, `internal`,
+  `intranet`, `private`, `home.arpa`). That takes about a second after the network connects or announces something
+  new, and up to 60 seconds when the message about it does not arrive. Mobile broadband and PPPoE are meant to be
+  handled the same way but were not tried. Until then, and for the private endings always,
+  such a server gets these names if it takes DNS over TLS with a certificate valid for its address; otherwise they are
+  not found. So names under a home's or an office's own domain, such as `fritz.box` or `server.lan`, are usually
+  found only when that network is allowed to use its own DNS server, or the domain is not private and has a public
+  address. A DNS server typed into a connection by hand, a filter at home for example, counts as that network's own:
+  it is not asked for general names unless the network is allowed to use its own DNS server. Tried on
+  29 December 2026 in a closed test network with NetworkManager 1.58 and systemd-resolved 261, not on a real one.
+  Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
+- **DNS in versions from before 31 December 2026:** until that update is installed, the network's own DNS server
+  can be asked beside Quad9, also over TLS, and then it sees the names you look up.
+- **DNS on a network with IPv6 only:** names are probably not found there. nizhod sets only Quad9's IPv4 address
+  (read in the code, not tried).
+- **DNS and IPv6 on the very first start:** the image itself does not turn on DNS over TLS or temporary IPv6
+  addresses. nizhod writes both settings when it runs for the first time, so until then they are not active.
+- **DNS on a network you allowed:** "Allow on this network only" saves two things in the
+  network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network
+  is in use, nizhod writes its resolver setting with an empty domain list, as with a VPN
+  below, so names go to that network's DNS server and not to Quad9 beside it. Before, both
+  were asked and the first answer was used, so a name that server blocks could still get its
+  real address from Quad9. What the network's server sees and answers is not encrypted, and
+  anybody on that network can read and change it. A network cannot get this by itself: nizhod
+  reads the saved connection, not what the network announces by DHCP or router advertisement.
+  A Wi-Fi network without a password can be copied: whoever sets up one with the same name gets
+  what was allowed on it.
+  A program running as the user can change the saved connection without a password. While a
+  second network is in use that was not allowed, Quad9 is asked again beside the allowed
+  network's server. When the allowed network goes, its server goes with it, and Quad9 over TLS
+  is still the global server, so it is asked at once; the next check puts the catch-all domain
+  back. The check does not wait for its turn (up to 60 seconds): when NetworkManager reports
+  that a connection came up or went, its dispatcher runs `70-nizho-recheck`, which asks nizhod over
+  D-Bus to check DNS now. Between the connection and that check, about a second, both servers
+  are asked. After the allowed network has gone and until that check, a DNS server of the next
+  network that speaks DNS-over-TLS with a certificate that fits can be asked beside Quad9. If the
+  script cannot reach nizhod, both last until the next check of all settings. Only root may ask.
+  Nothing is passed on from the network, and many requests in a row lead to at most three checks
+  in 3.5 seconds.
+- **Allowing it yourself:** the dashboard shows "Allow on this network only" only where names don't load. On a
+  network where Quad9 answers, for a company's names or a home filter, it takes two commands in a terminal. They save
+  what the button saves. `nmcli connection show` lists the names of the connections:
+
+  ```
+  nmcli connection modify "NAME" connection.dns-over-tls no +ipv4.dns-search "~." +ipv6.dns-search "~."
+  nmcli connection up "NAME"
+  ```
+
+  Leave out the `ipv6` part if IPv6 is turned off for that connection. Lookups on that network are then not
+  encrypted. The second command reconnects, so the network drops for a moment. This was tried in a virtual machine on a cable network, on 29 and 30 December 2026. To undo it, press
+  "Require encryption here again" in the dashboard.
+- **DNS with a VPN:** when a VPN's network device (WireGuard, or a TUN/TAP device as
+  OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
+  catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain
+  list and has systemd-resolved reload it, so that names are looked up at the VPN's
+  server and not at Quad9, except names under a domain the network itself announces,
+  until nizhod has taken it off (see above). (An empty list, not a missing line: a reload of
+  systemd-resolved keeps a domain whose line is only gone.) nizhod then reads the
+  running resolver. Only when the catch-all domain is gone from its global scope does
+  the dashboard show "Using the VPN's DNS" and the Activity page say that names are
+  looked up there. If it is still there, nizhod restarts the resolver once, at most
+  once in ten minutes; if that does not help, the dashboard shows "Needs attention"
+  and the Activity page says that it could not be confirmed. While that setting is in
+  place, global search domains from other files in `resolved.conf.d` are cleared too. It also
+  turns DNS-over-TLS off on that device unless the VPN's saved connection asks for it,
+  because most VPN servers do not speak it; the lookups then travel inside the VPN as
+  plain DNS. When NetworkManager does not answer, the device is left as it is until the
+  next check, and lookups can fail until then. The dashboard shows "Using the VPN's DNS", never "Configured", and the
+  Activity page records the start and the end. nizhod does not check the VPN's server
+  or whether the VPN carries all traffic. It notices a VPN that NetworkManager
+  starts or stops within a few seconds, and any other at its next check (at most 60 seconds). Until the first check after a VPN starts, names go
+  to both Quad9 and the VPN's server: a few seconds, or up to 60 when NetworkManager did not start
+  the VPN or its script cannot reach nizhod. On a network where you allowed unencrypted
+  DNS, that network's server can get these names too, in plain text. In a virtual machine on
+  28 December 2026, names still went to the server used before for up to 2.8 seconds after a VPN
+  started; up to 60 seconds are possible. After a VPN stops, names go to Quad9 at once; until
+  the next check puts the catch-all domain back, a network DNS server that speaks
+  DNS-over-TLS can be asked as well. A VPN without DNS servers, or one
+  that claims only its own domains, changes nothing. Nor does a VPN device that is still
+  there but that the resolver no longer uses (it lists it with `Current Scopes: none`: the
+  device is down or has no link): the end is recorded and the usual setting comes back at
+  the next check. If a VPN stops claiming all names
+  while its device stays up, nizhod turns DNS-over-TLS on again on that device at the
+  next check; it remembers the device only while it runs, so not if nizhod was restarted
+  in between. If another network device claims all names as well, its server is asked
+  too and the dashboard shows "Needs attention", not "Using the VPN's DNS". A network
+  on which you allowed unencrypted DNS is such a device: its saved connection has the
+  catch-all domain. While a VPN brings its own DNS server for all names, nizhod takes that domain
+  off the running connection of the network and asks its server over TLS again, and it puts back
+  what is saved when the VPN ends. The saved connection is not changed. If that does not work,
+  nizhod tries again after ten minutes, and until then every name goes to the VPN's server and, in
+  plain text, to that network's server too. The same happens for a short time when such a network
+  connects again while the VPN is on, for example after sleep: it comes back with what is saved, so
+  until nizhod's check names go to its server in plain text as well. That is meant to be about a
+  second, and is up to 60 seconds when the script cannot reach nizhod. The dashboard then shows "Off on this network", and the Activity
+  page says that another connection's DNS server, usually that of the network you are on,
+  is asked as well. This was checked with a packet capture in one virtual machine on
+  28 December 2026, with a cable network, a WireGuard connection without a real server, and a
+  stand-in for the device of a VPN program. A real VPN service, Wi-Fi and sleep were not tried,
+  so do not rely on it. A VPN device that the resolver lists but does not use is
+  left out of these checks. A network device is never left out, used or not: a Wi-Fi
+  network that drops for a moment is back before the next check. The setting
+  without the catch-all domain is a file: if nizhod is stopped or the computer is
+  switched off while the VPN is on, it stays until nizhod next starts and checks. Quad9
+  over TLS is still the global server then, and a network's server is asked only if it
+  speaks DNS-over-TLS. A Wi-Fi network, a cable network
+  or a phone hotspot cannot cause this by announcing a domain: only the kernel's device
+  type counts. A program running as the user can, without a password: it can create a
+  VPN connection in NetworkManager with its own DNS server. That shows as "Using the
+  VPN's DNS" and in the Activity page. Two kinds are not recognised
+  as a VPN. PPP-based VPNs (PPTP, L2TP) are left as they are: names go to Quad9 and, if it speaks
+  DNS over TLS, to the VPN's server as well. IPsec without a device of its own has its DNS server on
+  the network's own link, so nizhod takes public domains of that VPN off there as if the network had
+  announced them, and its claim on all names (`~.`) as well: names then go to Quad9 and not to the VPN's
+  server. Neither kind was tried.
 - **Connectivity check:** Fedora's `NetworkManager-config-connectivity-fedora` is
   installed. NetworkManager fetches `http://fedoraproject.org/static/hotspot.txt`
   over plain HTTP every few minutes to detect sign-in pages and missing internet.
   Fedora's servers and anyone on the network can see these requests and your IP
   address. Nizho uses the result to offer the sign-in page DNS pause.
+  During the pause the network's server gets the names in the clear. The pause ends when NetworkManager reports full
+  internet access there, when the connection ends, when a VPN with its own DNS server for all names is on, and after
+  30 minutes at the latest (each seen at the next check, up to 60 seconds later; if turning encrypted DNS back on
+  fails, it is tried again at every check). If NetworkManager reported a sign-in page during the pause and never full
+  internet access, Nizho then offers the pause again; after a VPN, once it is off. If no offer comes, disconnect and
+  connect, or allow that network to use its own DNS server.
+  On a network that blocks Quad9 from the start, NetworkManager does not find the address of this check and does not
+  report a sign-in page, so no offer comes, or only for some seconds (seen in a closed test network on 29 December
+  2026). The dashboard then says that names don't load and lets you allow the network's own DNS server.
 - **MAC:** checks the address settings (Wi-Fi: a per-network address, cable: a new
   address each connection) and changed locally administered
   addresses on active physical interfaces. Reconnection can be required.
   Accounts, cookies and other signals can still identify devices or users.
 - **Hostname:** checks the configured static hostname, not every discovery
-  protocol or application for personal information leaks.
+  protocol or application for personal information leaks. If you rename the computer after setup, nizhod sets
+  the name from setup again at its next check, about once a minute (read in the code, not tried).
 - **IPv6:** checks temporary-address preferences on enabled interfaces. Actual
-  address generation and use depend on network configuration and traffic.
+  address generation and use depend on network configuration and traffic. If you turn temporary addresses
+  off, nizhod turns them on again at its next check (read in the code, not tried).
 
 - **Time:** chrony also asks four time servers by fixed address, over plain
   NTP, so a laptop with a dead clock battery can get the date right before DNS
@@ -231,6 +361,11 @@ This was a targeted advisory review, not a complete dependency vulnerability sca
 
 ## Known limitations
 
+- **The installer can follow an earlier choice.** After very quick changes of the choice, the installer could act
+  on an earlier one instead of the one you confirmed. That could be another disk, or erasing the disk instead of
+  installing next to Windows. This was found by reading the installer's code, and shown in a test with a
+  slowed-down stand-in for the disk step. We do not know of a real install where it happened. A repair is written
+  and not in the public image yet. Until then, do not use the installer on a computer that has files you want to keep.
 - **Setup account.** Before setup finishes, the `nizhosetup` user logs in on
   tty1 by itself. Its password is locked. A sudo rule lets it run two helpers as
   root without a password (`/usr/libexec/nizho-oobe-apply` and
@@ -239,12 +374,8 @@ This was a targeted advisory review, not a complete dependency vulnerability sca
   account in the `wheel` group. Nizho trusts physical access during that
   time. `system/nizho-oobe-apply` deletes the sudo rule when it finishes
   (line 294). We have not checked that in a Nizho image.
-- **nizhod runs as root.** `nizhod/nizhod.service` has no systemd sandboxing
-  directives. This is a known limitation. Directives we have not tried and have
-  not tested against the enforcers: `NoNewPrivileges=`, `ProtectHome=`,
-  `PrivateTmp=`, `ProtectKernelModules=`, `ProtectControlGroups=` and a
-  `CapabilityBoundingSet=` limited to what the enforcers need. Some may break
-  an enforcer, so each needs a test.
+- **nizhod runs as root.** `nizhod/nizhod.service` limits it with systemd settings, such as `ProtectSystem=strict`
+  and `ProtectHome=yes`, but sets neither `NoNewPrivileges=` nor `CapabilityBoundingSet=`.
 - **Signed updates do not stop a downgrade.** The image policy checks that an
   image was signed with Nizho's key. That proves who made it. It does not prove
   that the image is the newest one, so a downgrade to an older signed image is

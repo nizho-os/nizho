@@ -70,6 +70,10 @@ Exit codes: 0 if everything copied, 2 if some files were skipped because of an e
 
 ## What it does not do
 
+- It does not look in the OneDrive folder of a Windows user, and does not say so. Windows can keep Documents, Desktop
+  and Pictures there (`Users/NAME/OneDrive`). Copy those by hand.
+- It leaves out every folder called "Library", also one inside Documents. The summary counts it as a browser or
+  password item and does not name it. Compare the copy with the old drive before you delete anything there.
 - It does not move apps or licences.
 - It does not copy browser profiles, saved passwords, cookies or keychains. Files named like password databases (.kdbx, .keychain) and folders such as AppData, Library, .mozilla, .ssh and .gnupg are left out. The `bookmarks` command below handles bookmarks only. Firefox can import logins itself from a synced account.
 - It does not read Outlook or Mail data.

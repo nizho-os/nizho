@@ -2,6 +2,14 @@
 
 Where installation is today, where it's going, and the rules that keep it clean.
 
+<p align="center">
+  <img src="../assets/branding/installation.svg" width="100%" alt="One container image becomes a qcow2 for VMs, a raw disk image for a USB stick, or an installer ISO that encrypts the disk by default. All three lead to the first-boot Nizho setup. The image is also published to ghcr.io, where installed systems get updates."/>
+</p>
+
+This page is partly out of date. All three ways start from the same container image and end in the same first-boot setup.
+The ISO's installer also edits `/etc/fstab` and points the system at the published image, so the installed systems are
+not byte-for-byte the same. The qcow2 and raw images come out of different tools, and only the qcow2 was DP1.
+
 ## The invariant
 
 Everything derives from **one source image** (`localhost/nizho:dev`, the
@@ -27,8 +35,8 @@ nizho-firstboot (OOBE: user, autologin) — identical on every path
 First login (nizho-plasma-firstrun: branding, layout) → Desktop
 ```
 
-However the bits land on the disk, the system that boots afterwards is
-byte-identical and goes through the same OOBE. Installation is delivery,
+However the bits land on the disk, the system that boots afterwards comes from
+the same image and goes through the same OOBE. Installation is delivery,
 not configuration.
 
 ## DP1 (now): qcow2 only
