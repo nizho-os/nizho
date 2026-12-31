@@ -139,6 +139,13 @@ IDLE_PAIRS = frozenset({("copr", "list"), ("copr", "debug")})
 HISTORY_CHANGES = frozenset({"undo", "redo", "rollback"})
 # And these change packages in it: they can't be done.
 CHANGE_VERBS = frozenset({"downgrade", "dg", "distro-sync", "dsync", "swap", "mark", "versionlock", "do", "replay", "copr", "module"})
+# Options of dnf5 whose value can be the next word: dnf --repo fedora install NAME. That word is not a command or a package.
+VALUE_OPTIONS = frozenset({"-c", "--config", "-x", "--exclude", "--repo", "--repoid", "--from-repo", "--enablerepo", "--enable-repo",
+                           "--disablerepo", "--disable-repo", "--repofrompath", "--setopt", "--setvar", "--releasever", "--forcearch",
+                           "--installroot", "--destdir", "--downloaddir", "--store", "--comment", "--enable-plugin", "--disable-plugin",
+                           "--advisories", "--advisory", "--advisory-severities", "--bzs", "--bz", "--cves", "--cve"})
+# "Only try", "only fetch" and "somewhere else": what follows an install here (commands, menu entries, the record) would be wrong.
+NOT_WITH_CHANGES = frozenset({"--assumeno", "--downloadonly", "--destdir", "--downloaddir", "--store", "--offline", "--installroot", "--use-host-config"})
 # All others ask about the package sources, or are no dnf command at all: dnf on the host gives the answer.
 
 # Every sentence the command prints for people, in one place so it is easy to check.
@@ -161,6 +168,7 @@ TEXT = {
     "update_failed": "Could not update the developer container. Check the network and free disk space.",
     "bad_name": "{item} is not a plain package name or a .rpm file.",
     "bad_file": "{item} is not a .rpm file that can be read.",
+    "dnf_option": "{option} does not work here. Nothing was changed.",
     "dnf_usage": "Say what dnf should do, for example: nizho-dev dnf install PACKAGE",
     "no_container": "There is no developer container yet. dnf install makes it.",
     "went_into": "{names}: installed in the developer container, not in the system.",
@@ -681,8 +689,8 @@ def package_files(ctx, package):
     return ctx.lines if code == 0 else []
 
 
-def add_packages(ctx, items):
-    """Install packages or .rpm files into the container, export their commands and menu entries.
+def add_packages(ctx, items, options=()):
+    """Install packages or .rpm files into the container, export their commands and menu entries. `options` are for dnf.
 
     Returns {package name: [exported commands]}."""
     targets, names = [], []
@@ -700,7 +708,7 @@ def add_packages(ctx, items):
             raise Fail(TEXT["bad_name"].format(item=item), BAD_ARGS)
     ensure_container(ctx)
     ctx.say("packages", text=TEXT["add_packages"])
-    code, _ = dnf_in_container(ctx, "install", "-y", *targets)
+    code, _ = dnf_in_container(ctx, "install", "-y", *options, *targets)
     if code != 0:
         raise Fail(TEXT["add_failed"])
     for index, name in enumerate(names):
@@ -735,13 +743,13 @@ def cmd_add(ctx, args):
     return OK
 
 
-def remove_package(ctx, name):
+def remove_package(ctx, name, options=()):
     state = ctx.read_state()
     info = state["packages"].get(name)
     if info is None:
         raise Fail(TEXT["not_added"].format(name=name))
     ctx.say("packages", text=TEXT["remove_packages"])
-    code, _ = dnf_in_container(ctx, "remove", "-y", name)
+    code, _ = dnf_in_container(ctx, "remove", "-y", *options, name)
     if code != 0:
         raise Fail(TEXT["remove_failed"].format(name=name))
     ctx.say("export")
@@ -804,7 +812,7 @@ def trim_language(ctx, state, key):
         del state["commands"][key]
 
 
-def remove_by_name(ctx, name):
+def remove_by_name(ctx, name, options=()):
     """dnf remove NAME. Looks in the container first, then at the system image. Prints the answer.
 
     Returns "removed" when the container's package went away, otherwise "system" or "none"."""
@@ -812,7 +820,7 @@ def remove_by_name(ctx, name):
     if not ctx.container_exists():
         state = {**empty_state(), "system": state["system"]}
     if name in state["packages"]:
-        remove_package(ctx, name)
+        remove_package(ctx, name, options)
         return "removed"
     if ctx.container_exists():
         # --whatprovides, so that names such as nodejs, npm or java-devel (provides, not packages) are found too.
@@ -824,7 +832,7 @@ def remove_by_name(ctx, name):
             ours = any(name in language_packages(k) for k in LANGS)
             real = found if name not in found and (len(found) == 1 or ours) else [name]
             ctx.say("packages", text=TEXT["remove_packages"])
-            code, _ = dnf_in_container(ctx, "remove", "-y", *(real or [name]))
+            code, _ = dnf_in_container(ctx, "remove", "-y", *options, *(real or [name]))
             if code != 0:
                 raise Fail(TEXT["remove_failed"].format(name=name))
             # All of them: without gcc, dnf takes rust and golang away too. A language that has ended can still have commands here.
@@ -1246,10 +1254,10 @@ def cmd_list(ctx, args):
     return OK
 
 
-def update_container(ctx):
+def update_container(ctx, options=()):
     ensure_container(ctx)
     ctx.say("packages", text=TEXT["updating"])
-    code, _ = dnf_in_container(ctx, "upgrade", "-y", "--refresh")
+    code, _ = dnf_in_container(ctx, "upgrade", "-y", "--refresh", *options)
     if code != 0:
         raise Fail(TEXT["update_failed"])
     ctx.say("done")
@@ -1264,15 +1272,28 @@ def cmd_update(ctx, args):
 # -- dnf mapping ------------------------------------------------------------------------------------------
 
 def split_dnf(args):
-    """Return (verb words, plain arguments, option words). Options start with a dash."""
-    options = [a for a in args if a.startswith("-")]
-    words = [a for a in args if not a.startswith("-")]
+    """Return (the verb and its plain arguments, the options with their values). Options start with a dash."""
+    words, options, value = [], [], False
+    for arg in args:
+        if value or arg.startswith("-"):
+            options.append(arg)
+        else:
+            words.append(arg)
+        value = not value and arg in VALUE_OPTIONS
     return words, options
+
+
+def options_for_change(options):
+    """The options to give dnf with an install, a removal or an update; -y is there already."""
+    for option in options:
+        if option.split("=", 1)[0] in NOT_WITH_CHANGES:
+            raise Fail(TEXT["dnf_option"].format(option=option.split("=", 1)[0]))
+    return [o for o in options if o not in ("-y", "--assumeyes", "--")]
 
 
 def dnf_raw_in_container(ctx, args, sudo=True):
     args = list(args)
-    if sudo and "-y" not in args and "--assumeyes" not in args:
+    if sudo and not {"-y", "--assumeyes", "--assumeno"} & set(args):
         args.append("-y")
     argv = ["sudo", "-n", "dnf", *args] if sudo else ["dnf", *args]
     code, _ = ctx.run(enter(ctx, *argv))
@@ -1326,6 +1347,7 @@ def cmd_dnf(ctx, args):
         raise Fail(TEXT["dnf_usage"], BAD_ARGS)
     verb, names = words[0], words[1:]
     if verb in ADD_VERBS or (verb in GROUP_VERBS and names[:1] == ["install"]) or verb == "groupinstall":
+        options = options_for_change(options)
         if verb in GROUP_VERBS or verb == "groupinstall":
             ensure_container(ctx)
             code = dnf_raw_in_container(ctx, rest)
@@ -1335,7 +1357,7 @@ def cmd_dnf(ctx, args):
             return OK
         if not names:
             raise Fail(TEXT["dnf_usage"], BAD_ARGS)
-        result = add_packages(ctx, names)
+        result = add_packages(ctx, names, options)
         if not result:
             print(TEXT["group_added"])
             return OK
@@ -1348,16 +1370,18 @@ def cmd_dnf(ctx, args):
     if verb in REMOVE_VERBS:
         if not names:
             raise Fail(TEXT["dnf_usage"], BAD_ARGS)
+        options = options_for_change(options)
         code = OK
         for name in names:
             if not plain_name(name):
                 raise Fail(TEXT["bad_name"].format(item=name), BAD_ARGS)
-            if remove_by_name(ctx, name) != "removed":
+            if remove_by_name(ctx, name, options) != "removed":
                 code = FAILED
         return code
     if verb in UPDATE_VERBS:
+        options = [o for o in options_for_change(options) if o != "--refresh"]
         if ctx.container_exists():
-            update_container(ctx)
+            update_container(ctx, options)
         print(TEXT["system_updates"])
         return OK
     if verb in SYSTEM_UPGRADE_VERBS:

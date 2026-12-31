@@ -104,6 +104,7 @@ Nothing asks you to confirm.
 | `--help`, `-h`, `--version`, `help` | The host's own dnf answers. |
 | `system-upgrade`, `offline-upgrade` | One line saying the system updates as a whole image in System Updates. |
 | `check-update`, `history`, `clean`, `makecache`, `leaves`, `downgrade`, `mark` and others about installed packages | Run in the container. Without one: one line, and none is made. |
+| `--assumeno`, `--downloadonly`, `--destdir`, `--offline`, `--store`, `--installroot` with an install, a removal or an update | One line. Nothing is changed. Other options go to the container's dnf. |
 | anything else | Runs in the container if it exists, else on the host. |
 
 After an install you see one line, for example:

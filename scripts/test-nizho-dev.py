@@ -996,6 +996,35 @@ class DnfMappingTest(Prepared):
                 with self.subTest(words):
                     self.assertEqual(self.env.run("dnf", *words, timeout=10).returncode, 0)
 
+    def test_a_dry_run_changes_nothing(self):
+        # -y is always added, so an option that says "only try it" must not be dropped.
+        self.env.run("dnf", "install", "htop")
+        for words in (["install", "--assumeno", "x"], ["--assumeno", "install", "x"], ["install", "--downloadonly", "x"], ["install", "x", "--destdir=/tmp"],
+                      ["install", "--offline", "x"], ["install", "--installroot", "/mnt", "x"], ["group", "install", "--assumeno", "x"],
+                      ["remove", "--assumeno", "htop"], ["upgrade", "--assumeno"], ["update", "--downloadonly"]):
+            with self.subTest(words):
+                self.env.log.write_text("")
+                result = self.env.run("dnf", *words)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertRegex(result.stderr, r"^--[a-z]+ does not work here\. Nothing was changed\.$")
+                self.assertEqual([c for c in self.env.calls() if "dnf " in c], [])
+        self.assertIn("htop", self.env.state()["packages"])
+        self.env.log.write_text("")
+        self.env.run("dnf", "distro-sync", "--assumeno")
+        self.assertIn(self.enter("sudo -n dnf distro-sync --assumeno"), self.env.calls())
+
+    def test_the_value_of_an_option_is_not_a_package(self):
+        for words, given in ((["install", "-x", "foo", "bar"], "install -y -x foo bar"), (["--repo", "fedora", "install", "htop"], "install -y --repo fedora htop"),
+                             (["install", "--setopt", "a=b", "htop"], "install -y --setopt a=b htop"), (["install", "-y", "--repo=fedora", "htop"], "install -y --repo=fedora htop"),
+                             (["install", "--best", "--", "htop"], "install -y --best htop"), (["upgrade", "--exclude", "kernel"], "upgrade -y --refresh --exclude kernel")):
+            with self.subTest(words):
+                self.env.log.write_text("")
+                self.assertEqual(self.env.run("dnf", *words).returncode, 0)
+                self.assertIn(self.enter("sudo -n dnf " + given), self.env.calls())
+        self.assertEqual(set(self.env.state()["packages"]), {"bar", "htop"})
+        self.env.run("dnf", "remove", "--no-autoremove", "htop")
+        self.assertIn(self.enter("sudo -n dnf remove -y --no-autoremove htop"), self.env.calls())
+
     def test_other_verbs_run_in_the_container(self):
         self.env.run("dnf", "makecache")
         self.assertIn(self.enter("sudo -n dnf makecache -y"), self.env.calls())
