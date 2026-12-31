@@ -1,4 +1,5 @@
 pub mod dns;
+mod endings;
 pub mod hostname;
 pub mod ipv6;
 pub mod firewall;

@@ -39,7 +39,7 @@ impl NizhodState {
             }
             "dns" => {
                 self.dns_status = DnsStatus::Error;
-                self.settings.retain(|e| e.id != "dns");
+                self.settings.retain(|e| !matches!(e.id, "dns" | "dns-vpn"));
             }
             "hostname" => {
                 self.hostname_privacy = false;
