@@ -8,6 +8,7 @@ The fakes only write their argument lists to a log file. Real distrobox and podm
 import json
 import os
 import pty
+import re
 import shutil
 import signal
 import stat
@@ -268,6 +269,14 @@ class FreshContainerTest(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertTrue(foreign.exists(), "a file without distrobox's mark must be left alone")
 
+    def test_a_setup_that_was_cut_off_is_finished_by_the_next_button(self):
+        self.assertEqual(self.env.run("setup", FAKE_FAIL="enter").returncode, 1)  # made, but no network for git
+        self.assertEqual(json.loads(self.env.run("status", "--json").stdout)["container"], "present")
+        self.assertEqual(self.env.run("lang", "go").returncode, 0)
+        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y git-core", self.env.calls()[-40:])
+        self.assertEqual(self.env.state()["commands"]["base"], ["git"])
+        self.assertEqual(len([c for c in self.env.calls() if c.startswith("distrobox create")]), 1)
+
     def test_first_start_progress_line_comes_after_create(self):
         lines = self.env.run("setup", "--progress").stdout.splitlines()
         text = [l for l in lines if l.startswith("progress:")]
@@ -322,7 +331,106 @@ class StopTest(unittest.TestCase):
         else:
             os.kill(grandchild, signal.SIGKILL)
             self.fail("the process the download started is still running")
-        self.assertIn("podman exec --user root nizho-dev pkill -INT -x dnf5", env.calls())
+        self.assertIn("podman exec --user root nizho-dev pkill -INT -x dnf5?", env.calls())
+
+
+class TerminalStopTest(unittest.TestCase):
+    """Settings runs nizho-dev in a terminal: Ctrl+C is SIGINT, closing the window is SIGHUP and takes the terminal away."""
+
+    def stop_with(self, close):
+        env = Env(self)
+        self.assertEqual(env.run("setup").returncode, 0)
+        master, slave = pty.openpty()
+        proc = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "lang", "go"], stdin=slave, stdout=slave, stderr=slave,
+                                start_new_session=True,
+                                env={"PATH": f"{env.bin}:{env.hostbin}", "HOME": str(env.home), "FAKE_LOG": str(env.log),
+                                     "FAKE_DIR": str(env.dir), "NIZHO_DEV_CONTAINER_MARKS": str(env.dir / "none"),
+                                     "FAKE_HANG": "enter"})
+        os.close(slave)
+        pidfile = env.dir / "grandchild"
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            time.sleep(0.05)
+        grandchild = int(pidfile.read_text())
+        said = b""
+        if close:
+            os.close(master)
+            proc.send_signal(signal.SIGHUP)
+        else:
+            proc.send_signal(signal.SIGINT)
+        code = proc.wait(timeout=20)
+        if not close:
+            try:
+                while chunk := os.read(master, 4096):
+                    said += chunk
+            except OSError:
+                pass
+            os.close(master)
+        for _ in range(60):
+            try:
+                if Path(f"/proc/{grandchild}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                    break
+            except (ProcessLookupError, FileNotFoundError):
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(grandchild, signal.SIGKILL)
+            self.fail("the install goes on without anybody watching it")
+        self.assertEqual(code, 143)
+        self.assertIn("podman exec --user root nizho-dev pkill -INT -x dnf5?", env.calls())
+        self.assertNotIn("go", env.state()["languages"])
+        return said.decode()
+
+    def test_ctrl_c_stops_the_install_and_says_so(self):
+        said = self.stop_with(close=False)
+        self.assertIn("Stopped.", said)
+        self.assertNotIn("Traceback", said)
+
+    def test_closing_the_terminal_stops_the_install(self):
+        self.stop_with(close=True)
+
+    def test_with_nohup_the_install_outlives_the_terminal(self):
+        env = Env(self)
+        self.assertEqual(env.run("setup").returncode, 0)
+        proc = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "lang", "go"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN),
+                                env={"PATH": f"{env.bin}:{env.hostbin}", "HOME": str(env.home), "FAKE_LOG": str(env.log),
+                                     "FAKE_DIR": str(env.dir), "NIZHO_DEV_CONTAINER_MARKS": str(env.dir / "none"),
+                                     "FAKE_HANG": "enter"})
+        try:
+            for _ in range(100):
+                if (env.dir / "grandchild").exists():
+                    break
+                time.sleep(0.05)
+            proc.send_signal(signal.SIGHUP)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                proc.wait(timeout=1)
+        finally:
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=20)
+
+
+class DnfNameTest(unittest.TestCase):
+    def test_the_stop_finds_dnf_under_the_name_it_was_started_with(self):
+        # `sudo dnf` runs dnf5, but the process carries the name of the link: dnf.
+        word = re.search(r'"pkill", "-INT", "-x", "([^"]+)"', SCRIPT.read_text()).group(1)
+        with tempfile.TemporaryDirectory() as folder:
+            for name, found in (("dnf", True), ("dnf5", True), ("dnf5daemon", False)):
+                link = Path(folder) / name
+                link.symlink_to(shutil.which("sleep"))
+                proc = subprocess.Popen([str(link), "30"])
+                try:
+                    for _ in range(100):
+                        if Path(f"/proc/{proc.pid}/comm").read_text().strip() == name:
+                            break
+                        time.sleep(0.02)
+                    seen = subprocess.run(["pgrep", "-P", str(os.getpid()), "-x", word], capture_output=True, text=True).stdout
+                    self.assertEqual(str(proc.pid) in seen.split(), found, name)
+                finally:
+                    proc.kill()
+                    proc.wait()
 
 
 class Prepared(unittest.TestCase):
@@ -537,7 +645,7 @@ class AddRemoveTest(Prepared):
         self.assertEqual(self.env.run("update").returncode, 0)
         self.assertIn(self.enter("sudo -n dnf upgrade -y --refresh"), self.env.calls())
 
-    def test_sigterm_during_dnf_stops_it_and_asks_dnf5_to_stop(self):
+    def test_sigterm_during_dnf_stops_it_and_asks_dnf_to_stop(self):
         proc = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "lang", "go"], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env={"PATH": f"{self.env.bin}:{self.env.hostbin}", "HOME": str(self.env.home),
@@ -553,7 +661,7 @@ class AddRemoveTest(Prepared):
         self.assertEqual(proc.returncode, 143)
         self.assertEqual(err.strip().splitlines()[-1], "Stopped.")
         calls = self.env.calls()
-        self.assertEqual(calls[-1], "podman exec --user root nizho-dev pkill -INT -x dnf5")
+        self.assertEqual(calls[-1], "podman exec --user root nizho-dev pkill -INT -x dnf5?")
         self.assertEqual(self.env.state()["languages"], [])
 
 
