@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -330,8 +331,10 @@ class Reason(StandIn):
         self.script("restic", "exit 0")
         self.assertEqual(self.run_cli("now")[0], 0)
         self.assertIsNone(self.problem())
-        self.assertFalse(os.path.exists(nb.record_path()))
         self.assertEqual(self.run_cli("status")[1].strip(), "Last backup: just now.")
+        self.assertEqual(list(nb.read_record()), ["half"], "only that the failed one left something on the drive")
+        self.assertEqual(self.run_cli("tidy")[0], 0)
+        self.assertFalse(os.path.exists(nb.record_path()))
 
     def test_a_backup_started_by_hand_is_not_called_a_scheduled_one(self):
         self.run_cli("now")
@@ -1914,6 +1917,31 @@ for s in json.load(sys.stdin): print("copy", s["hostname"][-2:] == "ff", s["time
         again = {"message_type": "error", "during": "archival", "item": self.home + "/a", "error": {"message": "parts of /a not found in the repository index; storing the file again"}}
         lost = dict(again, item=self.home + "/b", error={"message": "open /b: permission denied"})
         self.assertEqual(nb.not_saved(json.dumps(again) + "\n" + json.dumps(lost), self.home), {"count": 1, "items": [["b", "permission denied"]]})
+
+    def test_what_a_backup_that_was_cut_off_left_on_the_drive_goes(self):
+        def size():
+            # restic 0.16 can also leave one half-written file, "-tmp-", that no command of restic removes.
+            return sum(os.path.getsize(os.path.join(r, n)) for r, _, names in os.walk(self.repo) for n in names if "-tmp-" not in n) >> 20
+        for i in range(12):
+            with open(os.path.join(self.home, "Documents", f"{i}.bin"), "wb") as f:
+                f.write(os.urandom(10 << 20))
+        self.run_cli("setup", "--to", self.repo)
+        # Like an eject: the run ends when some of it is on the drive.
+        run = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "nizho-backup"), "now", "--quiet", "--scheduled"], start_new_session=True)
+        for _ in range(400):
+            if size() > 30 or run.poll() is not None:
+                break
+            time.sleep(0.01)
+        os.killpg(run.pid, signal.SIGTERM)
+        run.wait()
+        time.sleep(0.5)  # restic has a moment of its own to end
+        left = size()
+        self.assertGreater(left, 14)
+        self.assertEqual(self.run_cli("now", "--quiet", "--scheduled")[0], 0)
+        self.assertEqual(self.run_cli("tidy", "--scheduled")[0], 0)
+        self.assertLess(size(), 130, f"{left} MB of the first try")
+        record = os.path.join(os.environ["XDG_CONFIG_HOME"], "nizho", "backup.problem")
+        self.assertFalse(os.path.exists(record), "nothing is left to do")
 
     def letter(self, text, when, zone="Asia/Kolkata"):
         """The daily run at WHEN, by the clock of a computer in ZONE, after TEXT was written."""

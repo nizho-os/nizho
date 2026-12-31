@@ -2,12 +2,15 @@
 
     cd backup && python3 -m unittest test_backup_power
 """
+import datetime as dt
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -135,6 +138,91 @@ class Power(unittest.TestCase):
         self.supply("BAT0", type="Battery", capacity="?")
         self.scheduled()
         self.assertEqual(self.ran(), ["backup", "forget", "check"])  # the check is due once a week
+
+    def unit(self, **env):
+        """What the unit does when it is started: its condition, then its commands."""
+        with open(UNIT) as f:
+            lines = [x.strip().partition("=")[::2] for x in f if x.startswith("Exec")]
+        for key in ("ExecCondition", "ExecStart", "ExecStartPost"):
+            for command in [value.split()[1:] for name, value in lines if name == key]:
+                r = self.tool(*command, **env)
+                self.assertEqual((r.stdout, r.stderr), ("", "") if key != "ExecStartPost" else (r.stdout, r.stderr))
+                if r.returncode:
+                    return False
+        return True
+
+    def config(self, **changes):
+        path = os.path.join(self.conf, "backup.json")
+        with open(path) as f:
+            cfg = json.load(f)
+        if changes:
+            cfg.update(changes)
+            with open(path, "w") as f:
+                json.dump(cfg, f)
+        return cfg
+
+    def test_the_unit_runs_once_a_day_whoever_starts_it(self):
+        os.rename(self.repo, self.repo + ".away")
+        self.assertFalse(self.unit(), "the timer, without the drive")
+        os.rename(self.repo + ".away", self.repo)
+        self.assertTrue(self.unit(), "the drive came later that day")
+        self.assertEqual(self.ran(), ["backup", "forget", "check"])
+        self.assertFalse(self.unit(), "connected again, or the timer after it")
+        self.assertEqual(self.ran(), ["backup", "forget", "check"])
+        yesterday = (dt.datetime.now() - dt.timedelta(days=1)).isoformat(timespec="seconds")
+        for when in (yesterday, "2099-01-01T10:00:00", None):  # the second: made while the clock was wrong
+            self.config(last_ok=when)
+            self.assertTrue(self.unit(), when)
+        self.assertEqual(self.ran().count("backup"), 4)
+        self.assertEqual(self.tool("now").returncode, 0)
+        self.assertEqual(self.ran().count("backup"), 5, "a person can always start one")
+
+    def test_a_schedule_that_is_off_starts_nothing(self):
+        systemctl = os.path.join(self.tmp, "systemctl")
+        for said, due in (("disabled", False), ("masked", False), ("enabled", True), ("", True)):
+            with open(systemctl, "w") as f:
+                f.write(f"#!/bin/sh\necho {said}\n")
+            os.chmod(systemctl, 0o755)
+            self.assertEqual(self.tool("due", NIZHO_BACKUP_SYSTEMCTL=systemctl).returncode, 0 if due else 1, said)
+
+    def test_an_old_backup_is_called_old_only_with_a_schedule(self):
+        systemctl = os.path.join(self.tmp, "systemctl")
+        for days, said, old in ((6, "enabled", False), (7, "enabled", True), (40, "enabled", True), (40, "disabled", False), (-40, "enabled", False)):
+            with open(systemctl, "w") as f:
+                f.write(f"#!/bin/sh\necho {said}\n")
+            os.chmod(systemctl, 0o755)
+            self.config(last_ok=(dt.datetime.now() - dt.timedelta(days=days, minutes=1)).isoformat(timespec="seconds"))
+            self.assertIs(json.loads(self.tool("status", "--json", NIZHO_BACKUP_SYSTEMCTL=systemctl).stdout)["old"], old, (days, said))
+
+    def test_an_eject_ends_the_daily_run_and_nothing_else(self):
+        restic, systemctl = os.path.join(self.tmp, "restic"), os.path.join(self.tmp, "systemctl")
+        with open(restic, "w") as f:
+            f.write('#!/bin/sh\necho "$1" >> "$RESTIC_LOG"\nexec sleep 20\n')
+        for how, ends in ((("now", "--quiet", "--scheduled"), True), (("now",), False)):
+            run = subprocess.Popen([sys.executable, "-I", TOOL, *how], env=self.env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                before = len(self.ran())
+                for _ in range(100):
+                    if len(self.ran()) > before or run.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                with open(systemctl, "w") as f:  # like systemd: the whole group, and it waits
+                    f.write(f'#!/bin/sh\n[ "$2" = stop ] || exit 0\nkill -TERM -{run.pid}\nwhile grep -q "^State:.[^Z]" /proc/{run.pid}/status; do sleep 0.05; done\n')
+                os.chmod(systemctl, 0o755)
+                # The process is ours, so nobody else collects it: what it left behind is no longer counted as running.
+                r = self.tool("make-way", NIZHO_BACKUP_SYSTEMCTL=systemctl)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+                if ends:
+                    self.assertEqual(run.wait(5), -signal.SIGTERM)
+                    s = self.status()
+                    self.assertEqual((s["text"], s.get("problem")), ("No backup has finished yet.", None), "not told as cut off")
+                    self.assertEqual(self.tool("due").returncode, 0, "still due")
+                else:
+                    self.assertIsNone(run.poll(), "a backup that a person started goes on")
+            finally:
+                if run.poll() is None:
+                    os.killpg(run.pid, signal.SIGKILL)
+                run.wait()
 
     def test_the_timers_unit_uses_the_rule(self):
         with open(UNIT) as f:

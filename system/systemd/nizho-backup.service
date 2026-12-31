@@ -4,8 +4,12 @@ ConditionPathExists=%E/nizho/backup.json
 
 [Service]
 Type=oneshot
+# Once a day, and only while the drive is there. nizho-priority starts this when the drive is connected later. A drive that is
+# plugged in and not open is opened by "now" and closed at the end.
+ExecCondition=/usr/bin/nizho-backup due
 # --scheduled: on battery at 20 % or less nothing is backed up; nizho-priority starts this again on the charger.
 ExecStart=/usr/bin/nizho-backup now --quiet --scheduled
 ExecStartPost=/usr/bin/nizho-backup tidy --scheduled
+ExecStopPost=/usr/bin/nizho-backup close
 Nice=19
 IOSchedulingClass=idle

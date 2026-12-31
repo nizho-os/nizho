@@ -123,6 +123,10 @@ class HoldsBackup(Fail):
     exit_code = 4  # Settings then asks for the recovery key
 
 
+class NotDue(Fail):
+    """No backup is due now."""
+
+
 class NeedKey(Fail):
     exit_code = 5
 
@@ -244,7 +248,8 @@ def drop_key_file(key):
 def write_private(path, text):
     """Replaces PATH in one go; only you can read it (mode 0600)."""
     os.makedirs(config_dir(), mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".backup-", dir=config_dir())
+    # Beside PATH: the notes of runtime_path are on another file system, and a rename does not go from one to the other.
+    fd, tmp = tempfile.mkstemp(prefix=".backup-", dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
@@ -767,6 +772,155 @@ def follow_drive(cfg):
                     return
 
 
+UDISKS = "org.freedesktop.UDisks2"
+QUIET = ["a{sv}", "1", "auth.no_user_interaction", "b", "true"]  # never a window that asks for a password
+
+
+def ask_bus(which, name, path, face, method, *args, wait=10):
+    """What a call on the system or user bus answers, and what went wrong."""
+    try:
+        p = subprocess.run(["busctl", which, "--json=short", "--auto-start=no", "--allow-interactive-authorization=no", f"--timeout={wait}",
+                            "call", name, path, face, method, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           errors="replace", timeout=wait + 5)
+        return (json.loads(p.stdout or '{"data": []}')["data"] if p.returncode == 0 else None), p.stderr
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+        return None, str(e)
+
+
+def bus_value(face, name):
+    found = face.get(name) if isinstance(face, dict) else None
+    return found.get("data") if isinstance(found, dict) else None
+
+
+def runtime_path(name):
+    """Until the next sign-out: what is said here is about drives that are plugged in now."""
+    folder = os.environ.get("XDG_RUNTIME_DIR")
+    return os.path.join(folder, "nizho-backup." + name) if folder else None
+
+
+def runtime_note(name):
+    try:
+        with open(runtime_path(name)) as f:
+            note = json.load(f)
+        return note if isinstance(note, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def forget_note(name):
+    with contextlib.suppress(OSError, TypeError):
+        os.unlink(runtime_path(name))
+
+
+def chosen_drive(cfg):
+    """The backup's drive as UDisks sees it, open or not, or {}. With two drives of one number nobody can tell which is
+    the right one, so then neither is."""
+    old = seen_drive(cfg)
+    at, uuid = old.get("at"), old.get("id")
+    if not cfg or not isinstance(at, str) or not isinstance(uuid, str) or not uuid or "/" in uuid or not runtime_path(""):
+        return {}
+    said, _ = ask_bus("--system", UDISKS, "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+    things = said[0] if said and isinstance(said[0], dict) else {}
+    same = [(path, faces) for path, faces in things.items() if bus_value(faces.get(UDISKS + ".Block"), "IdUUID") == uuid]
+    if len(same) != 1:
+        return {}
+    (path, faces), = same
+    block, files = faces[UDISKS + ".Block"], faces.get(UDISKS + ".Filesystem")
+    # One with a password of its own, one that is set up in /etc/fstab and one that UDisks hides are the person's own affair.
+    usual = files is not None and bus_value(block, "CryptoBackingDevice") in (None, "/") \
+        and not bus_value(block, "Configuration") and not bus_value(block, "HintIgnore") and not bus_value(block, "ReadOnly")
+    drive = things.get(bus_value(block, "Drive")) or {}
+    return {"path": path, "uuid": uuid, "inside": os.path.relpath(cfg["repo"], at), "usual": usual, "open": bool(bus_value(files, "MountPoints")),
+            "since": bus_value(drive.get(UDISKS + ".Drive"), "TimeDetected")}  # another time after it was plugged in again
+
+
+def leave_alone(drive):
+    """This drive was ejected, or is not the one it seemed to be: not opened by itself until it is plugged in again."""
+    if drive:
+        with contextlib.suppress(OSError):
+            write_private(runtime_path("leave"), json.dumps({"uuid": drive["uuid"], "since": drive["since"]}))
+
+
+def closed_drive(cfg):
+    """The chosen drive when it is plugged in, not open, and one that may be opened."""
+    drive = chosen_drive(cfg)
+    if not drive or drive["open"] or not drive["usual"] or drive["inside"].split(os.sep)[0] == os.pardir:
+        return {}
+    return drive
+
+
+def somebody_is_here():
+    """Whether this person's session is the one on the screen, and not locked. Without a clear answer it is not."""
+    login = "org.freedesktop.login1"
+    user, _ = ask_bus("--system", login, "/org/freedesktop/login1", login + ".Manager", "GetUser", "u", str(os.getuid()))
+    shown, _ = ask_bus("--system", login, user[0], "org.freedesktop.DBus.Properties", "Get", "ss", login + ".User", "Display") if user else (None, "")
+    try:
+        path = shown[0]["data"][1]
+    except (TypeError, KeyError, IndexError):
+        return False
+    said, _ = ask_bus("--system", login, path, "org.freedesktop.DBus.Properties", "GetAll", "s", login + ".Session")
+    session = said[0] if said else {}
+    if bus_value(session, "Active") is not True or bus_value(session, "LockedHint") is not False or bus_value(session, "Remote") is not False:
+        return False
+    locked, _ = ask_bus("--user", "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "GetActive")
+    return bool(locked) and locked[0] is False
+
+
+def may_open(cfg):
+    drive = closed_drive(cfg)
+    left = runtime_note("leave")
+    if not drive or (left.get("uuid"), left.get("since")) == (drive["uuid"], drive["since"]) or not somebody_is_here():
+        return {}
+    return drive
+
+
+def open_drive(cfg):
+    """Opens the chosen drive for the daily backup, as the person would in Files. Nothing is written to it before our key
+    has opened the backup on it: a number can be copied."""
+    drive = may_open(cfg)
+    if not drive:
+        return
+    # Before it is opened: whatever happens then, "close" knows of it.
+    write_private(runtime_path("opened"), json.dumps({k: drive[k] for k in ("path", "uuid", "since")}))
+    said, wrong = ask_bus("--system", UDISKS, drive["path"], UDISKS + ".Filesystem", "Mount", *QUIET, wait=90)
+    if not said or not isinstance(said[0], str):
+        if "already mounted" in wrong.lower():
+            forget_note("opened")  # the person was quicker, so it is theirs
+        else:
+            close_drive(cfg)
+        return
+    top = os.path.realpath(said[0])
+    repo = os.path.normpath(os.path.join(said[0], drive["inside"]))
+    with contextlib.suppress(Fail, OSError):
+        if (os.path.realpath(repo) + os.sep).startswith(top + os.sep) and holds_backup(repo) \
+                and restic_process(dict(cfg, repo=repo), ["cat", "config", "--no-lock"], capture=True):
+            if repo != cfg["repo"]:
+                cfg["repo"] = repo
+                save_config(cfg)
+                drive_now(cfg)
+            return
+    leave_alone(drive)
+    close_drive(cfg)
+
+
+def close_drive(cfg):
+    """Closes the drive again if it was opened for the backup. When something still uses it, it stays open."""
+    note = runtime_note("opened")
+    drive = chosen_drive(cfg) if note else {}
+    forget_note("opened")  # first: a closing that is cut off must not close what the person opens later
+    # Another drive can have the name of one that was pulled out.
+    ours = bool(drive) and all(drive[k] == note.get(k) for k in ("path", "uuid", "since"))
+    for _ in range(20) if ours else []:
+        said, wrong = ask_bus("--system", UDISKS, note["path"], UDISKS + ".Filesystem", "Unmount", *QUIET, wait=90)
+        if said is not None or "busy" not in wrong.lower():
+            break
+        time.sleep(0.5)
+
+
+def cmd_close(a):
+    close_drive(load_config() or {})
+
+
 def drive_now(cfg):
     """The backup drive for "status": as it is, or as it was when it was last here."""
     old, repo = seen_drive(cfg), cfg["repo"]
@@ -829,6 +983,7 @@ def cmd_setup(a):
             os.unlink(config_path())  # there was none before, see above
         raise
     write_record({})
+    drive_now(load_config())
     print("Backups are set up.")
     print(f"Backup folder: {dest}")
     print("Recovery key (write this down or keep a copy somewhere other than this computer):")
@@ -938,6 +1093,7 @@ def cmd_open(a):
         if here is None:
             drop_key_file(key)
         raise
+    drive_now(cfg)
     print(f"The backup in {dest} is in use again. It holds {len(saved)} saved " + ("copy." if len(saved) == 1 else "copies."))
     print("New backups are added to it. The copies that are there stay.")
 
@@ -1039,6 +1195,47 @@ def note_failure(cfg):
     save_config(cfg)
 
 
+def schedule_on():
+    """Whether the daily backup is on. systemctl reads this from files; without an answer it counts as on."""
+    try:
+        p = subprocess.run([os.environ.get("NIZHO_BACKUP_SYSTEMCTL", "systemctl"), "--user", "is-enabled", "nizho-backup.timer"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return p.stdout.strip() not in ("disabled", "masked", "masked-runtime")
+
+
+def cmd_due(a):
+    """For the daily backup's unit: ends with 0 when the drive is here, or can be opened, and today's backup is not made
+    yet, with 1 when not. A day is one of the calendar; a time ahead of the clock was a wrong clock and does not count."""
+    cfg = load_config()
+    if not cfg or str(cfg.get("last_ok"))[:10] == dt.date.today().isoformat() or not schedule_on():
+        raise NotDue()
+    follow_drive(cfg)
+    if not drive_connected(cfg) and not may_open(cfg):
+        raise NotDue()
+
+
+def cmd_make_way(a):
+    """The backup drive is being ejected: the daily backup ends and is not told as one that was cut off. It is still due.
+    restic saves again what it had not listed yet, and the tidying removes the first of the two. A backup that a person
+    started is left alone."""
+    cfg = load_config()
+    if cfg:
+        leave_alone(chosen_drive(cfg))
+    forget_note("opened")  # the person closes it
+    run = read_record().get("running")
+    if not run or not run.get("scheduled"):
+        return
+    subprocess.run([os.environ.get("NIZHO_BACKUP_SYSTEMCTL", "systemctl"), "--user", "stop", "nizho-backup.service"],
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=100)
+    with contextlib.suppress(OSError, ValueError), open(record_path()) as f:
+        rec = json.load(f)
+        if rec.get("running") == run and process_start(run["pid"]) != run["start"]:
+            del rec["running"]
+            write_record(rec)
+
+
 def cmd_now(a):
     cfg = need_config()
     if a.scheduled and low_battery():
@@ -1047,12 +1244,17 @@ def cmd_now(a):
             pass
         print(WAITING_TEXT)
         return
+    if a.scheduled and not drive_connected(cfg):
+        open_drive(cfg)
     if a.quiet and not drive_connected(cfg):
         return
     if len(cfg["paths"]) == 1 and not os.access(cfg["paths"][0], os.R_OK | os.X_OK):
         cfg["paths"] = [os.path.expanduser("~")]  # settings copied here from an account with another name
     # Written before restic starts, so that a backup cut off by a power loss is told as one.
+    # "half": what a backup that did not end well left on the drive, until the tidying removes it.
     rec = read_record()
+    half = rec.get("half")
+    rec["half"] = {"when": now_text()}
     rec["running"] = {"pid": os.getpid(), "start": process_start(os.getpid()), "when": now_text(), "scheduled": a.quiet}
     write_record(rec)
     del rec["running"]
@@ -1082,6 +1284,8 @@ def cmd_now(a):
         told = tell_left_out(told, new["unsaved"], a.quiet)
     if "damaged" in rec:
         new["damaged"] = rec["damaged"]  # a new copy does not mend the older ones
+    if half:
+        new["half"] = half
     write_record(dict(new, told=told) if told else new)
     cfg["last_ok"] = now_text()
     cfg.pop("last_failed", None)
@@ -1224,6 +1428,16 @@ def ago(ts):
     return f"{s // 86400} days ago"
 
 
+OLD_DAYS = 7  # a daily backup that is this old is shown as a warning
+
+
+def days_since(ts):
+    try:
+        return (dt.datetime.now() - dt.datetime.fromisoformat(ts)).days
+    except (TypeError, ValueError):
+        return 0
+
+
 OTHERS = (" The drive also holds copies that Nizho does not remove: from another computer, an earlier installation "
           "or an earlier version of Nizho.")
 
@@ -1237,7 +1451,8 @@ def cmd_status(a):
         follow_drive(cfg)
         connected = drive_connected(cfg)
         info = {"configured": True, "repo": cfg["repo"], "connected": connected, "last_ok": cfg.get("last_ok"),
-                "has_copies": bool(cfg.get("last_ok") or cfg.get("others"))}
+                "has_copies": bool(cfg.get("last_ok") or cfg.get("others")),
+                "old": days_since(cfg.get("last_ok")) >= OLD_DAYS and schedule_on()}
         if cfg.get("last_ok"):
             info["text"] = "Last backup: " + ago(cfg["last_ok"])
         else:
@@ -1248,6 +1463,9 @@ def cmd_status(a):
         info["drive"] = drive_now(cfg)
         if info["drive"].get("folder_gone"):
             info["text"] += ". The backup folder was not found."
+        elif not connected and chosen_drive(cfg).get("open") is False:
+            info["closed"] = True
+            info["text"] += ". The backup drive is not open."
         elif not connected:
             info["text"] += ". The backup drive is not connected."
         else:
@@ -1624,6 +1842,10 @@ def cmd_tidy(a):
         look_over(cfg)  # nothing is removed from a backup that may be damaged, until it is found whole
     try:
         removed = tidy(cfg)
+        rec = read_record()
+        if rec.pop("half", None):
+            clean(cfg)
+            write_record(rec)
     except ResticFail as e:
         note_damage(cfg, e, a.scheduled)
         raise
@@ -1722,8 +1944,13 @@ def main(argv=None):
     q = sub.add_parser("snapshots"); q.add_argument("--json", action="store_true"); q.set_defaults(f=cmd_snapshots)
     l = sub.add_parser("ls"); l.add_argument("path", nargs="?"); l.add_argument("--snapshot"); l.add_argument("--json", action="store_true"); l.set_defaults(f=cmd_ls)
     sub.add_parser("unlock").set_defaults(f=cmd_unlock)
+    sub.add_parser("due").set_defaults(f=cmd_due)
+    sub.add_parser("make-way").set_defaults(f=cmd_make_way)
+    sub.add_parser("close").set_defaults(f=cmd_close)
     y = sub.add_parser("tidy"); y.add_argument("--scheduled", action="store_true"); y.set_defaults(f=cmd_tidy)
     a = p.parse_args(argv)
+    if a.cmd in ("setup", "open", "restore") or (a.cmd in ("now", "tidy") and not a.scheduled):
+        forget_note("opened")  # a person uses the drive now, so it is not closed after the daily backup
     try:
         if a.cmd in ("setup", "open", "now", "tidy", "restore", "unlock"):
             with exclusive():
@@ -1734,6 +1961,8 @@ def main(argv=None):
         if a.cmd == "now" and a.quiet:
             return 0
         print(f"nizho-backup: {e}", file=sys.stderr)
+        return 1
+    except NotDue:
         return 1
     except Fail as e:
         complain(a, e, str(e))
