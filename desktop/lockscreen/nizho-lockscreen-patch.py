@@ -1,9 +1,9 @@
 #!/usr/bin/python3
 """Restyle Plasma's session lock screen (Meta+L) to the Nizho design, at image build time.
 
-While idle the clock is large, light and to the left, as on the Nizho login screen; when the password
-field appears it moves back above the account, where KDE puts it. Only the clock block, its shadow and
-a darkening over the wallpaper change. If Plasma's files no longer contain the exact blocks
+While idle the time and the date stand to the left on one line, light and at the size of the approved picture;
+when the password field appears the clock moves back above the account, where and as KDE draws it
+(NizhoClock.qml, copied beside it). Only the clock block and a darkening over the wallpaper change. If Plasma's files no longer contain the exact blocks
 and names below, this exits non-zero and nizho-part puts KDE's own lock screen back, so a changed upstream file can never ship
 half-patched, and a renamed one can never keep Enter from signing in. kscreenlocker falls back to its
 built-in locker if the QML fails to load. A mistake that still loads can block unlocking, so after a
@@ -98,33 +98,27 @@ EDITS = [
             opacity: 0.45
         }
 """),
-    ("""        DropShadow {
-            id: clockShadow
-            anchors.fill: clock
-            source: clock
-""", """        DropShadow {
-            id: clockShadow
-            anchors.fill: clock
-            source: clock
-            // Nizho: follow the clock's size change, or an unscaled copy shows underneath.
-            scale: clock.scale
-            transformOrigin: clock.transformOrigin
-"""),
     ("""            visible: y > 0 && config.alwaysShowClock
             anchors.horizontalCenter: parent.horizontalCenter
             y: (mainBlock.userList.y + mainStack.y)/2 - height/2
+            Layout.alignment: Qt.AlignBaseline
+        }
 """, """            visible: y > 0 && config.alwaysShowClock
-            // Nizho: while idle the clock is large and to the left, as on the Nizho login screen; when the
-            // password field appears it moves back above the account, where KDE puts it.
-            x: lockScreenRoot.uiVisible ? (parent.width - width) / 2 : parent.width * 0.083
-            y: lockScreenRoot.uiVisible ? (mainBlock.userList.y + mainStack.y)/2 - height/2 : parent.height * 0.27
-            scale: lockScreenRoot.uiVisible ? 1 : 1.35
-            transformOrigin: lockScreenRoot.uiVisible ? Item.Center : Item.TopLeft
-            Behavior on x { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
-            Behavior on y { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
-            Behavior on scale { NumberAnimation { duration: Kirigami.Units.longDuration; easing.type: Easing.OutCubic } }
-            // The time in a light weight, as on the login screen (KDE draws it DemiBold).
-            Component.onCompleted: if (children.length > 0 && children[0].font) children[0].font.weight = Font.Light
+            // Nizho: while idle the time and the date stand to the left on one line, at the approved size; when
+            // the password field appears the clock is above the account again, as KDE draws it (NizhoClock.qml).
+            x: nizhoClock.clockX
+            y: nizhoClock.clockY
+            Layout.alignment: Qt.AlignBaseline
+        }
+
+        NizhoClock {
+            id: nizhoClock
+            clock: clock
+            area: clock.parent
+            idle: !lockScreenRoot.uiVisible
+            passwordY: (mainBlock.userList.y + mainStack.y)/2 - clock.height/2
+            duration: Kirigami.Units.longDuration
+        }
 """),
 ]
 
@@ -144,6 +138,8 @@ MAIN_BLOCK_EDITS = [
 ]
 
 FILES = {"LockScreenUi.qml": EDITS, "MainBlock.qml": MAIN_BLOCK_EDITS}
+# Our own parts, copied beside Plasma's files.
+HELPERS = ["NizhoClock.qml", "NizhoPassword.qml"]
 
 # Names of Plasma's that the new code above uses and that are in none of the blocks. QML would not report a
 # renamed one: "lockScreenUiVisible" would only be undefined, and no key would reach the password check.
@@ -170,9 +166,10 @@ def main(folder=DIR):
                 sys.exit(f"nizho-lockscreen-patch: expected block not found exactly once in {path}; Plasma changed it")
             text = text.replace(old, new)
         texts[name] = text
-    helper = os.path.join(folder, "NizhoPassword.qml")
-    shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "NizhoPassword.qml"), helper)
-    os.chmod(helper, 0o644)
+    for own in HELPERS:
+        helper = os.path.join(folder, own)
+        shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), own), helper)
+        os.chmod(helper, 0o644)
     for name, text in texts.items():
         open(os.path.join(folder, name), "w", encoding="utf-8").write(text)
     print("nizho-lockscreen-patch: applied")

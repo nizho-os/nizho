@@ -29,13 +29,16 @@ def patched(texts):
 
 plain = {name: "\n".join([old for old, _ in edits] + NEEDS.get(name, [])) for name, edits in FILES.items()}
 rc, out, files = patched(plain)
-assert rc == 0 and files == ["LockScreenUi.qml", "MainBlock.qml", "NizhoPassword.qml"], (rc, files)
+assert rc == 0 and files == ["LockScreenUi.qml", "MainBlock.qml", "NizhoClock.qml", "NizhoPassword.qml"], (rc, files)
 for name, edits in FILES.items():
     assert all(new in out[name] for _, new in edits), name
 assert "pamTimeout" not in out["LockScreenUi.qml"] and "pendingPassword" not in out["LockScreenUi.qml"]
 # The key is looked at before the field takes it, and the view is told to show the field.
 assert "nizhoPassword.onlyWakes(event, text, sessionManager.lockScreenUiVisible)" in out["MainBlock.qml"]
 assert "onWake: lockScreenRoot.uiVisible = true" in out["LockScreenUi.qml"]
+# The clock's place and size come from NizhoClock.qml; nothing scales the clock or its shadow any more.
+assert "x: nizhoClock.clockX" in out["LockScreenUi.qml"] and "idle: !lockScreenRoot.uiVisible" in out["LockScreenUi.qml"]
+assert "scale:" not in out["LockScreenUi.qml"] and "anchors.horizontalCenter: parent.horizontalCenter" not in out["LockScreenUi.qml"]
 for name, edits in FILES.items():
     for i, (old, _) in enumerate(edits):
         for broken in (plain[name].replace(old, ""), plain[name] + "\n" + old):

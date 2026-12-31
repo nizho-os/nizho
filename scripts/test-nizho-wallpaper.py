@@ -484,6 +484,8 @@ with tempfile.TemporaryDirectory() as plug:
         check("lock, %s: the Ribbon" % name, rc == 0 and "WallpaperPlugin=com.github.zzag.dynamic" in after and AVIF in after
               and "ManualLatitude=22.53" in after and "AutoDetectLocation=false" in after and "NizhoReveal" not in after, after)
     for name, before in (("a picture of the user's", "[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///home/u/mine.png\n"),
+                         # One of KDE's own pictures, chosen for the lock screen: a choice like any other (test VM, 26 to 28 December).
+                         ("a picture of KDE's that the user chose", "[Greeter]\nWallpaperPlugin=org.kde.image\n[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/wallpapers/Patak/\n"),
                          ("another plugin", "[Greeter]\nWallpaperPlugin=org.kde.slideshow\n"),
                          ("the user's own dynamic file", "[Greeter]\nWallpaperPlugin=com.github.zzag.dynamic\n[Greeter][Wallpaper][com.github.zzag.dynamic][General]\nImage=file:///home/u/x.avif\n")):
         rc, after = lock_rc(before)

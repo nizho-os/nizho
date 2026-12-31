@@ -176,6 +176,7 @@ class KdesFiles(Image):
         self.fedora(LOCK)
         self.fits_or_is_left_out("lockscreen", "nizho-lockscreen-patch.py", LOCK, (LOCK + "/MainBlock.qml", "nizhoPassword.onlyWakes"))
         self.assertFalse(self.path(LOCK + "/NizhoPassword.qml").exists())
+        self.assertFalse(self.path(LOCK + "/NizhoClock.qml").exists())
 
     def test_clipboard_popup(self):
         (self.tmp / "paste").mkdir()
