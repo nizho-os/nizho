@@ -623,17 +623,25 @@ def run_restic(cfg, args, capture=False):
     return p.stdout if capture else ""
 
 
+WENT_AWAY = "The backup drive went away before this was finished. Connect it, then try again."
+
+
 def read_restic(cfg, args):
     """For commands that only read the backup. restic writes a lock first, so that nothing is removed meanwhile.
     On a drive that is read-only or full it cannot, and nothing could be read back from it any more. Then, and only
     then, it reads without one. Never use this for a command that writes."""
     without = [args[0], "--no-lock"] + args[1:]
     if drive_read_only(cfg["repo"]):
-        return run_restic(cfg, without, capture=True)  # not tried with a lock: restic would try for 15 minutes
+        args = without  # not tried with a lock: restic would try for 15 minutes
     try:
         return run_restic(cfg, args, capture=True)
     except ResticFail as e:
-        if "unable to create lock" in e.words and classify(e.code, e.words, cfg["repo"]) in ("full", "readonly"):
+        if not drive_connected(cfg):
+            raise Fail(WENT_AWAY)
+        kind = classify(e.code, e.words, cfg["repo"])
+        if kind in ("key", "nokey"):
+            raise Fail(" ".join(REASONS[kind]).replace("press Back up now", "try again"))
+        if "unable to create lock" in e.words and kind in ("full", "readonly"):
             return run_restic(cfg, without, capture=True)
         raise
 
@@ -1168,6 +1176,8 @@ def snapshots(cfg):
         snaps.sort(key=lambda x: moment(x["time"]), reverse=True)
     except (ValueError, TypeError, KeyError):
         raise Fail("restic gave an answer that could not be understood.")
+    if not snaps and not drive_connected(cfg):
+        raise Fail(WENT_AWAY)  # restic then finds nothing and ends well
     # A clock that was wrong gave some copy a time that is not its own. The one made last still comes before our others.
     ours = [s for s in snaps if not others_copy(cfg, s)]
     last = next((s for s in ours if last_made(cfg, s)), None)
@@ -1312,7 +1322,8 @@ def list_entries(cfg, snap, rel):
     if base is None:
         raise Fail("This backup does not hold your home folder.")
     target = base if rel == "." else base + "/" + rel
-    out = read_restic(cfg, ["ls", "--json", snap["id"], "--", target])
+    # restic would not find a folder under a name with marks in it: then it lists all, with the same marks.
+    out = read_restic(cfg, ["ls", "--json", snap["id"]] + ([] if "\ufffd" in target else ["--", target]))
     self_node, entries = None, []
     for line in out.splitlines():
         try:
@@ -1384,22 +1395,42 @@ def not_restored(stderr, staging, known=lambda paths: set()):
     """What restic could not bring back, as {path in the backup: why}, or None if it did not say so of each.
     KNOWN says which of some paths are in the backup."""
     total = re.findall(r"There were (\d+) errors", stderr)
-    found, lines = {}, 0
-    for line in stderr.splitlines():
-        if not line.startswith("ignoring error for "):
-            continue
-        lines += 1
-        parts = line[len("ignoring error for "):].split(": ")
+    # A name can hold a line break, so all up to the next message belongs to this one.
+    lines = re.split(r"^ignoring error for ", stderr, flags=re.M)[1:]
+    found = {}
+    for line in lines:
+        parts = line.rstrip("\n").split(": ")
         cuts = [(": ".join(parts[:i]), ": ".join(parts[i:])) for i in range(1, len(parts))]
         # A name can hold ": " too. The longest one that is in the backup is meant. On the disk it is not always there:
         # restic makes a file when it has the first part of it that is good.
         there = known([p for p, _ in cuts]) if len(cuts) > 1 else ()
-        path, why = next(((p, w) for p, w in reversed(cuts) if p in there or os.path.lexists(staging + p)), cuts[0] if cuts else (None, ""))
+        path, why = next(((p, w) for p, w in reversed(cuts) if p in there or on_disk(staging, p)), cuts[0] if cuts else (None, ""))
         if not path or not path.startswith("/"):
             return None
-        if not (why.lower().startswith(ONLY_LOOKS) and os.path.lexists(staging + path)):
+        if not (why.lower().startswith(ONLY_LOOKS) and on_disk(staging, path)):
             found[path] = f"{found[path]}; {why}" if path in found else why  # restic can name one file more than once
-    return found if total and int(total[-1]) == lines else None
+    return found if total and int(total[-1]) == len(lines) else None
+
+
+def blur(name):
+    """NAME with one mark for each run of bytes that are not UTF-8. restic writes such marks, Python keeps the bytes."""
+    return re.sub("[\ufffd\udc80-\udcff]+", "\ufffd", name)
+
+
+def on_disk(top, path):
+    """The files under TOP that PATH, as restic wrote it, can mean: one, or none. With names that are not UTF-8 also more."""
+    found = [top]
+    for part in path.strip("/").split("/"):
+        if blur(part) == part and "\ufffd" not in part:
+            found = [os.path.join(f, part) for f in found if os.path.lexists(os.path.join(f, part))]
+        else:
+            found = [os.path.join(f, n) for f in found if os.path.isdir(f) and not os.path.islink(f) for n in os.listdir(f) if blur(n) == blur(part)]
+    return found
+
+
+def shown(path):
+    """PATH for a sentence: a name that is not UTF-8 cannot be written as it is."""
+    return os.fsencode(path).decode("utf-8", "replace")
 
 
 def in_backup(cfg, snap, paths):
@@ -1421,6 +1452,16 @@ def clear(folder):
         with contextlib.suppress(OSError):
             os.chmod(root, 0o700)
     shutil.rmtree(folder, ignore_errors=True)
+
+
+def clear_leftovers(target):
+    """What a restore of yours that was cut off left in TARGET: a hidden folder, so it looks empty. Only when nothing else is there."""
+    names = os.listdir(target)
+    if all(re.fullmatch(r"\.nizho-restore-[a-z0-9_]{8}", n) for n in names):
+        for n in names:
+            st = os.lstat(os.path.join(target, n))
+            if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid():
+                clear(os.path.join(target, n))
 
 
 def move_out(src, dest):
@@ -1481,6 +1522,8 @@ def cmd_restore(a):
         raise Fail("That folder is part of the backup. Choose another folder.")
     if os.path.exists(target) and not os.path.isdir(target):
         raise Fail("The restore folder is a file, not a folder. Choose an empty folder.")
+    if os.path.exists(target):
+        clear_leftovers(target)
     if os.path.exists(target) and os.listdir(target):
         raise Fail("The restore folder is not empty. Restoring never overwrites your files; choose an empty folder.")
     # Ask restic for each item under the home folder's name INSIDE this backup, as browsing does: on Nizho
@@ -1502,42 +1545,49 @@ def cmd_restore(a):
         for rel in rels:
             includes += ["--include", glob_escape(base + "/" + rel)]
         try:
-            read_restic(cfg, ["restore", snap["id"], "--target", staging] + includes)
+            read_restic(cfg, ["restore", snap["id"], "--sparse", "--target", staging] + includes)
         except ResticFail as e:
             lost = not_restored(e.stderr, staging, lambda paths: in_backup(cfg, snap, paths))
             if lost is None or any(not p.startswith(base + "/") for p in lost):
                 raise
             for path in lost:
                 # restic leaves such a file in its full size with wrong contents. It must not pass for the real one.
-                if not os.path.isdir(staging + path) or os.path.islink(staging + path):
-                    with contextlib.suppress(OSError):
-                        os.unlink(staging + path)
+                for broken in on_disk(staging, path):
+                    if not os.path.isdir(broken) or os.path.islink(broken):
+                        with contextlib.suppress(OSError):
+                            os.unlink(broken)
         # All or nothing: if one was not in the backup, nothing is moved and the folder stays empty.
         found = {}
         for rel in rels:
-            f = staging + base + "/" + rel  # restic keeps the whole path
-            if not os.path.lexists(f):
-                if base + "/" + rel in lost:
+            here = on_disk(staging, base + "/" + rel)  # restic keeps the whole path
+            if not here:
+                if any(blur(p) == blur(base + "/" + rel) for p in lost):
                     continue
-                raise Fail(f"{rel} was not found in that backup.")
-            found[rel] = f
+                raise Fail(f"{shown(rel)} was not found in that backup.")
+            for f in here:
+                found[os.path.relpath(f, staging + base)] = f
+        # The folder was empty when this began. A program can have put something there since.
+        if any(os.path.lexists(os.path.join(target, rel.split(os.sep)[0])) for rel in found):
+            raise Fail("Something of the same name was put into that folder meanwhile, so nothing was restored. Choose an empty folder.")
         for rel in found:
             dest = os.path.join(target, rel)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             move_out(found[rel], dest)
             done.append(dest)
+        os.sync()  # or a power cut a moment later leaves files without their contents
     finally:
         clear(staging)
     if lost:
         raise incomplete(sorted(os.path.relpath(p, base) for p in lost), " ".join(lost.values()), target, bool(done))
     for dest in done:
-        print(f"Restored to {dest}")
+        print(f"Restored to {shown(dest)}")
     print("Your existing files were not touched. Copy back what you need.")
 
 
 def glob_escape(path):
     """restic reads --include as a pattern, so a name such as 'trip [2020]' must be escaped."""
-    return re.sub(r"([\\*?\[\]])", r"\\\1", path)
+    # A name that is not UTF-8 comes from "ls" with marks. What else the star takes along is not moved out.
+    return re.sub("\ufffd+", "*", re.sub(r"([\\*?\[\]])", r"\\\1", path))
 
 
 def cmd_tidy(a):

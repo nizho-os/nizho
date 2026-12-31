@@ -1686,12 +1686,115 @@ for s in json.load(sys.stdin): print("copy", s["hostname"][-2:] == "ff", s["time
         self.assertIsNone(json.loads(self.run_cli("status", "--json")[1])["last_ok"])
 
 
+    def test_a_damaged_file_with_an_odd_name_does_not_hold_back_the_others(self):
+        for name in ("line\nbreak.jpg".encode(), b"caf\xe9.jpg", "\u0ba4\u0bae\u0bbf\u0bb4\u0bcd: 1.jpg".encode()):
+            top = os.path.join(self.tmp, "again")
+            self.home, self.repo = os.path.join(top, "home"), os.path.join(top, "drive")
+            os.environ.update(HOME=self.home, XDG_CONFIG_HOME=os.path.join(self.home, ".config"))
+            photos = os.path.join(self.home, "Photos")
+            os.makedirs(photos)
+            with open(os.path.join(photos, "good.jpg"), "w") as f:
+                f.write("good")
+            self.run_cli("setup", "--to", self.repo)
+            self.assertEqual(self.run_cli("now")[0], 0)
+
+            def packs():
+                return {os.path.join(r, n) for r, _, names in os.walk(os.path.join(self.repo, "data")) for n in names}
+            old = packs()
+            with open(os.path.join(os.fsencode(photos), name), "wb") as f:
+                f.write(os.urandom(3000000))
+            self.assertEqual(self.run_cli("now")[0], 0)
+            hurt = max(packs() - old, key=os.path.getsize)
+            os.chmod(hurt, 0o600)
+            with open(hurt, "r+b") as f:
+                f.seek(1000000)
+                f.write(b"XXXX")
+            code, _, err = self.run_cli("restore", "Photos", "--to", os.path.join(top, "back"))
+            self.assertEqual((code, "1 file or folder is missing: Photos/" in err), (1, True), (name, err))
+            self.assertEqual(os.listdir(os.path.join(top, "back", "Photos")), ["good.jpg"], "the broken one is not there")
+            shutil.rmtree(top)
+
+    def test_a_name_that_is_not_utf_8_can_be_chosen_from_the_list(self):
+        folder = os.path.join(os.fsencode(self.home), b"alte Br\xfccke")
+        os.makedirs(folder)
+        for name, text in ((b"caf\xe9.txt", "coffee"), (b"cafe.txt", "other"), (b"caf-\xe9\xe8.txt", "third")):
+            with open(os.path.join(folder, name), "w") as f:
+                f.write(text)
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        top = next(e["name"] for e in json.loads(self.run_cli("ls", "--json")[1]) if e["name"].startswith("alte"))
+        code, out, err = self.run_cli("ls", "--json", "--", top)
+        self.assertEqual(code, 0, err)
+        name = next(e["name"] for e in json.loads(out) if e["name"].startswith("caf\ufffd"))
+        target = os.path.join(self.tmp, "back")
+        done = subprocess.run([os.path.join(HERE, "nizho-backup"), "restore", "--to", target, "--", f"{top}/{name}"], capture_output=True)
+        self.assertEqual(done.returncode, 0, done)
+        got = os.path.join(os.fsencode(target), b"alte Br\xfccke")
+        self.assertEqual(os.listdir(got), [b"caf\xe9.txt"])
+        with open(os.path.join(got, b"caf\xe9.txt")) as f:
+            self.assertEqual(f.read(), "coffee")
+
+    def test_a_restore_that_was_cut_off_can_be_done_again_in_the_same_folder(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.run_cli("now")
+        target = os.path.join(self.tmp, "back")
+        os.makedirs(target)
+        self.on_this_drive(f"""[ "$1" = restore ] && {{ "{RESTIC}" "$@"; chmod 500 "{target}"/.nizho-restore-*; kill -KILL $PPID; exit 1; }}""")
+        cut = subprocess.run([os.path.join(HERE, "nizho-backup"), "restore", "Documents", "--to", target], capture_output=True)
+        self.assertEqual((cut.returncode, len(os.listdir(target))), (-signal.SIGKILL, 1))
+        os.environ["NIZHO_RESTIC"] = RESTIC
+        synced = []
+        with mock.patch.object(os, "sync", lambda: synced.append(os.listdir(target))):
+            code, _, err = self.run_cli("restore", "Documents", "--to", target)
+        self.assertEqual((code, os.listdir(target)), (0, ["Documents"]), err)
+        self.assertIn("Documents", synced[0], "on the disk before it is called restored")
+        os.makedirs(os.path.join(target, ".nizho-restore-mine"))
+        self.assertIn("not empty", self.run_cli("restore", "Documents", "--to", target)[2])
+        self.assertEqual(sorted(os.listdir(target)), [".nizho-restore-mine", "Documents"])
+
+    def test_a_file_that_appears_in_the_folder_meanwhile_is_not_replaced(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.run_cli("now")
+        target = os.path.join(self.tmp, "back")
+        self.on_this_drive(f"""[ "$1" = restore ] && {{ mkdir -p "{target}/Documents"; echo newer >"{target}/Documents/report.txt"; }}""")
+        code, _, err = self.run_cli("restore", "Documents/report.txt", "--to", target)
+        with open(os.path.join(target, "Documents", "report.txt")) as f:
+            self.assertEqual(f.read(), "newer\n")
+        self.assertEqual((code, "nothing was restored" in err, os.listdir(target)), (1, True, ["Documents"]), err)
+
+    def test_a_file_with_large_empty_parts_does_not_fill_the_disk(self):
+        """The disk of a virtual machine: 200 MB long, with 2 MB in it."""
+        disk = os.path.join(self.home, "disk.img")
+        with open(disk, "wb") as f:
+            f.write(b"\1" * 1000000)
+            f.seek(150000000)
+            f.write(os.urandom(1000000))
+            f.truncate(200000000)
+        self.run_cli("setup", "--to", self.repo)
+        self.run_cli("now")
+        self.assertEqual(self.run_cli("restore", "disk.img", "--to", os.path.join(self.tmp, "back"))[0], 0)
+        back = os.path.join(self.tmp, "back", "disk.img")
+        self.assertEqual(subprocess.run(["cmp", disk, back]).returncode, 0)
+        self.assertLess(os.stat(back).st_blocks * 512, 30000000)
+
     def test_a_backup_inside_the_home_folder_does_not_hold_itself(self):
         repo = os.path.join(self.home, "my [backups]", "b")
         self.run_cli("setup", "--to", repo, "--allow-home")
         for _ in range(2):
             self.assertEqual(self.run_cli("now")[0], 0)
         self.assertEqual(json.loads(self.run_cli("ls", "--json", "my [backups]")[1]), [])
+
+    def test_getting_a_file_back_without_the_key_says_what_to_do(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.run_cli("now")
+        with open(nb.key_path(), "w") as f:
+            f.write("another\n")
+        code, _, err = self.run_cli("snapshots", "--json")
+        self.assertEqual((code, "The recovery key on this computer does not open this backup." in err, "restic" in err), (1, True, False), err)
+        os.unlink(nb.key_path())
+        code, _, err = self.run_cli("restore", "Documents", "--to", os.path.join(self.tmp, "back"))
+        self.assertEqual((code, err), (1, "nizho-backup: The recovery key is no longer on this computer. Save your copy of the key as "
+                                          ".config/nizho/backup.key in your home folder, then try again.\n"))
 
     def test_settings_copied_into_an_account_with_another_name_save_that_account(self):
         self.run_cli("setup", "--to", self.repo)
@@ -1732,6 +1835,16 @@ for s in json.load(sys.stdin): print("copy", s["hostname"][-2:] == "ff", s["time
         said = json.loads(self.run_cli("status", "--json")[1])
         self.assertEqual((said["connected"], said["repo"]), (True, os.path.join(new, "nizho-backup")))
         self.assertGreater(said["last_ok"], first)
+
+    def test_a_drive_that_goes_away_while_files_come_back_is_not_an_empty_or_damaged_one(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.run_cli("now")
+        for when, args in (("snapshots", ["snapshots", "--json"]), ("snapshots", ["ls"]), ("restore", ["restore", "Documents", "--to", os.path.join(self.tmp, "back")])):
+            self.on_this_drive(f"""[ "$1" = {when} ] && {{ mv "{self.drive}" "{self.drive}.away"; [ {when} = snapshots ] && {{ echo '[]'; exit 0; }}; }}""")
+            code, out, err = self.run_cli(*args)
+            os.rename(self.drive + ".away", self.drive)
+            self.assertEqual((code, out, err), (1, "", "nizho-backup: The backup drive went away before this was finished. Connect it, then try again.\n"), args)
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "back")), [])
 
     def letter(self, text, when, zone="Asia/Kolkata"):
         """The daily run at WHEN, by the clock of a computer in ZONE, after TEXT was written."""
