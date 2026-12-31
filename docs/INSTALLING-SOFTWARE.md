@@ -109,7 +109,7 @@ Nothing asks you to confirm.
 After an install you see one line, for example:
 
 ```
-foo went into your developer container, because Nizho's system is read-only. Commands: foo in ~/.local/bin.
+foo: installed in the developer container, not in the system. Commands: foo in ~/.local/bin.
 ```
 
 `apt`, `apt-get`, `pacman` and `yay` are not on Nizho. Typed in the same shell, also after `sudo`, each prints one line

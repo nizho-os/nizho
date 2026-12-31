@@ -253,7 +253,7 @@ class SetupTest(unittest.TestCase):
         result = self.env.run("setup", FAKE_FAIL="create")
         self.assertEqual(result.returncode, 1)
         last = result.stderr.strip().splitlines()[-1]
-        self.assertTrue(last.startswith("The developer container could not be made."), last)
+        self.assertTrue(last.startswith("Could not make the developer container."), last)
         self.assertNotIn("fake:", result.stderr)
         self.assertFalse((self.env.home / ".local/state/nizho-dev/state.json").exists())
 
@@ -265,7 +265,7 @@ class SetupTest(unittest.TestCase):
     def test_not_enough_space_stops_before_creating(self):
         result = self.env.run("setup", NIZHO_DEV_FREE_BYTES=str(1024 ** 3))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("enough free disk space", result.stderr)
+        self.assertIn("Not enough disk space", result.stderr)
         self.assertFalse([c for c in self.env.calls() if c.startswith("distrobox")])
 
     def test_missing_distrobox_is_explained(self):
@@ -469,7 +469,7 @@ class OneAtATimeTest(unittest.TestCase):
         said, _ = second.communicate(timeout=20)
         self.assertTrue(waiting, "the second one did not wait")
         self.assertEqual(creates, 1)
-        self.assertIn("Another change", said)
+        self.assertIn("Waiting for another nizho-dev change", said)
         self.assertEqual(second.returncode, 0, said)
         self.assertEqual(env.state()["languages"], ["rust"])
 
@@ -582,7 +582,7 @@ class LanguageTest(Prepared):
         result = self.env.run("lang", "go", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y golang")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr.strip().splitlines()[-1],
-                         "Go could not be installed in the developer container. Check your network and free disk space, then try again.")
+                         "Could not install Go. Check the network and free disk space.")
         self.assertEqual(self.env.state()["languages"], [])
         self.assertNotIn("go", self.env.state()["commands"])
 
@@ -720,7 +720,7 @@ class AddRemoveTest(Prepared):
     def test_remove_of_something_never_added_exits_one(self):
         result = self.env.run("remove", "bash")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("nothing to remove", result.stderr)
+        self.assertIn("was not added to the developer container.", result.stderr)
         self.assertFalse([c for c in self.env.calls() if "dnf remove" in c])
 
     def test_list_names_languages_and_packages(self):
@@ -770,7 +770,7 @@ class DnfMappingTest(Prepared):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(self.enter("sudo -n dnf install -y foo"), self.env.calls())
         last = result.stdout.strip().splitlines()[-1]
-        self.assertEqual(last, "foo went into your developer container, because Nizho's system is read-only. "
+        self.assertEqual(last, "foo: installed in the developer container, not in the system. "
                                "Commands: foo in ~/.local/bin.")
 
     def test_install_synonyms_all_add(self):
@@ -1060,14 +1060,14 @@ class VscodeTest(Prepared):
                 if failing.startswith("dnf") else self.env.run("vscode", FAKE_FAIL="enter")
             self.assertEqual(result.returncode, 1, failing)
             self.assertEqual(result.stderr.strip().splitlines()[-1],
-                             "VS Code could not be installed in the developer container. Check your network and free disk space, then try again.")
+                             "Could not install VS Code. Check the network and free disk space.")
             self.assertIs(self.env.state()["vscode"], False)
             self.assertNotIn("code", self.env.state()["packages"])
 
     def test_an_empty_repo_file_fails_plainly(self):
         result = self.env.run("vscode", FAKE_EMPTY_REPO="1")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("VS Code could not be installed", result.stderr)
+        self.assertIn("Could not install VS Code", result.stderr)
         self.assertIs(self.env.state()["vscode"], False)
         self.assertIn(self.enter("test -s /etc/yum.repos.d/vscode.repo"), self.env.calls())
 
@@ -1298,7 +1298,7 @@ class FullDiskTest(unittest.TestCase):
     def test_every_failed_download_names_the_disk_beside_the_network(self):
         # dnf and podman end the same way for both, and a language is up to a gigabyte.
         text = SCRIPT.read_text()
-        failures = re.findall(r'"(\w+)": "([^"]*[Cc]heck[^"]*your network[^"]*)"', text)
+        failures = re.findall(r'"(\w+)": "([^"]*[Cc]heck[^"]*the network[^"]*)"', text)
         self.assertGreaterEqual(len(failures), 7)
         for key, sentence in failures:
             self.assertIn("free disk space", sentence, key)
@@ -1376,7 +1376,7 @@ class ContainersTest(Prepared):
                   self.enter("sudo -n ln -sfn podman /usr/local/bin/docker")]
         positions = [calls.index(w) for w in wanted]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn("Whoever can use that socket can do what your account can.", result.stdout)
+        self.assertIn("Through it they can do what your account can.", result.stdout)
         self.assertEqual(self.shim().read_text().splitlines()[-1], 'exec podman "$@"')
         self.assertTrue(self.env.state()["containers"])
         self.assertTrue(json.loads(self.env.run("status", "--json").stdout)["containers"])
@@ -1408,6 +1408,12 @@ class ContainersTest(Prepared):
         self.assertIn(self.enter("sudo -n rm -f /usr/local/bin/podman /usr/local/bin/docker"), self.env.calls())
         self.assertFalse(self.shim().exists())
         self.assertFalse(self.env.state()["containers"])
+
+    def test_a_failure_after_the_socket_is_on_says_that_it_is_on(self):
+        result = self.env.run("containers", FAKE_FAIL="dnf")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("systemctl --user enable --now podman.socket", self.env.calls())
+        self.assertIn("The podman socket is on; to turn it off: nizho-dev containers off", result.stderr)
 
     def test_vscode_says_how_to_get_dev_containers(self):
         self.assertIn("nizho-dev containers", self.env.run("vscode").stdout)
@@ -1443,7 +1449,9 @@ elif a[:2] == ["secret", "inspect"]:
 elif a[1:2] == ["rm"]:
     have(a[0], a[2]).unlink()
 elif a[0] == "pull":
-    sys.exit(int(os.environ.get("FAKE_PULL_FAILS", "0")))
+    if int(os.environ.get("FAKE_PULL_FAILS", "0")): sys.exit(int(os.environ["FAKE_PULL_FAILS"]))
+    have("image", a[-1]).parent.mkdir(parents=True, exist_ok=True)
+    have("image", a[-1]).touch()
 elif a[0] == "run":
     if os.environ.get("FAKE_RUN_FAILS"): sys.exit(126)
     name = a[a.index("--name") + 1]
@@ -1672,6 +1680,27 @@ class DatabaseTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.has("container"), self.has("volume"), self.has("secret")), (False, False, False))
 
+    def test_delete_data_says_that_the_downloaded_image_stays_and_how_to_remove_it(self):
+        """Another container may use the image, so it is never removed here; 150 to 460 MB stay."""
+        self.run_db("start", "postgres")
+        image = self.env.dir / "db/image/docker.io/library/postgres:18"
+        self.assertTrue(image.exists(), "the stand-in keeps what was pulled")
+        result = self.typed("delete\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        last = result.stdout.strip().splitlines()[-1]
+        self.assertEqual(last, "The PostgreSQL image was kept. To remove it: podman rmi docker.io/library/postgres:18")
+        self.assertTrue(image.exists(), "never removed without being asked")
+        self.assertFalse(any(line.startswith("podman rmi") or line.startswith("podman image rm") for line in self.env.log.read_text().splitlines()))
+        # Gone already (removed by hand): nothing is said about it.
+        self.run_db("start", "postgres")
+        image.unlink()
+        again = self.typed("delete\n")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("image", again.stdout)
+        # Only the container is removed: the data stays and uses the image again, so nothing is said either.
+        self.run_db("start", "postgres")
+        self.assertNotIn("podman rmi", self.run_db("remove", "postgres").stdout)
+
     def test_data_without_its_password_is_not_started(self):
         self.run_db("start", "postgres")
         self.run_db("remove", "postgres")
@@ -1694,7 +1723,7 @@ class DatabaseTest(unittest.TestCase):
     def test_a_failed_download_starts_nothing(self):
         result = self.run_db("start", "postgres", FAKE_PULL_FAILS="1")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("could not be downloaded", result.stderr)
+        self.assertIn("Could not download the PostgreSQL image.", result.stderr)
         self.assertFalse(self.has("container"))
 
     def test_a_server_that_never_answers_is_an_error(self):
