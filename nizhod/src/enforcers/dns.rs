@@ -1678,12 +1678,7 @@ fn without_unused_vpn_devices(resolvectl: &str, sys: &Path) -> String {
     if unused.is_empty() { return resolvectl.to_string(); }
     let mut skip = false;
     resolvectl.split_inclusive('\n').filter(|line| {
-        let l = line.trim();
-        if l == "Global" || l.starts_with("Link ") {
-            skip = l.strip_prefix("Link ")
-                .and_then(|l| Some(&l[l.find('(')? + 1..l.rfind(')')?]))
-                .is_some_and(|n| unused.contains(n));
-        }
+        if is_header(line) { skip = link_of(line).is_some_and(|n| unused.contains(n)); }
         !skip
     }).collect()
 }
@@ -2059,6 +2054,21 @@ impl Scope {
     fn asks_all(&self) -> bool { self.has_dns && self.routes_all && self.uses_dns == Some(true) }
 }
 
+/// Whether a line of `resolvectl status` starts a section: "Global", "Link 3 (wlp2s0)" or "Delegate x", at the very beginning
+/// of the line. The words of a long list go on in lines of their own behind spaces, and a network or a VPN
+/// chooses them: a domain can be called "Global".
+fn is_header(line: &str) -> bool { line.trim_end() == "Global" || line.starts_with("Link ") || line.starts_with("Delegate ") }
+
+/// The device of a section "Link 3 (wlp2s0)".
+fn link_of(header: &str) -> Option<&str> {
+    let l = header.strip_prefix("Link ")?;
+    l.get(l.find('(')? + 1..l.rfind(')')?)
+}
+
+/// Whether a line only goes on with the value above it. The names in front stand to the right in a column of 19 characters
+/// (status_ifindex() in resolvectl.c, systemd 259), so at most 9 spaces come before one ("Protocols"), and what goes on stands behind that column.
+fn goes_on(line: &str) -> bool { line.len() - line.trim_start().len() >= 16 }
+
 /// resolvectl status scopes: Global (name None) and "Link N (ifname)".
 fn scopes(text: &str) -> Vec<Scope> {
     let mut out = Vec::new();
@@ -2068,31 +2078,32 @@ fn scopes(text: &str) -> Vec<Scope> {
     // So does a long list of servers.
     let mut in_servers = false;
     for line in text.lines() {
-        let line = line.trim();
-        if line == "Global" || line.starts_with("Link ") {
+        let more = goes_on(line);
+        if is_header(line) {
             (in_domains, in_servers) = (false, false);
             if let Some(s) = cur.take() { out.push(s); }
-            let name = line.strip_prefix("Link ").and_then(|l| {
-                let (a, b) = (l.find('(')?, l.rfind(')')?);
-                Some(l[a + 1..b].to_string())
-            });
+            let name = link_of(line).map(String::from);
+            // A section that is neither is left out, and never taken for Global.
+            if name.is_none() && line.trim_end() != "Global" { continue; }
             cur = Some(Scope { name, strict: false, has_dns: false, routes_all: false, uses_dns: None, servers: Vec::new(), domains: Vec::new() });
         } else if let Some(s) = cur.as_mut() {
-            if let Some(p) = line.strip_prefix("Protocols:") {
+            let line = line.trim();
+            let named = |name: &str| line.strip_prefix(name).filter(|_| !more);
+            if let Some(p) = named("Protocols:") {
                 s.strict = p.split_whitespace().any(|v| v == "+DNSOverTLS");
             }
-            if let Some(v) = line.strip_prefix("DNS Servers:") {
+            if let Some(v) = named("DNS Servers:") {
                 s.has_dns = !v.trim().is_empty();
             }
-            let servers = line.strip_prefix("DNS Servers:");
+            let servers = named("DNS Servers:");
             let found: Vec<_> = servers.unwrap_or(line).split_whitespace().map(server_address).collect();
-            in_servers = servers.is_some() || (in_servers && found.iter().all(Option::is_some));
+            in_servers = servers.is_some() || (in_servers && (more || found.iter().all(Option::is_some)));
             if in_servers { s.servers.extend(found.into_iter().flatten()); }
-            if let Some(v) = line.strip_prefix("Current Scopes:") {
+            if let Some(v) = named("Current Scopes:") {
                 s.uses_dns = Some(v.split_whitespace().any(|w| w == "DNS"));
             }
-            let domains = line.strip_prefix("DNS Domain:");
-            in_domains = domains.is_some() || (in_domains && !line.contains(':'));
+            let domains = named("DNS Domain:");
+            in_domains = domains.is_some() || (in_domains && (more || !line.contains(':')));
             if in_domains {
                 s.domains.extend(domains.unwrap_or(line).split_whitespace().map(String::from));
                 s.routes_all = s.domains.iter().any(|d| d == "~.");
@@ -2108,43 +2119,15 @@ fn scopes(text: &str) -> Vec<Scope> {
 /// systemd-resolved also asks each network's own DNS server and uses the first
 /// answer (seen on a real Wi-Fi network), so that server can see them.
 fn global_routes_all(text: &str) -> bool {
-    let mut in_global = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line == "Global" || line.starts_with("Link ") {
-            in_global = line == "Global";
-        } else if in_global {
-            if let Some(domains) = line.strip_prefix("DNS Domain:") {
-                return domains.split_whitespace().any(|d| d == "~.");
-            }
-        }
-    }
-    false
+    scopes(text).iter().any(|s| s.name.is_none() && s.routes_all)
 }
 
 // Check every scope that has DNS servers, including VPN/split-DNS links.
 // A recognized strict TLS token is required; opportunistic TLS is insufficient.
 // This observes resolver policy, not arbitrary application traffic or uptime.
 fn strict_tls_scopes(text: &str) -> bool {
-    let mut scopes = Vec::new();
-    let mut current: Option<(bool, bool)> = None; // strict TLS, has DNS servers
-    for line in text.lines() {
-        let line = line.trim();
-        if line == "Global" || line.starts_with("Link ") {
-            if let Some(scope) = current.take() { scopes.push(scope); }
-            current = Some((false, false));
-        } else if let Some(scope) = current.as_mut() {
-            if let Some(protocols) = line.strip_prefix("Protocols:") {
-                scope.0 = protocols.split_whitespace().any(|v| v == "+DNSOverTLS");
-            }
-            if let Some(servers) = line.strip_prefix("DNS Servers:") {
-                scope.1 = !servers.trim().is_empty();
-            }
-        }
-    }
-    if let Some(scope) = current { scopes.push(scope); }
-    let dns_scopes: Vec<_> = scopes.into_iter().filter(|s| s.1).collect();
-    !dns_scopes.is_empty() && dns_scopes.iter().all(|s| s.0)
+    let with_dns: Vec<Scope> = scopes(text).into_iter().filter(|s| s.has_dns).collect();
+    !with_dns.is_empty() && with_dns.iter().all(|s| s.strict)
 }
 
 #[cfg(test)]
@@ -4635,6 +4618,44 @@ mod tests {
 
     fn domain_calls(b: &ResolvedBench) -> Vec<String> {
         b.calls().lines().filter(|l| l.starts_with("resolvectl domain")).map(String::from).collect()
+    }
+
+    /// What `resolvectl status` (systemd 259) prints for a link with this list of domains, each on a line of its own.
+    fn printed(link: &str, tls: &str, domains: &[&str]) -> String {
+        format!("{link}\n    Current Scopes: DNS\n         Protocols: +DefaultRoute -LLMNR -mDNS {tls}DNSOverTLS\n                    DNSSEC=allow-downgrade/supported\nCurrent DNS Server: 192.168.1.1\n       DNS Servers: 192.168.1.1\n        DNS Domain: {}\n     Default Route: yes\n\n",
+            domains.join("\n                    "))
+    }
+    /// Names a network or a VPN can announce to look like other parts of the status.
+    const TRICKS: [&str; 7] = ["Global", "Link", "Link 3 (wlp2s0)", "Protocols: -DNSOverTLS", "DNS Servers:", "DNS Domain: lan", "Current Scopes: none"];
+
+    #[test]
+    fn a_domain_called_like_a_part_of_the_status_starts_none() {
+        for trick in TRICKS {
+            let long = "a.lan";
+            let text = format!("Global\n         Protocols: -LLMNR -mDNS +DNSOverTLS\n  resolv.conf mode: stub\nCurrent DNS Server: 9.9.9.9#dns.quad9.net\n       DNS Servers: 9.9.9.9#dns.quad9.net\n        DNS Domain: ~.\n\n{}{}",
+                printed("Link 2 (enp1s0)", "+", &[long, trick, "com", "~."]), printed("Link 7 (wg9)", "-", &["b.lan", trick]));
+            let s = scopes(&text);
+            assert_eq!(s.iter().map(|s| s.name.as_deref()).collect::<Vec<_>>(), [None, Some("enp1s0"), Some("wg9")], "{trick}");
+            assert!(s[1].domains.iter().any(|d| d == "com") && s[1].routes_all && s[1].strict && s[1].has_dns && s[1].uses_dns == Some(true), "{trick}");
+            assert!(!s[2].routes_all && !s[2].strict && s[2].uses_dns == Some(true), "{trick}");
+            assert!(global_routes_all(&text) && !strict_tls_scopes(&text), "{trick}");
+            assert!(!global_routes_all(&text.replacen("~.", "", 1)), "a link's is not Global's, {trick}");
+        }
+        // A section of a kind that is not known is never taken for Global.
+        assert_eq!(scopes("Delegate x\n DNS Servers: 10.0.0.1\nLink 9\n DNS Domain: ~.\n").len(), 0);
+    }
+
+    /// Without this a network keeps "com": its server is asked for all these names.
+    #[tokio::test]
+    async fn a_network_cannot_hide_a_public_domain_behind_one_called_global() {
+        for trick in TRICKS {
+            let b = ResolvedBench::new("hidden");
+            let nm = FakeNmcli::acting(&[("wlp2s0", "Cafe", "-1 (default)")], "", "", Some(&b.dir));
+            b.links(&printed("Link 3 (wlp2s0)", "+", &["office.lan", trick, "a.lan", "com"]));
+            b.check(nm.path()).await;
+            let kept = domain_calls(&b).concat();
+            assert!(kept.starts_with("resolvectl domain wlp2s0") && !kept.contains("com"), "{trick}: {kept:?}");
+        }
     }
 
     /// Without this its server is asked for every .com name while the status says that the usual one is.
