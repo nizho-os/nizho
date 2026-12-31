@@ -8,6 +8,7 @@
 //   it never sees the repository's settings: they are read as plain text by `git config --file`, and
 //   the box shows git a new file with the few harmless ones (how files are stored, which branch it
 //   follows). Hooks, filters, file monitors, outside diff programs, addresses and credentials are gone;
+//   a .git/commondir that names another folder is not followed;
 //   nothing is fetched, the index is not refreshed, submodules are not entered;
 //   there is a limit on time, memory, answer and index size;
 //   a repository of another account counts only when the user's git lists it in safe.directory.

@@ -452,6 +452,8 @@ void Projects::readStatus(const Place &place, const QByteArray &settings, const 
                      QStringLiteral("--size"), QStringLiteral("16777216"), QStringLiteral("--tmpfs"), QStringLiteral("/o")};
     if (!excludes.isEmpty()) more << QStringLiteral("--ro-bind") << excludes << QStringLiteral("/x");
     const std::pair<const char *, QString> env[] = {
+        // Said here, or git believes the file .git/commondir and takes settings and hooks from the folder it names.
+        {"GIT_COMMON_DIR", QStringLiteral("/g")},
         {"GIT_DIR", QStringLiteral("/g") + place.inside}, {"GIT_WORK_TREE", QStringLiteral("/r")},
         {"GIT_OBJECT_DIRECTORY", QStringLiteral("/o")}, {"GIT_ALTERNATE_OBJECT_DIRECTORIES", QStringLiteral("/g/objects")},
         {"GIT_CONFIG_NOSYSTEM", QStringLiteral("1")}, {"GIT_CONFIG_GLOBAL", QStringLiteral("/dev/null")}, {"GIT_ATTR_NOSYSTEM", QStringLiteral("1")},

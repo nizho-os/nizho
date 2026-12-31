@@ -340,6 +340,26 @@ private slots:
         git(r, {QStringLiteral("-c"), QStringLiteral("core.fsmonitor=false"), QStringLiteral("cat-file"), QStringLiteral("-p"), QString::fromLatin1(tree)}, {}, true);
         QVERIFY(QFile::exists(marks + QStringLiteral("/remote")));
     }
+    // .git/commondir says that the settings and hooks are somewhere else: in a folder that came with the download.
+    void settingsFromElsewhere()
+    {
+        const QString r = repo(QStringLiteral("borrowed"));
+        commit(r, QStringLiteral("a"), 0);
+        const QString bait = r + QStringLiteral("/bait");
+        QVERIFY(QDir().mkpath(bait));
+        for (const char *part : {"objects", "refs"}) QVERIFY(QFile::link(QStringLiteral("../.git/") + QLatin1String(part), bait + QLatin1Char('/') + QLatin1String(part)));
+        // In the box nothing can leave a mark. So the trap, if it runs, ends the git that started it.
+        write(bait + QStringLiteral("/trap"), "#!/bin/sh\nkill -9 $PPID\n", true);
+        write(bait + QStringLiteral("/config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfsmonitor = /r/bait/trap\n");
+        write(r + QStringLiteral("/.gitignore"), "bait\n");
+        QCOMPARE(ask(r)[QStringLiteral("files")].toInt(), 1);
+        for (const char *place : {"/r/bait", "../r/bait"}) {
+            write(r + QStringLiteral("/.git/commondir"), QByteArray(place) + '\n');
+            const QVariantMap row = ask(r);
+            QCOMPARE(row[QStringLiteral("state")].toString(), QStringLiteral("ok"));
+            QCOMPARE(row[QStringLiteral("files")].toInt(), 1);
+        }
+    }
     // The work folder set to somewhere else: only the chosen folder is looked at.
     void elsewhere()
     {
