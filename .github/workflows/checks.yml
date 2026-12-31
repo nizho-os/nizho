@@ -115,6 +115,8 @@ on:
       - "system/systemd/nizho-braille@.service"
       - "system/nizho-braille-session"
       - "system/tmpfiles/nizho-braille.conf"
+      - "system/tmpfiles/nizho-state.conf"
+      - "scripts/test-unit-folders.py"
       - "scripts/test-lockscreen-patch.py"
       - "system/nizho-sleep-again"
       - "system/nizho-firefox"
@@ -442,6 +444,8 @@ on:
       - "system/systemd/nizho-braille@.service"
       - "system/nizho-braille-session"
       - "system/tmpfiles/nizho-braille.conf"
+      - "system/tmpfiles/nizho-state.conf"
+      - "scripts/test-unit-folders.py"
       - "scripts/test-lockscreen-patch.py"
       - "system/nizho-sleep-again"
       - "system/nizho-firefox"
@@ -770,6 +774,7 @@ jobs:
           python3 -I scripts/test-dns-after-clock.py
           python3 -I scripts/test-rtc-mode.py
           python3 -I scripts/test-nizhod-unit-timeout.py
+          python3 -I scripts/test-unit-folders.py
           python3 -I scripts/test-motion-copies.py
           python3 family/test_nizho_family.py
       - name: Sleep again only with the lid closed

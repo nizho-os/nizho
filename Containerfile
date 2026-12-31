@@ -377,6 +377,7 @@ COPY system/nizho-dns-after-clock /usr/libexec/nizho-dns-after-clock
 COPY system/systemd/nizho-dns-after-clock.service /usr/lib/systemd/system/nizho-dns-after-clock.service
 COPY system/systemd/nizho-remote-login-resume.service /usr/lib/systemd/system/nizho-remote-login-resume.service
 COPY system/tmpfiles/nizho-nizhosetup.conf /usr/lib/tmpfiles.d/nizho-nizhosetup.conf
+COPY system/tmpfiles/nizho-state.conf /usr/lib/tmpfiles.d/nizho-state.conf
 COPY system/speakers/hp-8dcd.conf /usr/share/nizho/speakers/hp-8dcd.conf
 COPY system/speakers/nizho-speakers-hp-8dcd.service /usr/lib/systemd/user/nizho-speakers-hp-8dcd.service
 COPY system/wireplumber/50-nizho-first-volume.conf /usr/share/wireplumber/wireplumber.conf.d/50-nizho-first-volume.conf

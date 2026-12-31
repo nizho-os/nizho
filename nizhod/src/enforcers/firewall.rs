@@ -2778,8 +2778,9 @@ esac
         #[test]
         fn the_unit_lets_the_home_network_check_write_its_files() {
             let unit = include_str!("../../nizhod.service");
-            assert!(unit.lines().any(|l| l == "ExecStartPre=+/usr/bin/mkdir -p /var/lib/nizho"), "it must exist when the unit starts");
-            assert!(unit.lines().filter_map(|l| l.strip_prefix("ReadWritePaths=")).any(|l| l.split_whitespace().any(|p| p == "/var/lib/nizho")));
+            // The folder comes from system/tmpfiles/nizho-state.conf: the unit cannot make it (scripts/test-unit-folders.py).
+            assert!(!unit.contains("mkdir"), "ExecStartPre runs after systemd needs the folder");
+            assert!(unit.lines().filter_map(|l| l.strip_prefix("ReadWritePaths=")).any(|l| l.split_whitespace().any(|p| p == "-/var/lib/nizho")));
         }
 
         /// firewalld goes on saying what it once set when something else has emptied the kernel's rules.

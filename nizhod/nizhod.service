@@ -31,10 +31,10 @@ RuntimeDirectory=nizhod
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 ReadWritePaths=/etc/NetworkManager/conf.d /etc/systemd/resolved.conf.d /etc/sysctl.d
-# nizho-home-network check, run after firewalld was loaded again, keeps its files there. The folder has to be
-# there when the unit starts; users read it.
-ExecStartPre=+/usr/bin/mkdir -p /var/lib/nizho
-ReadWritePaths=/var/lib/nizho
+# nizho-home-network check, run after firewalld was loaded again, keeps its files there; users read it.
+# systemd needs the folder before anything of this unit runs, ExecStartPre too (226/NAMESPACE without it), so
+# system/tmpfiles/nizho-state.conf makes it at each start. "-": without the folder nizhod still starts.
+ReadWritePaths=-/var/lib/nizho
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes
