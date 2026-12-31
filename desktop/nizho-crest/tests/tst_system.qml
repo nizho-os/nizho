@@ -99,6 +99,15 @@ TestCase {
         verify(says("No battery record yet") && find(day(), function (c) { return c.text === "Now" && c.visible }).length === 0)
     }
 
+    // as light as drawn: a line that only divides is lk.hair, and over the filled hours it still shows
+    function test_the_dividing_lines() {
+        var lines = find(page, function (c) { return c.visible && c.border !== undefined && c.height === 1 && c.width > 150 && !Qt.colorEqual(c.color, lk.rail) })
+        verify(lines.length >= 4, lines.length)
+        lines.forEach(function (l) {
+            var over = Qt.tint(lk.face, l.color)
+            verify(Math.abs(over.r - lk.hair.r) < 0.005 && Math.abs(over.g - lk.hair.g) < 0.005 && Math.abs(over.b - lk.hair.b) < 0.005, l.color + " on the panel, drawn " + lk.hair)
+        })
+    }
     function test_sliders() {
         var two = sliders()
         compare(two.map(function (s) { return s.y + " " + s.height + " " + s.width }).join(), "24 40 220,72 40 220")

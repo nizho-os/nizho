@@ -122,7 +122,7 @@ Page {
     function focusFirst() { chart.forceActiveFocus(Qt.TabFocusReason); return true }
 
     component Words: Text { textFormat: Text.PlainText; color: page.look.ink2; font.pixelSize: 12; font.features: { "tnum": 1 } }
-    component Hair: Rectangle { width: page.width; height: 1 / page.shell.dpr; color: page.look.edge }
+    component Hair: Rectangle { width: page.width; height: 1 / page.shell.dpr; color: page.look.hair }
 
     Item {
         id: head
@@ -197,7 +197,7 @@ Page {
         Words { id: under; visible: time.visible; x: page.s(page.x1 - width); y: page.s(45); font.pixelSize: 13; text: page.newest ? (page.start <= 0 ? "at least" : page.together.length > 1 ? "in all" : "this time") : page.last && page.dayOf(page.last.to) ? "last use, yesterday" : "last use" }
     }
     Hair { y: page.s(78) }
-    Rectangle { x: page.s(page.x0); y: page.s(page.laneY); width: 1 / page.shell.dpr; height: page.s(3 * page.laneH); color: page.look.edge }
+    Rectangle { x: page.s(page.x0); y: page.s(page.laneY); width: 1 / page.shell.dpr; height: page.s(3 * page.laneH); color: page.look.hair }
     Repeater {
         model: page.lanes
         Item {

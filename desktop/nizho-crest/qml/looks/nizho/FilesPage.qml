@@ -282,7 +282,7 @@ Page {
     }
     Text {
         visible: page.said !== "" && !page.atNames
-        x: page.s(page.stripFrom); y: page.s(300 + 15 - height / 2); width: page.stripTo - x - 8
+        x: page.s(page.stripFrom); y: page.s(297 + 15 - height / 2); width: page.stripTo - x - 8
         textFormat: Text.PlainText
         elide: Text.ElideRight
         text: page.said

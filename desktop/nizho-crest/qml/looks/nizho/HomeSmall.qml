@@ -1,8 +1,8 @@
 import QtQuick
 import "Icons.js" as Icons
 
-// The narrow column at the right while a song is shown: the time, sound, brightness, the radios, the timer, the
-// battery. A running timer's time left stands below the battery.
+// The narrow column at the right while a song is shown: the time, sound, brightness, the radios, the timer, and small
+// lines for the battery, the notifications and a running timer's time left.
 Item {
     id: side
     property var shell
@@ -63,39 +63,35 @@ Item {
     }
     readonly property bool running: !info.now.idle
     readonly property real textX: rounds.width + 10
-    component Line: Item {
-        property string path
-        property alias text: words.text
-        property color ink: side.look.ink
-        x: side.s(side.textX); width: side.s(side.width - x); height: side.s(20)
-        Icon { size: 20; path: parent.path; color: parent.ink }
-        Text {
-            id: words
-            x: side.s(24); y: side.s(10 - height / 2); width: side.s(parent.width - x)
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            color: parent.ink
-            font.pixelSize: 13
-            font.weight: Font.Medium
-            font.features: { "tnum": 1 }
-        }
-    }
-    Line {
+    // one, two or three lines, in the middle of the round buttons
+    readonly property var lines: (info.sys.hasBattery ? ["battery"] : []).concat(info.hasNotes ? ["notes"] : [], running ? ["timer"] : [])
+    function lineY(which) { return [242, 231, 221][lines.length - 1] + lines.indexOf(which) * (lines.length > 2 ? 21 : 22) }
+    HomeLine {
+        shell: side.shell
         visible: info.sys.hasBattery
-        y: side.s(side.running ? 231 : 242)
+        x: side.s(side.textX); width: side.s(side.width - x); y: visible ? side.s(side.lineY("battery")) : 0
         path: info.batteryPath
         text: info.percent
         ink: info.sys.low ? side.look.warn : side.look.ink
-        Accessible.role: Accessible.StaticText
-        Accessible.name: "Battery " + text
+        label: "Battery " + text
     }
-    Line {
+    HomeLine {
+        shell: side.shell
+        visible: info.hasNotes
+        x: side.s(side.textX); width: side.s(side.width - x); y: visible ? side.s(side.lineY("notes")) : 0
+        path: Icons.bellLine
+        text: info.notesText
+        label: info.notesSaid
+        acts: true
+        onActivated: info.openNotes()
+    }
+    HomeLine {
+        shell: side.shell
         visible: side.running
-        y: side.s(info.sys.hasBattery ? 253 : 242)
+        x: side.s(side.textX); width: side.s(side.width - x); y: visible ? side.s(side.lineY("timer")) : 0
         path: Icons.timerLine
         text: info.now.digits(info.now.rest)
         ink: info.now.paused ? side.look.ink2 : side.look.ink
-        Accessible.role: Accessible.StaticText
-        Accessible.name: "Timer, " + info.now.spoken(info.now.rest) + " left"
+        label: "Timer, " + info.now.spoken(info.now.rest) + " left"
     }
 }

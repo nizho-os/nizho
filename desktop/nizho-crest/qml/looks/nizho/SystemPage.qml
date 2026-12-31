@@ -36,7 +36,7 @@ Page {
     readonly property bool plain: look.hideApps.system && !!shell.media && !!shell.media.hidden
 
     component Words: Text { textFormat: Text.PlainText; color: page.look.ink2; font.pixelSize: 12; font.features: { "tnum": 1 } }
-    component Hair: Rectangle { height: 1 / page.shell.dpr; color: page.look.edge }
+    component Hair: Rectangle { height: 1 / page.shell.dpr; color: page.look.hair }
 
     function batteryNote(it, d) {
         var time = !d ? "" : d[0] > 0 ? d[0] + " h " + d[1] + " min" : d[1] + " min"

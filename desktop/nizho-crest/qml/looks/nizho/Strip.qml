@@ -74,8 +74,10 @@ Item {
         property bool asked: false
         shell: strip.shell
         visible: !!strip.shell.barButton
-        x: strip.s(strip.width - 76 - width); y: strip.s(300)
-        width: strip.s(strip.look.barButtonW(strip.width)); height: strip.s(30)
+        x: strip.s(strip.width - strip.look.barButtonGap - width); y: strip.s(296)
+        width: strip.s(strip.look.barButtonW(strip.width)); height: strip.s(32)
+        fill: strip.look.track
+        weight: Font.Medium
         label: asked ? "Hide top bar" : "Show top bar"
         text: words ? label : ""
         path: words ? "" : Icons.alignTop

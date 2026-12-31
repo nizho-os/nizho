@@ -1,8 +1,8 @@
 import QtQuick
 import "Icons.js" as Icons
 
-// The right of Home while no song is shown: the two radios, sound, brightness, and a row with battery and timer. What
-// this computer has no part for is left out, and the rest takes its room.
+// The right of Home while no song is shown: the two radios, sound, brightness, and a row with battery, timer and
+// notifications. What this computer has no part for is left out, and the rest takes its room.
 Item {
     id: side
     property var shell
@@ -97,17 +97,48 @@ Item {
     }
     Rectangle { y: side.s(220); width: side.width; height: 1 / side.shell.dpr; color: side.look.hair }
 
-    // ---- battery, timer, and the copied item when that is switched on ----
+    // ---- battery, timer, notifications, and the copied item when that is switched on ----
     readonly property bool hasBattery: info.sys.hasBattery
-    readonly property bool three: hasBattery && !!info.clip
-    readonly property int count: 1 + (hasBattery ? 1 : 0) + (info.clip ? 1 : 0)
-    readonly property real second: s(three ? width * 162 / 448 : width * 244 / 448)
-    readonly property real slotW: count === 1 ? width : count === 3 ? s(width * 162 / 448) : second
-    readonly property real timerX: hasBattery ? second : 0
+    // Three things have room beside each other. With the copied item, and on a narrow screen, battery and notifications
+    // are small lines over each other in the first place, as beside a song.
+    readonly property bool stacked: hasBattery && (!!info.clip || info.hasNotes && width < 440)
+    readonly property bool bell: info.hasNotes && !stacked
+    readonly property int count: 1 + (hasBattery ? 1 : 0) + (bell ? 1 : 0) + (info.clip ? 1 : 0)
+    readonly property bool three: count > 2
+    readonly property real slotW: count === 1 ? width : s(width * (three ? 162 : 244) / 448)
+    function slotX(n) { return s(width * (three ? 162 : 244) * n / 448) }
+    readonly property real bellX: slotX(hasBattery ? 2 : 1)
+    readonly property real clipX: stacked ? timerX + (width < 440 ? 134 : 146) : s(slotX(count - 1) - (count > 2 ? 28 : 0))
+    // The battery's words are longer than drawn ("About", which is honest). When they come near the timer, it goes to
+    // the middle of the room that is left.
+    readonly property real batteryEnd: 48 + Math.ceil(ruler.advanceWidth)
+    readonly property real timerX: !hasBattery ? 0 : stacked ? (width < 440 ? 84 : 110) : !three || batteryEnd + 16 <= slotX(1) ? slotX(1) : s((batteryEnd + slotX(2) - timer.wordsEnd) / 2)
+    TextMetrics { id: ruler; text: info.batteryNote; font.pixelSize: 12; font.features: { "tnum": 1 } }
 
+    HomeLine {
+        shell: side.shell
+        visible: side.stacked
+        x: side.s(2); y: side.s(info.hasNotes ? 236 : 248); width: side.s(side.timerX - 6)
+        path: info.batteryPath
+        text: info.percent
+        ink: info.sys.low ? side.look.warn : side.look.ink
+        label: "Battery " + info.percent + ", " + info.batteryNote
+        acts: true
+        onActivated: side.open("system")
+    }
+    HomeLine {
+        shell: side.shell
+        visible: side.stacked && info.hasNotes
+        x: side.s(2); y: side.s(260); width: side.s(side.timerX - 6)
+        path: Icons.bellLine
+        text: info.notesText
+        label: info.notesSaid
+        acts: true
+        onActivated: info.openNotes()
+    }
     Item {
-        visible: side.hasBattery
-        y: side.s(236); width: side.slotW; height: side.s(44)
+        visible: side.hasBattery && !side.stacked
+        y: side.s(236); width: side.three ? side.timerX : side.slotW; height: side.s(44)
         Way {
             x: side.s(-8); width: side.s(parent.width - 8); height: parent.height
             label: "Battery " + info.percent + ", " + info.batteryNote
@@ -115,23 +146,26 @@ Item {
         }
         Icon { x: side.s(2); y: side.s(5); size: 34; path: info.batteryPath; color: info.sys.low ? side.look.warn : side.look.ink }
         Big { x: side.s(48); y: side.s(20 - baselineOffset); width: side.s(parent.width - 56); text: info.percent; color: info.sys.low ? side.look.warn : side.look.ink }
-        Small { x: side.s(48); y: side.s(35 - height / 2); width: side.s(parent.width - 56); text: info.batteryNote }
+        Small { x: side.s(48); y: side.s(35 - height / 2); width: side.s(parent.width - 48); text: info.batteryNote }
     }
     Item {
         id: timer
-        x: side.timerX; y: side.s(236); width: side.hasBattery && !side.three ? side.s(side.width - x) : side.slotW; height: side.s(44)
+        x: side.timerX; y: side.s(236); width: side.count === 1 || !side.three && side.hasBattery ? side.s(side.width - x) : side.s((side.stacked && info.clip ? side.clipX : side.three ? side.bellX : side.slotW) - x); height: side.s(44)
+        readonly property real wordsEnd: 56 + Math.ceil(Math.max(digits.advanceWidth, small.advanceWidth))
+        TextMetrics { id: digits; text: figures.text; font: figures.font }
+        TextMetrics { id: small; text: under.text; font: under.font }
         readonly property var now: info.now
         // Stop has its place while the timer runs and the row has room for it
         readonly property bool stops: !now.idle && side.count < 3
-        readonly property real textW: (stops ? Math.min(width, side.s(164)) : width) - 64
+        readonly property real textW: (stops ? Math.min(width, side.s(164)) : width) - (side.three ? 56 : 64)
         Way {
             x: side.s(52); width: side.s(timer.textW + 8); height: parent.height
             label: "Timer. " + (timer.now.idle ? "Start " + timer.now.spoken(timer.now.length) : timer.now.spoken(timer.now.rest) + " left")
             onActivated: side.open("timer")
         }
         TimerDial { id: dial; shell: side.shell; now: timer.now; shown: info.shown; width: side.s(44) }
-        Big { x: side.s(56); y: side.s(20 - baselineOffset); width: side.s(timer.textW); text: timer.now.idle ? timer.now.spoken(timer.now.length) : timer.now.digits(timer.now.rest); color: timer.now.paused ? side.look.ink2 : side.look.ink }
-        Small { x: side.s(56); y: side.s(35 - height / 2); width: side.s(timer.textW); text: timer.now.idle ? "Start timer" : timer.now.paused ? "Paused" : "of " + timer.now.spoken(timer.now.length) }
+        Big { id: figures; x: side.s(56); y: side.s(20 - baselineOffset); width: side.s(timer.textW); text: timer.now.idle ? timer.now.spoken(timer.now.length) : timer.now.digits(timer.now.rest); color: timer.now.paused ? side.look.ink2 : side.look.ink }
+        Small { id: under; x: side.s(56); y: side.s(35 - height / 2); width: side.s(timer.textW); text: timer.now.idle ? "Start timer" : timer.now.paused ? "Paused" : "of " + timer.now.spoken(timer.now.length) }
         Button {
             shell: side.shell
             visible: timer.stops
@@ -153,8 +187,22 @@ Item {
     Caret { visible: side.count === 1; x: side.s(side.width - size); y: side.s(250) }
 
     Item {
+        visible: side.bell
+        x: side.bellX; y: side.s(236); width: side.s((side.count === 3 && info.clip ? side.clipX : side.width) - x); height: side.s(44)
+        Way {
+            x: side.s(-8); width: side.s(parent.width + 8); height: parent.height
+            label: info.notesSaid
+            onActivated: info.openNotes()
+        }
+        Icon { x: side.s(2); y: side.s(5); size: 34; path: Icons.bellLine; color: side.look.ink }
+        Big { x: side.s(48); y: side.s(20 - baselineOffset); width: side.s(parent.width - 48); text: info.notesText }
+        Small { x: side.s(48); y: side.s(35 - height / 2); width: side.s(parent.width - 48); text: info.notesNote }
+        Caret { visible: side.count === 2; x: side.s(parent.width - size); y: side.s(14) }
+    }
+
+    Item {
         visible: !!info.clip
-        x: side.s(side.width * (side.three ? 324 : 244) / 448); y: side.s(236); width: side.s(side.width - x); height: side.s(44)
+        x: side.clipX; y: side.s(236); width: side.s(side.width - x); height: side.s(44)
         Way {
             x: side.s(-8); width: side.s(parent.width + 8); height: parent.height
             label: info.clipNote + ", " + info.clipText

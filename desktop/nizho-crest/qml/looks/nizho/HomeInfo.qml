@@ -2,7 +2,7 @@ import QtQuick
 import "Icons.js" as Icons
 import "ago.js" as Ago
 
-// What the controls on Home say and do: the two radios, sound, brightness, battery, timer, and the last copied item if
+// What the controls on Home say and do: the two radios, sound, brightness, battery, timer, notifications, and the last copied item if
 // the user switched that on. The readers are those of the menu at the top right, and so are the rules. It lives only
 // while Home is on the screen. While the screen is shared or recorded, or nobody can tell, no network or device name.
 Item {
@@ -44,6 +44,14 @@ Item {
         return it.full ? "Full" : it.charging ? (time ? "Full in about " + time : "Charging") : it.pluggedIn ? "Plugged in" : time ? "About " + time + " left" : "On battery"
     }
     readonly property string batteryPath: sys.hasBattery ? Icons.byName[sys.batteryIcon] || "" : ""
+
+    // ---- the notifications nobody has looked at yet: their number alone, from quick settings. -1: nobody told it. ----
+    readonly property int notes: shell.host && shell.host.notes !== undefined ? shell.host.notes : -1
+    readonly property bool hasNotes: notes >= 0
+    readonly property string notesText: notes > 99 ? "99+" : "" + notes
+    readonly property string notesNote: notes === 1 ? "Notification" : "Notifications"
+    readonly property string notesSaid: notesNote + ", " + (notes > 0 ? notes + " new" : "none new")
+    function openNotes() { shell.host.showNotes(shell); shell.closePanel() }
 
     // ---- the last thing that was copied (off unless switched on) ----
     readonly property bool wantsClip: !!shell.host && shell.host.homeClipboard === true && !!shell.clips

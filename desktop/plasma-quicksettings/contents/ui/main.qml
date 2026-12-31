@@ -45,6 +45,10 @@ PlasmoidItem {
     Loader { id: capsLoader; source: "backend/CapsLock.qml" }
     Loader { id: layoutsLoader; source: "backend/Layouts.qml" }
     Loader { id: notesLoader; source: "backend/Notes.qml" }
+    // Crest shows the number of unread notifications; a click there opens the list here, on the same screen.
+    Loader { id: crestLoader; source: "backend/CrestNotes.qml" }
+    Binding { target: crestLoader.item; when: !!crestLoader.item && !!notesLoader.item; property: "count"; value: notesLoader.item ? notesLoader.item.unread : -1 }
+    Connections { target: crestLoader.item; function onWanted(output) { if (output === root.screenName) root.openPage("notifications") } }
     Loader { id: clipsLoader; source: "backend/Clipboard.qml" }
     Loader { id: drivesLoader; source: "backend/Drives.qml" }
     Loader { id: printingLoader; source: "backend/Printing.qml" }
@@ -65,6 +69,9 @@ PlasmoidItem {
     property bool byKeyboard: false        // the menu was opened with the keyboard
     property int barHeight: 0               // what the bar takes of its screen's height
     property int screenHeight: 768
+    property string screenName: ""
+    property string wantedPage: ""          // the page the menu goes to as soon as it is open
+    function openPage(name) { root.byKeyboard = false; root.wantedPage = name; root.expanded = true }
     Plasmoid.onActivated: root.byKeyboard = true
 
     // Who is capturing (backend/CaptureList.qml).
@@ -116,6 +123,7 @@ PlasmoidItem {
         Layout.preferredWidth: button.implicitWidth
         // Read here, in the bar's own window: the pop-up's window may still be on another screen.
         Binding { target: root; property: "screenHeight"; when: compact.Screen.height > 0; value: compact.Screen.height }
+        Binding { target: root; property: "screenName"; value: compact.Screen.name }
         Binding {
             target: root; property: "barHeight"
             value: Plasmoid.formFactor === PlasmaCore.Types.Horizontal ? compact.Window.height : 0
@@ -232,11 +240,17 @@ PlasmoidItem {
         }
         function wantFocus() { takeFocus.tries = 0; takeFocus.restart() }
         // Unconditionally: at the first opening this is built before `expanded` can be seen to change.
-        Component.onCompleted: popup.wantFocus()
+        Component.onCompleted: { popup.wantFocus(); popup.toPage() }
+        function toPage() {
+            if (!root.expanded || root.wantedPage === "") return
+            menu.load(root.wantedPage)
+            root.wantedPage = ""
+        }
         Connections {
             target: root
+            function onWantedPageChanged() { popup.toPage() }
             function onExpandedChanged() {
-                if (root.expanded) { popup.wantFocus(); return }
+                if (root.expanded) { popup.wantFocus(); popup.toPage(); return }
                 takeFocus.stop()
                 menu.reset()
                 root.byKeyboard = false

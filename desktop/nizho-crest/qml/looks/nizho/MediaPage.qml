@@ -200,8 +200,8 @@ Page {
     Loader {
         id: liveLoader
         active: page.under
-        readonly property real edge: (players.visible ? players.x - 8 : page.stripTo - (page.shell.barButton ? 8 : 0))
-        x: page.s(edge - width); y: page.s(300 + page.frame.low)
+        readonly property real edge: (players.visible ? players.x - 8 : page.stripTo + (page.shell.barButton ? 5 : 0))
+        x: page.s(edge - width); y: page.s(297 + page.frame.low)
         opacity: page.frame.rowShown
         sourceComponent: HomeLive { shell: page.shell; most: liveLoader.edge - page.stripFrom }
     }
@@ -220,7 +220,7 @@ Page {
         readonly property var list: page.media.players
         readonly property real most: Math.floor((page.stripTo - page.stripFrom - (list.length - 1) * 8) / Math.max(1, list.length))
         visible: list.length > 1 && opacity > 0.01
-        x: page.s(page.stripTo - width); y: page.s(300 + page.frame.low)
+        x: page.s(page.stripTo - width); y: page.s(297 + page.frame.low)
         opacity: page.frame.rowShown
         spacing: page.s(8)
         Repeater {

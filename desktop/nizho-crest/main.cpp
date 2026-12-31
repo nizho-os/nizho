@@ -122,6 +122,7 @@ class Host : public QObject
     Q_PROPERTY(QString menuDir READ menuDir CONSTANT)   // the menu at the top right: its readers are used here too
     Q_PROPERTY(bool low READ low NOTIFY lowChanged)     // the battery is low; known with Rest=always only
     Q_PROPERTY(bool homeClipboard MEMBER m_homeClipboard NOTIFY homeClipboardChanged)
+    Q_PROPERTY(int notes READ notes NOTIFY notesChanged)   // notifications not looked at yet; -1 not known
 #ifdef CREST_TEST_HOOKS
     Q_PROPERTY(double fadeHoldAt MEMBER m_holdAt)
 #endif
@@ -145,10 +146,32 @@ public:
     bool m_always = false;             // Rest=always
     QMap<QString, int> m_bar;          // how far down the top bar reaches on an output, 0 hidden or none
     bool m_toldTakes = false;
+    int m_notes = -1;
+    QString m_notesFrom;               // who told m_notes: its name on the bus
+    QDBusServiceWatcher m_notesWatch;
     QStringList m_toldOut, m_toldOnBar;
     int m_toldWidth = 0;
     Power *power = nullptr;
     bool low() const { return power && power->low(); }
+    int notes() const { return m_notes; }
+    // Quick settings, in plasmashell, tells the number of unread notifications, and nothing else about them, each time it
+    // changes and when Crest starts. When plasmashell goes, the number is not known any more.
+    void setNotes(int count, const QString &from)
+    {
+        if (from != m_notesFrom) {
+            m_notesFrom = from;
+            m_notesWatch.setConnection(QDBusConnection::sessionBus());
+            m_notesWatch.setWatchMode(QDBusServiceWatcher::WatchForUnregistration);
+            m_notesWatch.setWatchedServices(from.isEmpty() ? QStringList() : QStringList{from});
+            connect(&m_notesWatch, &QDBusServiceWatcher::serviceUnregistered, this, &Host::notesGone, Qt::UniqueConnection);
+        }
+        count = qMax(-1, count);
+        if (count == m_notes) return;
+        m_notes = count;
+        tlog("notes", {{"count", count}});
+        emit notesChanged();
+    }
+    void notesGone(const QString &who) { if (who == m_notesFrom) setNotes(-1, QString()); }
     static QString menuDir() { return QUrl::fromLocalFile(QStringLiteral(CREST_MENU_DIR)).toString(); }
     bool m_testBus = false;            // test builds: system services are asked for on the session bus
     QDBusConnection systemBus() const { return m_testBus ? QDBusConnection::sessionBus() : QDBusConnection::systemBus(); }
@@ -492,6 +515,11 @@ public slots:
                 if (f != name && f.section('-', 3) == output) dir.remove(f);
         tlog("keepBar", {{"on", on}, {"output", s->name()}, {"ok", ok}});
     }
+    // A click on the number: quick settings opens its list on this screen.
+    void showNotes(QObject *win)
+    {
+        if (QScreen *s = wins.key(qobject_cast<QQuickWindow *>(win))) { tlog("showNotes"); emit notesWanted(s->name()); }
+    }
     void outMoved() { restChanged(); }
     void lineClicked()
     {
@@ -556,20 +584,22 @@ signals:
     void takesPushChanged();
     void lowChanged();
     void homeClipboardChanged();
+    void notesChanged();
+    void notesWanted(const QString &output);
     void meetingChanged();
     void outChanged();
     void onBarChanged();
     void lineWidthChanged();
 };
 
-// Is this the compositor? exe is the target of /proc/PID/exe ("" when it cannot be read), comm is
-// /proc/PID/comm. kwin_wayland carries file capabilities, so the kernel does not let its own user
+// Is this the program `name`: the compositor, or Plasma's shell? exe is the target of /proc/PID/exe ("" when it
+// cannot be read), comm is /proc/PID/comm. kwin_wayland carries file capabilities, so the kernel does not let its own user
 // read /proc/PID/exe: then only the short process name is left, which the same user can set.
 // This keeps other programs from calling by accident; it is not a boundary against the same user.
-static bool callerIsKwin(const QString &exe, const QString &comm)
+static bool callerIs(const QString &name, const QString &exe, const QString &comm)
 {
-    if (!exe.isEmpty()) return QFileInfo(exe).fileName() == QLatin1String("kwin_wayland");
-    return comm.trimmed() == QLatin1String("kwin_wayland");
+    if (!exe.isEmpty()) return QFileInfo(exe).fileName() == name;
+    return comm.trimmed() == name;
 }
 
 #ifdef CREST_TEST_HOOKS
@@ -580,6 +610,8 @@ static bool g_anyCaller = false;   // --test-hooks: the test harness calls SetCo
 // Anybody may read TakesPush (a push would open something) and Out (the screens whose tab or panel is
 // out at the very top, for the dots that lie on it), OnBar (the screens with the line on the bar's lower
 // edge) and LineWidth.
+// Notifications(count) is accepted from plasmashell alone, where quick settings lives (its backend/CrestNotes.qml);
+// ShowNotifications(output) asks quick settings to open its list on that screen.
 class CoverIface : public QObject, protected QDBusContext
 {
     Q_OBJECT
@@ -595,6 +627,7 @@ public:
         connect(h, &Host::takesPushChanged, this, [this] { tell(QStringLiteral("TakesPush"), takesPush()); });
         connect(h, &Host::outChanged, this, [this] { tell(QStringLiteral("Out"), out()); });
         connect(h, &Host::onBarChanged, this, [this] { tell(QStringLiteral("OnBar"), onBar()); });
+        connect(h, &Host::notesWanted, this, &CoverIface::ShowNotifications);
         connect(h, &Host::lineWidthChanged, this, [this] { tell(QStringLiteral("LineWidth"), lineWidth()); });
     }
     bool takesPush() const { return h->m_toldTakes; }
@@ -606,6 +639,9 @@ public slots:
     Q_SCRIPTABLE void BarChanged(const QString &output, int bottom) { if (fromKwin()) h->barChanged(output, bottom); }
     Q_SCRIPTABLE void Push(const QString &output) { if (fromKwin()) h->push(output); }
     Q_SCRIPTABLE void Rest(const QString &output, bool on) { if (fromKwin()) h->rest(output, on); }
+    Q_SCRIPTABLE void Notifications(int count) { if (from(QStringLiteral("plasmashell"))) h->setNotes(count, message().service()); }
+signals:
+    Q_SCRIPTABLE void ShowNotifications(const QString &output);
 private:
     static void tell(const QString &name, const QVariant &value)
     {
@@ -613,7 +649,8 @@ private:
         m << QStringLiteral(CREST_BUS) << QVariantMap{{name, value}} << QStringList();
         QDBusConnection::sessionBus().send(m);
     }
-    bool fromKwin()
+    bool fromKwin() { return from(QStringLiteral("kwin_wayland")); }
+    bool from(const QString &program)
     {
 #ifdef CREST_TEST_HOOKS
         if (g_anyCaller) return true;
@@ -623,9 +660,9 @@ private:
         const QString exe = pid ? QFile::symLinkTarget(base + QStringLiteral("exe")) : QString();
         QFile cf(base + QStringLiteral("comm"));
         const QString comm = pid && cf.open(QIODevice::ReadOnly) ? QString::fromUtf8(cf.readAll()) : QString();
-        if (!callerIsKwin(exe, comm)) {
+        if (!callerIs(program, exe, comm)) {
             jlog("caller-refused", {{"method", message().member()}, {"pid", double(pid)}, {"exe", exe}, {"comm", comm.trimmed()}});
-            sendErrorReply(QDBusError::AccessDenied, QStringLiteral("only the compositor may call this"));
+            sendErrorReply(QDBusError::AccessDenied, program + QStringLiteral(" alone may call this"));
             return false;
         }
         return true;
@@ -812,7 +849,7 @@ int main(int argc, char **argv)
         return 1;
     }
     CoverIface cover(&host);
-    bus.registerObject(QStringLiteral("/Crest"), &cover, QDBusConnection::ExportScriptableSlots | QDBusConnection::ExportScriptableProperties);
+    bus.registerObject(QStringLiteral("/Crest"), &cover, QDBusConnection::ExportScriptableSlots | QDBusConnection::ExportScriptableProperties | QDBusConnection::ExportScriptableSignals);
 #ifdef CREST_TEST_HOOKS
     TestIface test(&host);
     g_anyCaller = testHooks;

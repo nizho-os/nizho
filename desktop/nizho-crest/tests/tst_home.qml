@@ -69,7 +69,7 @@ TestCase {
 
     function test_idle() {
         verify(has("Wi-Fi") && has("Home Wi-Fi") && has("Bluetooth") && has("Off") && has("74 %") && has("About 3 h 10 min left") && has("25 min") && has("Start timer"), words())
-        verify(!has("Notifications"), "no number that cannot be read")
+        verify(!has("Notifications") && !has("0") && !button("Notifications"), "a number nobody told is not shown, and not as 0: " + words())
         verify(!cover() || !shows(cover()), "no picture")
         compare(controls().width, 448)
         var on = button("Wi-Fi, on"); verify(on.on && on.Accessible.checked)
@@ -79,6 +79,81 @@ TestCase {
         press("Wi-Fi in Settings"); compare(stand.calls.join(), "open Wi-Fi,close")
         stand.calls = []; press("Bluetooth in Settings"); compare(stand.calls.join(), "open Bluetooth,close")
         press("Battery"); compare(stand.openPage, 5)
+    }
+    // `extra` on top of what every test's host has
+    function host(extra) { stand.host = Object.assign({ homeClipboard: false, menuDir: Qt.resolvedUrl("menu"), open: function (w) { stand.calls.push("open " + w) }, keepBar: function () {}, showNotes: function (w) { stand.calls.push("notes") } }, extra); wait(30) }
+    function near(item, x, what) { fuzzyCompare(item.mapToItem(controls(), 0, 0).x, x, 0.51, what) }
+    function cut() { return texts().filter(function (t) { return t.truncated }).map(function (t) { return t.text }).join("|") }
+    function word(text) { return find(player.available ? frame : controls(), function (c) { return c.textFormat !== undefined && shows(c) }).filter(function (t) { return t.text === text })[0] }
+    // what is drawn in the row must not run into the next thing: [left, right] of the words and signs below the line
+    function apart(root) {
+        var o = root.mapToItem(frame, 0, 0), all = find(root, function (c) { return shows(c) && (c.textFormat !== undefined && c.text !== "" || c.lit !== undefined || c.path !== undefined && c.size !== undefined) })
+            .map(function (c) { var v = c.mapToItem(frame, 0, 0); return { n: c.text || c.path && "sign" || "dial", l: v.x, r: v.x + (c.contentWidth || c.width), t: v.y, b: v.y + c.height } }).filter(function (c) { return c.t >= o.y + 216 })
+        for (var i = 0; i < all.length; i++) for (var j = i + 1; j < all.length; j++) {
+            var a = all[i], b = all[j]
+            verify(a.r <= b.l + 0.5 || b.r <= a.l + 0.5 || a.b <= b.t + 6 || b.b <= a.t + 6 || a.n === "sign" && b.n === "dial" || a.n === "dial" && b.n === "sign", "\"" + a.n + "\" runs into \"" + b.n + "\"")
+        }
+    }
+    function test_notifications() {
+        host({ notes: 3 })
+        verify(has("3") && has("Notifications"), words())
+        near(word("Notifications"), 372, "where the drawing has them"); near(word("3"), 372)
+        // the estimate is longer than in the drawing: all of it is there, and it touches nothing
+        verify(has("About 3 h 10 min left")); compare(cut(), ""); apart(controls())
+        press("Notifications, 3 new"); compare(stand.calls.join(), "notes,close"); stand.calls = []; stand.openPage = 0
+        host({ notes: 1 }); verify(has("1") && has("Notification") && !has("Notifications"), words())
+        host({ notes: 0 }); verify(has("0") && has("Notifications") && button("Notifications, none new"), "none is a number too when it is known: " + labels())
+        host({ notes: 240 }); verify(has("99+") && button("Notifications, 240 new"), words()); compare(cut(), "")
+        host({ notes: -1 }); verify(!has("Notifications") && !has("-1") && !has("0"), words())
+        near(word("Start timer"), 244 + 56, "the row as it is without them")
+    }
+    function test_notifications_beside_every_battery_text() {
+        host({ notes: 12 })
+        var b = info().sys.battery
+        ;[[true, 1430, "Full in about 23 h 50 min"], [true, 40, "Full in about 40 min"], [false, 190, "About 3 h 10 min left"], [false, 1430, "About 23 h 50 min left"]].forEach(function (k) {
+            b.charging = k[0]; b.remaining = k[1] * 60000; wait(20)
+            verify(has(k[2]) && has("12") && has("Notifications"), words()); compare(cut(), ""); apart(controls())
+            clockwork.running = true; clockwork.end = Date.now() + 900000; clockwork.changed(); wait(20); compare(cut(), ""); apart(controls())
+            clockwork.running = false; clockwork.changed()
+        })
+        b.charging = false; b.remaining = 190 * 60000
+    }
+    function test_notifications_without_a_battery() {
+        host({ notes: 3 }); info().sys.battery.present = false; press("Start the timer"); wait(20)
+        near(button("Stop the timer"), 164); near(word("Notifications"), 292); compare(cut(), ""); apart(controls())
+        verify(!button("Timer page"), "the arrow belongs to the last thing in the row")
+    }
+    function test_notifications_with_a_song() {
+        host({ notes: 3 }); player.available = true; wait(30)
+        var side = find(frame, function (c) { return c.running !== undefined && c.textX !== undefined })[0], y = function (t) { return word(t).mapToItem(side, 0, word(t).height / 2).y }
+        fuzzyCompare(y("74 %"), 241, 0.6); fuzzyCompare(y("3"), 263, 0.6, "the bell stands under the battery")
+        press("Notifications, 3 new"); compare(stand.calls.join(), "notes,close"); stand.calls = []; stand.openPage = 0
+        press("Start the timer"); wait(20); verify(has("3") && has("74 %") && has("25:00"), words()); apart(side)
+        var inside = function (t) { var w = word(t); return w.mapToItem(side, 0, 0).x + w.contentWidth <= side.width + 10 }
+        info().sys.battery.percent = 100; clockwork.length = 5400; clockwork.end = Date.now() + 5400000; clockwork.changed(); wait(20)
+        verify(inside("100 %") && inside("1:30:00"), "long ones are whole and stay in the panel: " + words()); compare(cut(), ""); apart(side)
+        info().sys.battery.percent = 74
+        info().sys.battery.present = false; wait(20); verify(has("3") && has("1:30:00")); apart(side)
+        host({}); verify(!word("3") && !word("0"), words())
+    }
+    // four things: battery and bell stand over each other, as they do beside a song
+    function test_notifications_and_the_copied_item() {
+        copied.last = { id: "a", kind: "text", text: "a note", when: Date.now() - 130000 }
+        host({ notes: 3, homeClipboard: true })
+        verify(has("3") && has("74 %") && has("25 min") && has("a note"), words()); compare(cut(), ""); apart(controls())
+        press("Notifications, 3 new"); compare(stand.calls.join(), "notes,close"); stand.calls = []; stand.openPage = 0
+        info().sys.battery.present = false; wait(20)
+        verify(has("3") && has("Notifications") && has("25 min") && has("a note"), words()); compare(cut(), ""); apart(controls())
+        info().sys.battery.present = true; host({ homeClipboard: true })
+        verify(has("74 %") && has("25 min") && has("a note") && !has("Notifications"), words()); compare(cut(), ""); apart(controls())
+    }
+    function test_the_sign_for_a_shared_screen_is_orange() {
+        var sign = function () { return find(frame, function (c) { return c.path !== undefined && c.size === 18 && shows(c) && c.parent.words !== undefined })[0] }
+        player.hidden = true; player.hiddenWhy = "shared"; verify(has("The screen is shared or recorded")); compare(String(sign().color), String(lk.live))
+        player.hidden = false; player.hiddenWhy = ""
+        player.uses = { since: 5, uses: [{ kind: "microphone", name: "Firefox", from: 6, to: 0 }], unchecked: [] }; compare(String(sign().color), String(lk.live))
+        lk.window = "#f6f7f9"; compare(String(lk.live), "#a8590c"); lk.window = "#17191d"; compare(String(lk.live), "#f0a45d")
+        lk.window = Qt.binding(function () { return lk.pal.window })
     }
     function test_timer() {
         press("Start the timer"); verify(clockwork.running); verify(has("of 25 min"), words()); verify(has("25:00"))
@@ -214,6 +289,7 @@ TestCase {
         var side = controls()
         verify(side && side.width >= 290, "controls at " + data.room)
         texts().forEach(function (t) { if (t.truncated !== undefined) verify(!t.truncated, "cut off: " + t.text) })
+        host({ notes: 3 }); verify(has("3") && has("74 %"), words()); compare(cut(), ""); apart(side)
         var x = side.mapToItem(frame, 0, 0).x
         find(frame, function (c) { return c.today !== undefined }).forEach(function (d) { verify(d.mapToItem(frame, d.width, 0).x <= x - 8, "the week ends before the controls") })
     }

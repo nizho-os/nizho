@@ -58,6 +58,14 @@ TestCase {
         verify(says("Firefox") && says("Now") && says("Since " + page.clockAt(page.from)))
         verify(page.marks.length >= 2 && page.marks.length <= 5, page.marks.length + " times are named")
     }
+    function test_the_dividing_lines() {
+        make([use("microphone", "Firefox", 5, 4)], 6)
+        var lines = find(page, function (c) { return c.visible && c.border !== undefined && c.height === 1 && c.width > 600 })
+        compare(lines.length, 4)
+        lines = lines.concat(find(page, function (c) { return c.visible && c.border !== undefined && c.width === 1 && c.height > 100 && c.x === 176 }))
+        compare(lines.length, 5, "and the one where the record starts")
+        lines.forEach(function (l) { compare(String(l.color), String(lk.hair)) })
+    }
     function test_the_axis() {
         make([], 100); fuzzyCompare(page.from, n - 8 * 3600, 3); verify(says("No use detected") && says("Microphone, camera and screen sharing, since " + page.dayOf(page.from) + page.clockAt(page.from) + ".") && says("Since " + page.clockAt(page.from)))
         make([use("screen", "x", 20, 19.9)], 23); fuzzyCompare(page.from, n - 20 * 3600 - 300, 3); compare(bars()[0].width >= 4, true)

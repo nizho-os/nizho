@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import org.kde.plasma.workspace.dbus as DBus
 import "../../desktop/plasma-quicksettings/contents/ui/backend" as B
 import org.kde.plasma.private.volume
 import "titles-hidden-cases.js" as Hidden
@@ -26,6 +27,7 @@ TestCase {
 
     Component { id: commandsC; B.Commands {} }
     Component { id: capturesC; B.CaptureList {} }
+    Component { id: crestNotesC; B.CrestNotes {} }
     Component { id: mediaC; B.Media {} }
 
     // The privacy dots as they would be on the bus: there or not, and what they report ("" = no answer).
@@ -342,5 +344,24 @@ TestCase {
         verify(q.expiry.interval > 86400000 && q.expiry.interval <= 2147483647, q.expiry.interval)
         q.expiry.triggered()
         verify(q.on && q.expiry.running)
+    }
+
+    // Crest gets the number and nothing else, when it changes and when Crest starts.
+    function test_the_number_for_crest() {
+        var sent = function () { var out = DBus.SessionBus.calls.map(function (c) { return [c.service, c.path, c.iface, c.member, c.signature, JSON.stringify(c.arguments)].join(" ") }); DBus.SessionBus.calls = []; return out }
+        sent()
+        var c = createTemporaryObject(crestNotesC, this)
+        c.count = 3
+        compare(sent().length, 0, "without Crest nothing is sent")
+        c.watcher.registered = true
+        compare(sent().join(), "org.nizho.Crest /Crest org.nizho.Crest Notifications (i) [3]")
+        c.count = 0
+        compare(sent().join(), "org.nizho.Crest /Crest org.nizho.Crest Notifications (i) [0]", "none is told too: the list was cleared or opened")
+        c.count = -1
+        compare(sent().length, 0, "a number that is not known is not sent")
+        c.watcher.registered = false; c.count = 5; compare(sent().length, 0)
+        c.watcher.registered = true; compare(sent().length, 1, "Crest was started again")
+        var asked = ""; c.wanted.connect(function (o) { asked = o })
+        c.clicks.dbusShowNotifications("DP-1"); compare(asked, "DP-1")
     }
 }

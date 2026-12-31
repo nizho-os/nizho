@@ -26,9 +26,10 @@ QtObject {
     function mix(colour, k) { var c = Qt.color(colour); return Qt.tint(face, Qt.rgba(c.r, c.g, c.b, k)) }
     // second text, the line behind a progress line and under the pointer: solid blends of ink and face
     readonly property color ink2: blend(0.66)
-    readonly property color track: blend(0.13)
+    readonly property color track: blend(0.115)
     readonly property color hover: blend(0.07)
-    readonly property color hair: blend(0.125)       // a line that only divides, as light as in the drawing (V9)
+    readonly property real hairInk: 0.125
+    readonly property color hair: blend(hairInk)       // a line that only divides, as light as in the drawing (V9)
     // a line that carries meaning without words: as light as 3:1 against the face allows (WCAG 1.4.11)
     readonly property color rail: {
         var rgb = function (c) { return [c.r, c.g, c.b].map(function (v) { return Math.round(v * 255) }) }
@@ -42,6 +43,8 @@ QtObject {
     readonly property string mono: "JetBrains Mono"
     // the battery is low: `warn` of the design system, for light and dark
     readonly property color warn: face.hslLightness < 0.5 ? "#fbbf5c" : "#b45309"
+    // the sign that something listens or watches, in the strip of Home: the orange of the drawing (31-crest-home)
+    readonly property color live: face.hslLightness < 0.5 ? "#f0a45d" : "#a8590c"
     readonly property color accent: accentOn(highlight, face)
     // Nizho's green is #3ad19a on a dark face and the darker #0e8a5f on a light one. Any other colour is left as it
     // is on a dark face, and darkened on a light one until it stands out 3:1, as lines and rings must (WCAG 1.4.11).
@@ -94,7 +97,8 @@ QtObject {
     readonly property int tabFirst: 44
     readonly property int tabStep: 48
     // "Show top bar": words where the panel has its full width, an icon on a narrow screen
-    function barButtonW(room) { return room < 800 ? 40 : 112 }
+    function barButtonW(room) { return room < 800 ? 40 : 116 }
+    readonly property int barButtonGap: 75      // from the panel's right wall
 
     // The outline of the frame: kind "shape" is the whole morph (p 0 tab .. 1 panel, depth d), kind
     // "tab" is the tab alone (the input mask while the panel is shut). `m` (0..1) is the shell's measure

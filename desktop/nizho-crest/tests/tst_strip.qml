@@ -174,7 +174,10 @@ TestCase {
         var b = function () { return find(strip(), function (c) { return c.asked !== undefined })[0] }
         verify(!b().visible, "only where the bar hides")
         stand.barButton = true
-        compare(b().text, "Show top bar"); compare(inPanel(b()).x + b().width, 844)
+        compare(b().text, "Show top bar"); 
+        // as drawn (31-crest-home): 116 x 32, 75 px from the right wall, in the grey of the bars, its words a little bolder
+        compare([inPanel(b()).x, inPanel(b()).y, b().width, b().height].join(), "729,296,116,32")
+        compare(String(b().fill), String(lk.track)); compare(b().weight, Font.Medium)
         mouseClick(b()); compare(b().text, "Hide top bar")
         mouseClick(b()); compare(b().text, "Show top bar")
         compare(stand.calls.join(), "keepBar true,keepBar false")
