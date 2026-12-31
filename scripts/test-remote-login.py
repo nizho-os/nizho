@@ -34,6 +34,7 @@ case $me in
     case "$*" in
       "enable --now sshd.service") touch "$d/sshd-enabled" "$d/sshd-active" ;;
       "disable --now sshd.service") rm -f "$d/sshd-enabled" "$d/sshd-active" ;;
+      "stop sshd.service") rm -f "$d/sshd-active" ;;
       "kill sshd.service") [ -e "$d/sshd-active" ] || exit 1; rm -f "$d/tunnel" ;;
       "reload sshd.service") ;;
       "start sshd-keygen.target") touch "$d/hostkeys"
@@ -47,6 +48,9 @@ case $me in
     if [ -n "${FAKE_NOTE_STATE:-}" ]; then
       if [ -e "$FAKE_NOTE_STATE" ]; then echo present; else echo absent; fi > "$d/flag-at-timer"
     fi
+    # Like the real one (seen with systemd 261): a service that failed keeps its name until a restart, unless
+    # it was started with --collect.
+    case " $* " in *" --collect "*) ;; *) [ ! -e "$d/off-failed" ] || exit 1 ;; esac
     touch "$d/timer" ;;
   sshd) [ "$*" = "-t" ] || exit 2; [ -e "$d/hostkeys" ] ;;
   loginctl)
@@ -214,6 +218,35 @@ class RemoteLogin(unittest.TestCase):
         self.assertEqual(self.run_helper("status").stdout.split(), ["on", "keys", "1h"])
         self.run_helper("off")
         self.assertFalse((self.dir / "timer").exists(), "off cancels the timer")
+
+    def test_one_hour_works_again_after_a_timed_off_that_failed(self):
+        self.run_helper("on", "1h")
+        r = self.run_helper("off", FAKE_FAIL="--remove-service=ssh")    # as the timer runs it
+        self.assertEqual(r.returncode, 1)
+        (self.dir / "off-failed").write_text("")
+        r = self.run_helper("on", "1h")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.run_helper("status").stdout.split(), ["on", "keys", "1h"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write everywhere")
+    def test_the_hour_ends_although_the_flag_cannot_be_removed(self):
+        self.run_helper("on", "1h")
+        self.state.parent.chmod(0o555)
+        r = self.run_helper("off")
+        self.state.parent.chmod(0o755)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not be saved", r.stderr)
+        self.assertEqual(self.services("runtime"), [], "the port is closed although the flag stayed")
+        self.assertFalse((self.dir / "sshd-active").exists())
+        self.assertTrue(self.offat.exists(), "the next start tries again")
+        self.assertEqual(self.run_helper("resume", NIZHO_REMOTE_LOGIN_NOW="1009999").returncode, 0)
+        self.assert_closed()
+
+    def test_the_server_stops_although_disable_cannot_be_saved(self):
+        self.run_helper("on", "1h")
+        r = self.run_helper("off", FAKE_FAIL="disable --now sshd.service")
+        self.assertEqual(r.returncode, 1)
+        self.assertFalse((self.dir / "sshd-active").exists())
 
     def test_the_timer_also_ends_at_the_wall_clock_time(self):
         # Two triggers, first one wins: monotonic (a changed clock does not move it) and wall clock (counts sleep).

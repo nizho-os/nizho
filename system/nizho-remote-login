@@ -72,7 +72,9 @@ now() { if [ -n "$NOW" ]; then echo "$NOW"; else date +%s; fi; }
 
 start_timer() { # seconds-left time-to-turn-off
     cal=$(date -u -d "@$2" '+%Y-%m-%d %H:%M:%S UTC') || return 1
-    "$SYSTEMD_RUN" --unit="$TIMER" --on-active="${1}s" --on-calendar="$cal" --timer-property=AccuracySec=1s \
+    # --collect: systemd keeps a service that failed and then refuses its name, so after one timed "off" that could
+    # not undo everything, "for one hour" would fail until the next restart.
+    "$SYSTEMD_RUN" --collect --unit="$TIMER" --on-active="${1}s" --on-calendar="$cal" --timer-property=AccuracySec=1s \
         /usr/libexec/nizho-remote-login off >/dev/null 2>&1
 }
 die() { echo "nizho-remote-login: $*" >&2; exit 1; }
@@ -106,7 +108,10 @@ end_sessions() {
 # Stops sshd for good. The kill comes first and fails when sshd does not run: that is not an error.
 stop_server() {
     "$SYSTEMCTL" kill sshd.service >/dev/null 2>&1
-    "$SYSTEMCTL" disable --now sshd.service >/dev/null 2>&1
+    "$SYSTEMCTL" disable --now sshd.service >/dev/null 2>&1 && return 0
+    # systemctl does not come to "--now" when it cannot save "disable" (a drive that turned read-only).
+    "$SYSTEMCTL" stop sshd.service >/dev/null 2>&1
+    return 1
 }
 
 close_everything() {
@@ -157,9 +162,12 @@ KbdInteractiveAuthentication no
 }
 
 do_off() {
-    rm -f "$STATE" || die "could not remove $STATE; nothing was changed"
+    # Closing goes on when the flag cannot be removed (a drive that turned read-only): the hour may be over, and
+    # its timer does not come a second time. The limit stays then, so the next start tries again ("resume").
+    saved=1
+    rm -f "$STATE" || saved=0
     "$SYSTEMCTL" stop "$TIMER.timer" >/dev/null 2>&1
-    rm -f "$OFFAT"
+    [ $saved = 0 ] || rm -f "$OFFAT"
     bad=0 signed_in=0
     fw --permanent --remove-service=$SERVICE || bad=1
     fw --remove-service=$SERVICE || bad=1
@@ -167,6 +175,7 @@ do_off() {
     rm -f "$DROPIN" || bad=1
     # Last: when this was started from such a session, it ends here too.
     end_sessions || signed_in=1
+    [ $saved = 1 ] || die "remote login was closed, but this could not be saved in $STATE, so it may be on again after a restart"
     [ $bad = 0 ] || die "remote login is off, but something could not be undone; Nizho closes the port on its next check"
     [ $signed_in = 0 ] || die "remote login is off, but somebody who signed in before could not be signed out; restart this computer to be sure"
 }
