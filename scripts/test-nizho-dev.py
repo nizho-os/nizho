@@ -1015,6 +1015,16 @@ class DnfMappingTest(Prepared):
                 self.assertEqual((process.returncode, said), (0, ""))
                 self.assertTrue((self.env.dir / "whole").exists(), "a change is not cut off in the middle")
 
+    def test_a_home_folder_that_cannot_be_written_is_said_in_one_line(self):
+        folder = self.env.home / ".local/state/nizho-dev"
+        folder.chmod(0o500)
+        self.addCleanup(folder.chmod, 0o700)
+        if os.access(folder, os.W_OK):
+            self.skipTest("root writes everywhere")
+        result = self.env.run("dnf", "install", "x")
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stderr, r"\AStopped: Permission denied: .*state.json.tmp\.\n\Z")
+
     def test_a_dry_run_changes_nothing(self):
         # -y is always added, so an option that says "only try it" must not be dropped.
         self.env.run("dnf", "install", "htop")

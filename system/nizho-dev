@@ -192,6 +192,7 @@ TEXT = {
     "system_updates": "The system itself is updated in System Updates.",
     "system_upgrade": "dnf system-upgrade does not work here. Use System Updates.",
     "stopped": "Stopped.",
+    "stopped_by": "Stopped: {reason}.",
     "waiting": "Waiting for another nizho-dev change to finish.",
     "podman_failed": "podman failed: {reason}",
     "db_waiting": "Waiting for another {label} command to finish.",
@@ -1532,6 +1533,10 @@ def main(argv=None):
         return failure.code
     except BrokenPipeError:
         nobody_reads()
+        return FAILED
+    except OSError as error:  # a full disk, a home folder that cannot be written
+        where = f": {error.filename}" if error.filename else ""
+        print(TEXT["stopped_by"].format(reason=f"{error.strerror or error}{where}"), file=sys.stderr)
         return FAILED
 
 
