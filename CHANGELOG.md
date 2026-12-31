@@ -15,7 +15,8 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
 - Phosphor tile icon set for the Nizho apps and common KDE apps. Firefox and Trash
   keep their own icons. A critic panel scored it about 6.7 against 6.5 for the old
   set, a small gain.
-- Language and keyboard page in setup. Not yet run in a booted image.
+- Language and keyboard page in setup. Run in a VM and once on a laptop, with test builds; only the language and
+  keyboard used there were tried.
 
 - `docs/EVIDENCE.md`: one status, one test kind and one build family for every
   claim, the rule that ArkaOS results are never reported as Nizho results, and
@@ -32,6 +33,28 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
 - Dependabot also watches `archon-service`.
 - The Privacy dashboard no longer shows a privacy score. It lists each setting as
   Configured or not.
+
+### Merged to main on 17 and 18 December 2026 (#16-#22)
+
+What reached `main` in pull requests #16 to #22, with where each was tested, as the pull request says. At that time
+Nizho had not run on real hardware, so none of these pull requests reports a hardware test of Nizho.
+
+- **Hardware feedback fixes and smaller updates (#16):** dock, launcher, cursor, Firefox, clipboard, install percentage and
+  frozen-browser fixes, and updates that keep unchanged layers identical. Tested in a VM with Secure Boot (desktop, dock, Privacy
+  Dashboard, encrypted DNS, read-only root, services). Not tested on hardware. The Linux 7.4 test kernel was removed again; main keeps
+  Fedora's kernel.
+- **Wallet window after automatic login, hourly update status (#17):** checked by hand in a VM.
+- **App Library, Windows programs, ribbon wallpaper (#18):** in a VM, App Library added Flathub, found and installed Bottles, and
+  opening a `.exe` handed it to Bottles through the document portal. The ribbon wallpaper per screen size: not named in the test notes.
+- **Download progress in App Library (#19):** in a VM, VS Code installed from App Library and the bar showed how much had downloaded
+  and which part it was on. Not tested on hardware.
+- **Real download size, one language (#21):** in a VM, App Library showed 1.2 GB for VS Code before Install and the time left while
+  installing, and the translations download was 512 bytes (before, every language was fetched).
+- **17 December batch (#22):** meeting mode (Do Not Disturb, screen and sleep holds, upkeep jobs wait) and focus priority (the front
+  app gets a higher CPU weight) worked in a VM, as did setup, desktop, dashboard and the dynamic wallpaper in both looks. The gestures
+  plugin failed to load in that VM; a later commit changed the build to load it the way KWin does, and the test notes do not say it
+  was run again. Battery saver was not tested there. Developer tools, typing and Windows apps in this batch: not named in
+  the test notes.
 
 ### Known Issues
 - Most of the above has not been tried on real hardware. What has is in [docs/TEST-LOG.md](docs/TEST-LOG.md).

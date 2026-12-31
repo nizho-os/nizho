@@ -7,6 +7,12 @@ Read this before touching anything.
   <img src="../assets/branding/architecture.svg" width="100%" alt="Component map: first-party apps and the Plasma desktop on top, nizhod on the right publishing read-only status on the system D-Bus, then the immutable image, then the Fedora kernel and hardware"/>
 </p>
 
+The layers, from you down to the hardware:
+
+<p align="center">
+  <img src="../assets/branding/hero.svg" width="100%" alt="Nizho layers from top to bottom: you, the desktop, nizhod (the privacy daemon), the immutable image, the Linux kernel, hardware"/>
+</p>
+
 ## The one-paragraph version
 
 Nizho is a privacy-first desktop OS built as an **OCI container image** (bootc).
@@ -67,6 +73,48 @@ nizho-plasma-firstrun     — first-login one-shot: wallpaper, scheme, layout
 nizho-firstboot         — first-boot TUI: user creation, autologin choice
 ```
 
+The folders of the repository:
+
+```
+Containerfile                      the OS: everything in the image is declared here
+cosign.pub                         the key installed systems check updates against
+
+nizhod/                            privacy daemon (Rust, static musl)
+nizho-pulse/                       read-only System Health service
+nizho-shell/                       GTK4 first-party apps, shared design tokens and IPC types
+convert/                           Convert to, edit and format wheel tools
+apps/                              the app list and the nizho install command
+backup/                            nizho-backup, encrypted file backups (restic)
+import/                            nizho-import, copies files in from a Windows or macOS drive
+hardware/                          nizho-hwreport, a hardware report for bug reports
+
+desktop/                           the Nizho look and the desktop around KWin
+  desktop/plasma-launcher/         launcher panel
+  desktop/plasma-style/            popups and panel style
+  desktop/panels/                  top bar on every screen
+  desktop/crystal-dock/            dock patch and build
+  desktop/nizho-icons/             icon theme
+  desktop/plymouth-theme-nizho/    boot splash
+  desktop/sddm-theme-nizho/        login theme
+  desktop/desktop-files/           launcher entries
+  desktop/nizho-design-system/     design spec: tokens, motion, components
+
+system/                            what runs on the installed machine
+  system/nizho-firstboot           first-boot setup
+  system/nizho-oobe-apply          creates the account and applies your choices
+  system/nizho-plasma-firstrun     first-login branding one-shot
+  system/nizho-apply-look          Light/Dark and green/blue switch
+  system/nizho-firefox             sandbox wrapper
+  system/systemd/                  update-status publisher for unprivileged apps
+  system/firewalld/                the Nizho firewall zone
+  system/kernel/                   kernel hardening (boot options and runtime settings)
+  system/installer/                installer ISO and disk image configuration
+
+docs/                              architecture, building, testing, installation, release notes
+scripts/                           QA harnesses, make-disk.sh, make-iso.sh, flash-usb.sh
+assets/                            logos, the drawings in these docs, the README's pictures
+```
+
 ## How nizhod works
 
 A Tokio loop attempts configuration on startup and checks each control on a
@@ -85,6 +133,16 @@ Enforcement goes through well-known CLI
 tools (nmcli, hostnamectl, sysctl, resolved drop-ins), never bespoke netlink:
 auditable and boring on purpose. Config: `/etc/nizhod/nizhod.toml`
 (serde+toml, secure defaults baked in; runs with no file present).
+
+## Three separate pieces
+
+<p align="center">
+  <img src="../assets/branding/privacy.svg" width="100%" alt="Three separate pieces: the Firefox wrapper and bubblewrap, the Permissions app and flatpak override, and nizhod's checks shown through D-Bus in the Dashboard and tray. No single piece sees every app or connection."/>
+</p>
+
+There is no single gatekeeper. The browser sandbox, the Permissions app and `nizhod` work separately. The Permissions app
+changes the direct grants of installed Flatpak apps (network, audio, devices, home, Downloads, Wayland). Portals and
+other access paths are separate, so a switch there is not a complete picture of what an app can reach.
 
 ## The browser sandbox
 

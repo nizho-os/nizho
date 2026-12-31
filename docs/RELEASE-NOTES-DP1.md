@@ -2,6 +2,10 @@
 
 **Version 0.1.0-dp1 — historical release notes**
 
+DP1 cannot be downloaded today. It was made under the name ArkaOS, a qcow2 disk image for QEMU/KVM without an installer,
+and it was tested in a virtual machine on an ArkaOS build. Its [exit checklist](DP1-EXIT-CRITERIA.md) was never filled
+in, so we can't show that every item on it was met.
+
 These notes and DP1 screenshots do not validate the current Fedora 44 candidate.
 “Configured” means a setting was found in place, not that a user is protected.
 

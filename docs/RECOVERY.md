@@ -35,6 +35,8 @@ Going back is not a backup. It does not bring back a deleted file. It does not u
 app did to its own data, so an older app may fail to read data that a newer one rewrote. For your
 files, use [BACKUP.md](BACKUP.md).
 
+Going back picks another system image. It cannot promise that the older image will start.
+
 The `/etc` row comes from the ostree and bootc documentation
 ([ostree deployments](https://ostreedev.github.io/ostree/deployment/),
 [bootc filesystem](https://bootc-dev.github.io/bootc/filesystem.html)). Nizho has tested two

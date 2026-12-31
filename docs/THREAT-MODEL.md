@@ -195,6 +195,12 @@ does not prove every browser path works.
   29 December 2026 in a closed test network with NetworkManager 1.58 and systemd-resolved 261, not on a real one.
   Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
+- **DNS in versions from before 31 December 2026:** until that update is installed, the network's own DNS server
+  can be asked beside Quad9, also over TLS, and then it sees the names you look up.
+- **DNS on a network with IPv6 only:** names are probably not found there. nizhod sets only Quad9's IPv4 address
+  (read in the code, not tried).
+- **DNS and IPv6 on the very first start:** the image itself does not turn on DNS over TLS or temporary IPv6
+  addresses. nizhod writes both settings when it runs for the first time, so until then they are not active.
 - **DNS on a network you allowed:** "Allow on this network only" saves two things in the
   network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network
   is in use, nizhod writes its resolver setting with an empty domain list, as with a VPN
@@ -217,6 +223,18 @@ does not prove every browser path works.
   script cannot reach nizhod, both last until the next check of all settings. Only root may ask.
   Nothing is passed on from the network, and many requests in a row lead to at most three checks
   in 3.5 seconds.
+- **Allowing it yourself:** the dashboard shows "Allow on this network only" only where names don't load. On a
+  network where Quad9 answers, for a company's names or a home filter, it takes two commands in a terminal. They save
+  what the button saves. `nmcli connection show` lists the names of the connections:
+
+  ```
+  nmcli connection modify "NAME" connection.dns-over-tls no +ipv4.dns-search "~." +ipv6.dns-search "~."
+  nmcli connection up "NAME"
+  ```
+
+  Leave out the `ipv6` part if IPv6 is turned off for that connection. Lookups on that network are then not
+  encrypted. The second command reconnects, so the network drops for a moment. This was tried in a virtual machine on a cable network, on 29 and 30 December 2026. To undo it, press
+  "Require encryption here again" in the dashboard.
 - **DNS with a VPN:** when a VPN's network device (WireGuard, or a TUN/TAP device as
   OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
   catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain
@@ -300,9 +318,11 @@ does not prove every browser path works.
   addresses on active physical interfaces. Reconnection can be required.
   Accounts, cookies and other signals can still identify devices or users.
 - **Hostname:** checks the configured static hostname, not every discovery
-  protocol or application for personal information leaks.
+  protocol or application for personal information leaks. If you rename the computer after setup, nizhod sets
+  the name from setup again at its next check, about once a minute (read in the code, not tried).
 - **IPv6:** checks temporary-address preferences on enabled interfaces. Actual
-  address generation and use depend on network configuration and traffic.
+  address generation and use depend on network configuration and traffic. If you turn temporary addresses
+  off, nizhod turns them on again at its next check (read in the code, not tried).
 
 - **Time:** chrony also asks four time servers by fixed address, over plain
   NTP, so a laptop with a dead clock battery can get the date right before DNS
@@ -341,6 +361,11 @@ This was a targeted advisory review, not a complete dependency vulnerability sca
 
 ## Known limitations
 
+- **The installer can follow an earlier choice.** After very quick changes of the choice, the installer could act
+  on an earlier one instead of the one you confirmed. That could be another disk, or erasing the disk instead of
+  installing next to Windows. This was found by reading the installer's code, and shown in a test with a
+  slowed-down stand-in for the disk step. We do not know of a real install where it happened. A repair is written
+  and not in the public image yet. Until then, do not use the installer on a computer that has files you want to keep.
 - **Setup account.** Before setup finishes, the `nizhosetup` user logs in on
   tty1 by itself. Its password is locked. A sudo rule lets it run two helpers as
   root without a password (`/usr/libexec/nizho-oobe-apply` and
@@ -349,12 +374,8 @@ This was a targeted advisory review, not a complete dependency vulnerability sca
   account in the `wheel` group. Nizho trusts physical access during that
   time. `system/nizho-oobe-apply` deletes the sudo rule when it finishes
   (line 294). We have not checked that in a Nizho image.
-- **nizhod runs as root.** `nizhod/nizhod.service` has no systemd sandboxing
-  directives. This is a known limitation. Directives we have not tried and have
-  not tested against the enforcers: `NoNewPrivileges=`, `ProtectHome=`,
-  `PrivateTmp=`, `ProtectKernelModules=`, `ProtectControlGroups=` and a
-  `CapabilityBoundingSet=` limited to what the enforcers need. Some may break
-  an enforcer, so each needs a test.
+- **nizhod runs as root.** `nizhod/nizhod.service` limits it with systemd settings, such as `ProtectSystem=strict`
+  and `ProtectHome=yes`, but sets neither `NoNewPrivileges=` nor `CapabilityBoundingSet=`.
 - **Signed updates do not stop a downgrade.** The image policy checks that an
   image was signed with Nizho's key. That proves who made it. It does not prove
   that the image is the newest one, so a downgrade to an older signed image is

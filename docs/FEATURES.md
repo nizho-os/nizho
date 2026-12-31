@@ -254,9 +254,9 @@ exactly that: we haven't tried it.
   layout. The choice is applied at account creation with `localectl` and the
   session's keyboard settings (`system/nizho-oobe-apply`). Nothing is looked up
   online. Unit tests check the locale and layout names, and `scripts/test-oobe-apply.py`
-  runs the helper with stubbed tools. A preview render of the page was made. It has
-  not been run in a booted image, and we have not checked how much of the desktop is
-  translated into each language.
+  runs the helper with stubbed tools. A preview render of the page was made. Setup has
+  run in a VM and once on a laptop, with Nizho test builds; only the language and keyboard used
+  there were tried. We have not checked how much of the desktop is translated into each language.
 - **Computer name and wheel tutorial in setup.** Setup now asks for a computer
   name (default `nizho`, which is the same on every Nizho computer) and ends with
   a short practice of the format wheel. We checked each page as a screenshot of

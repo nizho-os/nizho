@@ -74,6 +74,12 @@ issues. The difference between a project and a product.
 | 2026 | Nizho Design System v1.0; Privacy Dashboard; App Library |
 | **2026-07-11** | **Developer Preview 1 (`v0.1.0-dp1`)**, made under the name ArkaOS. It cannot be downloaded today |
 
+Nizho began as a copy of ArkaOS. Nizho images have been built and booted in a VM since 2026-11-01; results from before
+that day were recorded on ArkaOS builds.
+
+Research that is not part of the image lives in its own repositories, which are private for now: nizho-agent, an
+on-device assistant, meant to ask before it does anything, and nizho-wm, a compositor prototype.
+
 ---
 
 *Add to this file at each real turning point — a pivot, a first, a release — not

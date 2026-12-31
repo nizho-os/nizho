@@ -8,6 +8,14 @@ exact deployed artifact (same path, same args, same user).
 How a claim is labelled and how a result is recorded is in [EVIDENCE.md](EVIDENCE.md). Results go in
 [TEST-LOG.md](TEST-LOG.md).
 
+What GitHub Actions does before that:
+
+<p align="center">
+  <img src="../assets/branding/workflow.svg" width="100%" alt="Three of our GitHub Actions workflows: Image (build, split into layers, push to ghcr.io, sign), Source checks (shell, Python and Rust tests), and Stick image (run by hand: verify signature, install to a raw disk, keep for 3 days)"/>
+</p>
+
+Test branches are published too, as `candidate` tags signed with a separate test key.
+
 ## The standard verification pass
 
 After every image build:
