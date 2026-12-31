@@ -186,6 +186,9 @@ pub(crate) fn radio(title: &'static str, sub: &str, indent: i32, height: i32) ->
     check.add_css_class("pg");
     check.set_widget_name(&format!("{}radio:{title}", parts::KEEP));
     check.update_property(&[gtk4::accessible::Property::Label(title), gtk4::accessible::Property::Description(sub)]);
+    if sub.is_empty() {
+        words.append(&parts::paragraph("", "pg-sub"));
+    }
     let under = words.last_child().and_downcast::<gtk4::Label>().expect("the line under the name");
     under.set_visible(!sub.is_empty());
     line.prepend(&check);
@@ -421,7 +424,7 @@ mod tests {
     }
 
     fn shown(widget: &gtk4::Widget, out: &mut Vec<String>) {
-        if let Some(label) = widget.downcast_ref::<gtk4::Label>() {
+        if let Some(label) = widget.downcast_ref::<gtk4::Label>().filter(|l| l.is_mapped()) {
             out.push(label.text().to_string());
         }
         let mut child = widget.first_child();
@@ -520,6 +523,11 @@ mod tests {
         let mut found = Vec::new();
         radios(window.upcast_ref(), &mut found);
         assert_eq!(found.iter().map(|c| c.is_active()).collect::<Vec<_>>(), [true, false, true, false], "shown, and only while something plays");
+        let mut words = Vec::new();
+        shown(window.upcast_ref(), &mut words);
+        for name in [SHOWN, HIDDEN, PLAYING, ALWAYS] {
+            assert!(words.iter().any(|w| w.replace('\u{a0}', " ") == name), "a choice without its name: {name}, {words:?}");
+        }
         found[3].set_active(true);
         settle();
         assert!(always.load(Ordering::SeqCst), "Always is written");
