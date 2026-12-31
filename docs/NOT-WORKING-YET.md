@@ -16,6 +16,12 @@ not. This list is not complete.
   expected to connect. Read from the package list, not tried. SSTP and strongSwan are not in the image either. The kinds
   that can be set up are in [VPN.md](VPN.md); none has been tried with a real server.
 - **`.deb` and AppImage files.** Nizho does not install them.
+- **Windows key + Space in a password box.** With Tamil or Hindi typing on, these keys typed a space into KDE's
+  administrator password window, so the right password was refused once (seen in a virtual machine on 29 December 2026).
+  That window takes the normal keyboard only, so do not press them there. Qt's code says the same happens on the lock
+  screen and the sign-in screen, and with typing off; not tried there.
+- **A KDE page opened from Settings** (for example Display) closes without asking when you press X, and changes you did not
+  apply are lost. Press Apply or OK first. Read in KDE's code, not tried on Nizho.
 - **Web pages saved outside Downloads** do not open in Firefox with a double click: Firefox sees no other folder of yours. A
   window says so. Copy the file to Downloads, or pick it in Firefox with Ctrl+O. Checked by tests on a development computer,
   not yet on Nizho.
