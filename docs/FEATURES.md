@@ -679,9 +679,9 @@ exactly that: we haven't tried it.
   `tidy`) saves your home folder to the folder you choose with restic, encrypted, and
   prints a recovery key once. A daily timer runs it after setup and skips the day when
   the drive is not plugged in. On battery at 20 % or less the daily run waits and starts once
-  you plug in; Settings > Backup says so, and Back up now still runs. It does not back up the system, is not an offsite
-  backup, never overwrites files when restoring and shows no progress. When a backup
-  fails, Settings says why until one works. Restoring one file means typing its path. Facts
+  you plug in; Settings > Backup says so, and Back up now still runs. It does not back up the system or
+  Podman's containers and images (with the programs installed in them), is not an offsite backup, never
+  overwrites files when restoring and shows no progress. When a backup fails, Settings says why until one works. Restoring one file means typing its path. Facts
   and limits: [BACKUP.md](BACKUP.md). Tested on a development computer against restic
   0.19.1 with temporary folders (make a backup, delete a file, restore it, compare;
   the backup folder holds no file names or contents in the clear; a wrong key and a

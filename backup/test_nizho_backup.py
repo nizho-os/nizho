@@ -1588,6 +1588,67 @@ for s in json.load(sys.stdin): print("copy", s["hostname"][-2:] == "ff", s["time
         with open(os.path.join(self.home, "back", "Documents", "report.txt")) as f:
             self.assertEqual(f.read(), "quarterly numbers\n")
 
+    def podman_storage(self):
+        """Rootless Podman's folder: an image layer, the layer of a container with an installed program, their records,
+        and what exists only here: volumes, secrets and networks."""
+        storage = os.path.join(self.home, ".local", "share", "containers", "storage")
+        lost = ["overlay/image/diff/usr/bin/bash", "overlay/box/diff/usr/bin/gcc", "overlay/l/ABC", "overlay-layers/layers.json",
+                "overlay-images/images.json", "overlay-containers/containers.json", "overlay-containers/box/userdata/config.json",
+                "db.sql", "db.sql-wal"]
+        kept = ["volumes/notes/_data/diary.txt", "volumes/notes/_data/overlay/db.sql", "secrets/filedriver/secretsdata.json",
+                "networks/mine.json"]
+        for name in lost + kept:
+            path = os.path.join(storage, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(f"text of {name}\n")
+        return storage, lost, kept
+
+    def test_podman_layers_are_left_out_and_volumes_secrets_and_networks_come_back(self):
+        storage, lost, kept = self.podman_storage()
+        # Layers hold files that not even their owner may read, such as /etc/shadow. Each was told as "not saved" every day.
+        os.chmod(os.path.join(storage, lost[0]), 0)
+        work = os.path.join(storage, "overlay", "box", "work", "work")
+        os.makedirs(work, mode=0)
+        mine = ["Projects/overlay/main.c", "Projects/db.sql", ".local/state/nizho-dev/state.json",
+                ".config/containers/systemd/web.container"]
+        for name in mine:
+            os.makedirs(os.path.join(self.home, os.path.dirname(name)), exist_ok=True)
+            with open(os.path.join(self.home, name), "w") as f:
+                f.write(f"text of {name}\n")
+        self.run_cli("setup", "--to", self.repo)
+        code, _, err = self.run_cli("now")
+        os.chmod(work, 0o700)  # or it could not be deleted after the test
+        self.assertEqual((code, err), (0, ""), "nothing is told as not saved")
+        self.assertNotIn("unsaved", json.loads(self.run_cli("status", "--json")[1]))
+        back = os.path.join(self.tmp, "back")
+        self.assertEqual(self.run_cli("restore", ".local/share/containers", "--to", back)[0], 0)
+        found = {}
+        for folder, _, files in os.walk(back):
+            for name in files:
+                path = os.path.join(folder, name)
+                with open(path) as f:
+                    found[os.path.relpath(path, back)] = f.read()
+        self.assertEqual(found, {f".local/share/containers/storage/{name}": f"text of {name}\n" for name in kept})
+        saved = subprocess.run([RESTIC, "-r", self.repo, "--password-file", nb.key_path(), "ls", "latest"],
+                               capture_output=True, text=True).stdout.splitlines()
+        for name in mine:
+            self.assertIn(os.path.join(self.home, name), saved)
+
+    def test_a_volume_that_cannot_be_read_is_told(self):
+        """The files of a database belong to a user inside its container. That they are not saved must not go unsaid."""
+        if os.geteuid() == 0:
+            self.skipTest("root can read everything")
+        storage, _, _ = self.podman_storage()
+        data = os.path.join(storage, "volumes", "nizho-db-postgres", "_data", "18", "docker")
+        os.makedirs(data, mode=0)
+        self.run_cli("setup", "--to", self.repo)
+        err = self.run_cli("now")[2]
+        os.chmod(data, 0o700)
+        self.assertIn("some files could not be read", err)
+        unsaved = json.loads(self.run_cli("status", "--json")[1])["unsaved"]
+        self.assertEqual([path for path, _ in unsaved["items"]], [os.path.relpath(data, self.home)])
+
     def test_the_backup_does_not_contain_its_own_recovery_key(self):
         self.run_cli("setup", "--to", self.repo)
         self.run_cli("now")

@@ -83,6 +83,8 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   a VM only).
 
 ### Changed
+- The backup leaves out Podman's images and containers, with the programs installed in them. Volumes are still saved as
+  far as your account may read them. Settings, Backup says so. Tested with made-up folders, not yet tried in a Nizho image.
 - When a backup fails, Settings says why, with one next step, until a backup works again. Tested on a development
   computer, not yet tried in a Nizho image.
 - Nizho no longer looks for AirPlay speakers on the network, so they are not found. Not yet tried in a Nizho image.

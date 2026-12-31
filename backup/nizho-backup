@@ -19,8 +19,9 @@
                                      "status" calls so, and only when no other computer is using the drive
     nizho-backup tidy                drop old backups: keep 7 daily, 4 weekly, 6 monthly
 
-What it covers: files in your home folder, minus caches and the trash. It does not
-cover the system itself; updates keep the previous system image for that.
+What it covers: files in your home folder, minus caches, the trash, and Podman's images and containers
+(with the programs installed in them). It does not cover the system itself; updates keep the previous
+system image for that.
 It is not an offsite backup. It protects against deleting something or a failed
 disk, and it does not protect against a fire or a theft that takes the backup drive too.
 Backups are encrypted with a recovery key kept in ~/.config/nizho/backup.key. If you lose
@@ -44,7 +45,10 @@ import sys
 import tempfile
 import time
 
-EXCLUDES = [".cache", ".local/share/Trash", ".var/app/*/cache", ".var/app/*/.cache", "*/node_modules", ".thumbnails", ".config/nizho/backup.key"]
+# Podman's images and containers, with the records that name their layers. Without the layers the records are of no use,
+# and put back alone they would name containers that cannot start. What is only here stays in: volumes, secrets, networks.
+PODMAN = [".local/share/containers/storage/overlay*", ".local/share/containers/storage/db.sql*"]
+EXCLUDES = [".cache", ".local/share/Trash", ".var/app/*/cache", ".var/app/*/.cache", "*/node_modules", ".thumbnails", ".config/nizho/backup.key"] + PODMAN
 KEEP = ["--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6"]
 LOW_PERCENT = 20
 WAITING_TEXT = f"Waiting for the charger. Battery is at {LOW_PERCENT} % or less."

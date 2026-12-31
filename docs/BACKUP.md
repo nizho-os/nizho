@@ -58,6 +58,8 @@ so its layout and keyboard behaviour are not visually verified.
   a theft that takes both.
 - It skips caches, the trash, thumbnails, `node_modules` folders and anything on another mounted
   drive, so it is smaller than a full copy of your home folder.
+- It leaves out Podman's containers and images, so also the programs you installed in the developer container or
+  in Toolbx. See "Containers".
 - Firefox's saved profile, `~/.local/share/nizho/firefox-profile`, is in your home folder and is
   not excluded, so bookmarks, logins, history and extensions are backed up. A backup made while
   Firefox is open can catch its files half written. A private session saves nothing to back up.
@@ -70,12 +72,39 @@ so its layout and keyboard behaviour are not visually verified.
   Tested with a stand-in for restic; the notification has not been seen on a running Nizho.
 - You restore one file or folder at a time, because the restore folder must be empty.
 
+## Containers
+
+Podman keeps an image and a container's own files in the same place: layers under
+`~/.local/share/containers/storage/overlay`. They are large, and some hold files that not even your account may read,
+so after each backup Settings said that some files were not saved. The backup now leaves out that folder and the records that
+name its layers: `overlay-containers`, `overlay-images`, `overlay-layers` and `db.sql` beside it. Without the layers the
+records are of no use, and copied back alone they would list containers that cannot start.
+
+| | |
+|---|---|
+| Not in the backup | Images, also those you built yourself. Containers, with every program installed and every file written in them outside your home folder and outside a volume. |
+| In the backup | Your home folder, also what programs in the developer container or in Toolbx write there: it is the same folder. Volumes, secrets and networks of Podman, as far as your account may read them. |
+
+After a new installation, download or build the images again, make the containers again and install the programs in them
+again. For the developer container, the names of the languages and packages you added with `nizho-dev` or `dnf install` are in
+`~/.local/state/nizho-dev/state.json`, which is in the backup. Look there before you run `nizho-dev setup` on the new
+installation if you copied that file back, because setting up writes a new list. Groups of packages are not in it.
+
+Files in a volume can belong to another user inside the container, as those of a database do. The backup is made without
+those your account may not read, and Settings then says "Some files were not saved" and names them. A volume
+comes back as a folder, `.local/share/containers/storage/volumes/NAME/_data`, and all files in it belong to you. Putting
+such a folder back into Podman has not been tried.
+
+This covers Podman's usual place and its usual `overlay` storage. If you moved the storage to another folder in
+`storage.conf`, the layers there are saved like any other file. Copies made before this change keep the layers until
+`tidy` removes those copies.
+
 ## Databases
 
 Do not rely on a backup for the databases made with `nizho-dev database`. Their data is in Podman volumes under
-`~/.local/share/containers`. The backup does not leave that folder out, but it skips files your account may not read,
-and files copied while a database writes to them may not open again. To keep a copy, save the database to a
-file in your home folder while it is running. The next backup includes that file.
+`~/.local/share/containers`. The backup leaves out Podman's images and containers there, but not the volumes. It skips
+files your account may not read, and files copied while a database writes to them may not open again. To keep a copy,
+save the database to a file in your home folder while it is running. The next backup includes that file.
 
 ```
 podman exec nizho-db-postgres pg_dumpall -U postgres > postgres-databases.sql.new && mv postgres-databases.sql.new postgres-databases.sql
@@ -147,7 +176,9 @@ every older copy can still be read.
 
 The tests make a backup, delete a file, restore it, and check that the restored copy matches. They
 also check that the backup folder does not contain your file names or contents in the clear, that a
-wrong key is refused, and that a backup folder inside your home folder is refused. A drive that is full, read-only,
-missing, damaged or has another key is tried with the real restic, on a small
-pretend drive (the full and the read-only one only where bubblewrap runs). They run in CI
+wrong key is refused, and that a backup folder inside your home folder is refused. They also back up made-up
+folders laid out like Podman's, restore them, and check that the layers are not there and that the volumes, secrets
+and networks match; Podman itself is not run. A drive that is full, read-only, missing, damaged or has another key
+is tried with the real restic, on a small pretend drive (the full and the read-only one only where bubblewrap
+runs). They run in CI
 (`.github/workflows/checks.yml`) and use temporary folders, not a real external drive.
