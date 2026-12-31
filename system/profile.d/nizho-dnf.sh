@@ -5,6 +5,10 @@
 # instead. Nothing is asked: nizho-dev prints one line saying where the package went. The exit status of
 # nizho-dev is the exit status of the command.
 #
+# apt, apt-get, pacman and yay are not on Nizho. Typed there, alone or after sudo, each prints one line that names dnf and
+# ends with 127, as a command that is not found does. Nothing is run or translated. A real command, function or alias of
+# that name is used instead. A package can have another name in Fedora, so the line says "Try".
+#
 # Not touched: scripts, bash -c, non-interactive shells, other shells, programs that call /usr/bin/dnf
 # themselves, and root. sudo options are not parsed: `sudo -E dnf install x` goes to the real sudo.
 #
@@ -13,6 +17,7 @@
 #   (a backslash, \dnf, does not work: it only skips aliases, not functions)
 #   NIZHO_DNF=host         (set before the shell starts: no functions are defined)
 #   unset -f dnf dnf5 yum sudo
+# unset -f apt apt-get pacman yay takes the hints away.
 #
 # Test hook: NIZHO_DNF_MARKS is a ":" separated list of files whose presence means "inside a container".
 
@@ -39,11 +44,47 @@ dnf() { nizho-dev dnf "$@"; }
 dnf5() { nizho-dev dnf "$@"; }
 yum() { nizho-dev dnf "$@"; }
 
+# $1 is the command that was typed; the rest are its arguments.
+nizho_use_dnf() {
+    local LC_ALL=C name=$1 try="Use dnf."
+    shift
+    if type -P "$name" >/dev/null; then
+        command "$name" "$@"
+        return
+    fi
+    case $name:${1:-} in
+        apt:install | apt-get:install | pacman:-S | yay:-S)
+            # Not a file, a version or an option: only a name that dnf takes too.
+            case ${2:-} in
+                '' | [!A-Za-z0-9]* | *[!A-Za-z0-9._+-]* | *.deb | *.pkg.tar*) ;;
+                *) [ "${#2}" -gt 80 ] || try="Try: dnf install $2" ;;
+            esac
+            ;;
+    esac
+    printf "%s isn't used on Nizho. %s\n" "$name" "$try" >&2
+    return 127
+}
+
+for nizho_other in apt apt-get pacman yay; do
+    # In its posix mode bash takes no function with a "-" in its name.
+    case $nizho_other:$SHELLOPTS in apt-get:*posix*) continue ;; esac
+    [ -n "$(type -t "$nizho_other")" ] || eval "$nizho_other() { nizho_use_dnf $nizho_other \"\$@\"; }"
+done
+unset nizho_other
+
 sudo() {
     case ${1:-} in
         dnf | dnf5 | yum)
             shift
             nizho-dev dnf "$@"
+            ;;
+        apt | apt-get | pacman | yay)
+            # Only while the function above is the one in use, and there is no real command for sudo to run.
+            if [ "$(type -t "$1")" = function ] && [[ $(declare -f "$1") == *nizho_use_dnf* ]] && ! type -P "$1" >/dev/null; then
+                nizho_use_dnf "$@"
+            else
+                command sudo "$@"
+            fi
             ;;
         *)
             command sudo "$@"

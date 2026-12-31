@@ -7,6 +7,7 @@ The fakes only write their argument lists to a log file and exit with FAKE_EXIT.
 """
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -33,11 +34,15 @@ class HookTest(unittest.TestCase):
         for name in ("dnf", "sudo"):
             (self.bare / name).write_text(FAKE.replace("NAME", name))
             (self.bare / name).chmod(0o755)
+        self.tools = self.dir / "tools"  # not /usr/bin: a computer with a real pacman or apt would run it
+        self.tools.mkdir()
+        for name in ("bash", "sh", "cp", "grep", "env"):
+            (self.tools / name).symlink_to(shutil.which(name))
         self.log = self.dir / "log"
         self.log.write_text("")
 
     def bash(self, script, interactive=True, path=None, **env):
-        full = {"PATH": f"{path or self.bin}:/usr/bin:/bin", "HOME": str(self.dir), "FAKE_LOG": str(self.log),
+        full = {"PATH": f"{path or self.bin}:{self.tools}", "HOME": str(self.dir), "FAKE_LOG": str(self.log),
                 "NIZHO_DNF_MARKS": str(self.dir / "no-such-file")}
         full.update(env)
         argv = ["bash", "--norc", "--noprofile"] + (["-i"] if interactive else []) + ["-c", f"source {shlex.quote(str(HOOK))}; {script}"]
@@ -98,6 +103,85 @@ class HookTest(unittest.TestCase):
     def test_no_functions_without_nizho_dev(self):
         self.assertEqual(self.bash("type -t dnf sudo", path=self.bare).stdout.split(), ["file", "file"])
 
+    # apt, apt-get, pacman and yay: one line that names the command to use
+
+    def hint(self, line, **more):
+        result = self.bash(line, **more)
+        said = [l for l in result.stderr.splitlines() if "isn't used" in l or "not found" in l or "syntax" in l]
+        self.assertEqual(result.stdout, "")
+        return result.returncode, said
+
+    def test_a_plain_install_names_the_dnf_command(self):
+        for line, name, package in (("apt install htop", "apt", "htop"), ("apt-get install g++", "apt-get", "g++"),
+                                    ("pacman -S python-pip", "pacman", "python-pip"), ("yay -S neovim", "yay", "neovim"),
+                                    ("sudo apt install htop", "apt", "htop"), ("sudo pacman -S htop", "pacman", "htop"),
+                                    ("apt install htop vim nano", "apt", "htop"), ("apt install 'htop'", "apt", "htop"),
+                                    ("apt install htop -y", "apt", "htop")):
+            with self.subTest(line):
+                self.assertEqual(self.hint(line), (127, [f"{name} isn't used on Nizho. Try: dnf install {package}"]))
+        self.assertEqual(self.calls(), [], "nothing is run")
+
+    def test_anything_else_only_names_dnf(self):
+        for line in ("apt", "apt update", "apt install", "apt install -y htop", "apt remove htop", "apt install ./a.deb", "apt install a.deb",
+                     "apt install htop:i386", "apt install 'a b'", "apt install 'x; rm -rf y'", "apt install '$(id)'", "apt install '%s%n'",
+                     "apt install $'a\\nb'", "apt install $'\\e[31mred'", "apt install ''", "apt install é", "apt install " + "a" * 100000):
+            with self.subTest(line[:40]):
+                self.assertEqual(self.hint(line), (127, ["apt isn't used on Nizho. Use dnf."]))
+        self.assertEqual(self.hint("pacman -Syu"), (127, ["pacman isn't used on Nizho. Use dnf."]))
+        self.assertEqual(self.hint("pacman install htop"), (127, ["pacman isn't used on Nizho. Use dnf."]))
+        self.assertEqual(self.hint("sudo yay"), (127, ["yay isn't used on Nizho. Use dnf."]))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_real_command_of_that_name_is_run(self):
+        # It is there before the shell starts, or comes while the shell is open (nizho-dev puts commands into ~/.local/bin).
+        later = f"cp {shlex.quote(str(self.bin / 'dnf5'))} {shlex.quote(str(self.bin / 'apt'))}"
+        self.bash(f"{later}; apt install x; sudo apt install y")
+        self.assertEqual(self.calls(), ["dnf5 install x", "sudo apt install y"])
+        self.log.write_text("")
+        self.assertEqual(self.bash("type -t apt").stdout.split(), ["file"])
+
+    def test_the_persons_own_function_or_alias_wins(self):
+        for own in ("apt() { echo mine; }", "alias apt='echo mine'"):
+            for order in (f"{own}\nsource {shlex.quote(str(HOOK))}", f"source {shlex.quote(str(HOOK))}\n{own}\nsource {shlex.quote(str(HOOK))}"):
+                with self.subTest(order):
+                    self.log.write_text("")
+                    rc = self.dir / "rc"
+                    rc.write_text(order + "\n")
+                    result = subprocess.run(["bash", "--rcfile", str(rc), "-i"], input="apt install x\nsudo apt install y\nexit 0\n", capture_output=True, text=True,
+                                            env={"PATH": f"{self.bin}:{self.tools}", "HOME": str(self.dir), "FAKE_LOG": str(self.log),
+                                                 "NIZHO_DNF_MARKS": str(self.dir / "none")})
+                    self.assertIn("mine", result.stdout)
+                    self.assertNotIn("isn't used", result.stderr)
+                    self.assertNotIn("syntax", result.stderr)
+                    self.assertEqual(self.calls(), ["sudo apt install y"])
+
+    def test_sudo_with_options_or_after_unset_is_the_real_sudo(self):
+        self.bash("sudo -E apt install x; unset -f apt; sudo apt install y")
+        self.assertEqual(self.calls(), ["sudo -E apt install x", "sudo apt install y"])
+
+    def test_no_hint_in_scripts_containers_or_with_the_real_dnf(self):
+        mark = self.dir / "containerenv"
+        mark.write_text("")
+        for more in ({"interactive": False}, {"NIZHO_DNF_MARKS": str(mark)}, {"NIZHO_DNF": "host"}, {"path": self.bare}):
+            with self.subTest(str(more)):
+                code, said = self.hint("apt install x", **more)
+                self.assertEqual(code, 127)
+                self.assertFalse([l for l in said if "isn't used" in l])
+        script = self.dir / "s.sh"
+        script.write_text("apt install x\n")
+        self.assertNotIn("isn't used", self.bash(f"bash {shlex.quote(str(script))}").stderr)
+
+    def test_posix_mode_and_strict_shells(self):
+        env = {"PATH": f"{self.bin}:{self.tools}", "HOME": str(self.dir), "FAKE_LOG": str(self.log), "NIZHO_DNF_MARKS": str(self.dir / "none")}
+        for options, line in ((["--posix"], "apt install x"), ([], "set -u; apt install x"), ([], "set -u; apt"), ([], "set -o posix; apt-get install x")):
+            with self.subTest(options=options, line=line):
+                result = subprocess.run(["bash", *options, "--norc", "--noprofile", "-i", "-c", f". {shlex.quote(str(HOOK))}; {line}"], env=env,
+                                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                self.assertEqual(result.returncode, 127)
+                self.assertIn("isn't used on Nizho.", result.stderr)
+                self.assertNotIn("identifier", result.stderr)
+                self.assertNotIn("unbound", result.stderr)
+
     def test_the_default_markers_are_the_container_files(self):
         self.assertIn("/run/.containerenv:/run/.toolboxenv", HOOK.read_text())
 
@@ -106,7 +190,7 @@ class HookTest(unittest.TestCase):
             self.log.write_text("")
             result = subprocess.run(
                 ["bash", "--norc", "--noprofile", "-i", "-c", script.replace("HOOK", shlex.quote(str(HOOK)))],
-                env={"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.dir), "FAKE_LOG": str(self.log),
+                env={"PATH": f"{self.bin}:{self.tools}", "HOME": str(self.dir), "FAKE_LOG": str(self.log),
                      "NIZHO_DNF_MARKS": str(self.dir / "none")},
                 capture_output=True, text=True, stdin=subprocess.DEVNULL)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -118,7 +202,7 @@ class HookTest(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "0")
 
     def test_sh_sourcing_it_returns_quietly(self):
-        result = subprocess.run(["sh", "-c", f". {shlex.quote(str(HOOK))}"], env={"PATH": f"{self.bin}:/usr/bin:/bin"},
+        result = subprocess.run(["sh", "-c", f". {shlex.quote(str(HOOK))}"], env={"PATH": f"{self.bin}:{self.tools}"},
                                 capture_output=True, text=True)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 

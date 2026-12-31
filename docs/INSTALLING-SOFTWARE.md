@@ -110,6 +110,15 @@ After an install you see one line, for example:
 foo went into your developer container, because Nizho's system is read-only. Commands: foo in ~/.local/bin.
 ```
 
+`apt`, `apt-get`, `pacman` and `yay` are not on Nizho. Typed in the same shell, also after `sudo`, each prints one line
+and runs nothing:
+
+```
+apt isn't used on Nizho. Try: dnf install htop
+```
+
+A package can have another name in Fedora. Your own command, function or alias of that name is used instead of the hint.
+
 ## Reaching the real `dnf`
 
 Any of these runs the host's own dnf:
