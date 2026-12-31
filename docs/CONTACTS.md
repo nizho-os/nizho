@@ -26,7 +26,8 @@ The commands that turn things off come from the documentation of the programs. W
 - **When:** each time a program needs the address of a name.
 - **Sent:** the name, for example of a website you open.
 - **Turn off:** you can type your own DNS server into the settings of a network. If a network blocks Quad9, Settings,
-  Privacy offers to use that network's own server there. A VPN with its own DNS server is used while it is on.
+  Privacy offers to use that network's own server there. A VPN with its own DNS server is used while it is on:
+  for all names, or only for names under the domains it claims.
 - **How we know:** seen in tests on 19, 22, 23 and 24 December 2026, in a virtual machine. In the captures of 22
   and 23 December no name was looked up unencrypted.
 
@@ -43,7 +44,8 @@ Four smaller things belong here:
   code, and it fits two captures of 22 December: each of the 19 groups of tries came less than a second before one of these
   checks. With a server that takes them: not measured.
 - **Names of the network itself.** If your network announces a name of its own, for example the domain of an office, names
-  under it are asked at the DNS server of that network for about a second, up to 60, encrypted or not at all. Then Nizho
+  under it are asked at the DNS server of that network for about a second, and up to 60 when the message about it
+  does not arrive, encrypted or not at all. Then Nizho
   takes the announced name off, and they are asked at Quad9 like all others. Private endings such as `lan` and `home` stay
   with the network, and so does a name you typed into the network's own settings. Seen on 29 December 2026 in a closed
   test network, not on a real one.

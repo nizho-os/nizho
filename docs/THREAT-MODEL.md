@@ -392,12 +392,13 @@ Nizho does not set it again.
   (neither works). At most 6 of
   each per hour. It does not inspect every packet, check reachability while
   connectivity looks full, or govern every application's resolver. Names under a
-  domain a VPN claims still go to that VPN's DNS server, and the
+  domain a VPN claims go to that VPN's DNS server, without DNS encryption unless it offers it (see
+  "A VPN for its own names" below), and the
   one name of the connectivity check (below) can go to the network's. A network can announce domains too
   (DHCP, router advertisement), also one as large as `com`, and NetworkManager hands them to the resolver, which
   then asks the network's own server for every name under them. nizhod takes them off again, except those saved
   in the connection's own settings and private endings that no public name has (`lan`, `home`, `corp`, `internal`,
-  `intranet`, `private`, `home.arpa`), which stay with the network. That is about a second after the network connects or announces something new,
+  `intranet`, `private`, `home.arpa`), which stay with the network unless a VPN that is on claims the same one. That is about a second after the network connects or announces something new,
   and up to 60 seconds when the message about it does not arrive. Mobile broadband and PPPoE are meant to be
   handled the same way but were not tried. Until then such a server gets
   these names if it takes DNS over TLS with a certificate valid for its address; otherwise they are not found. Tried on
@@ -445,7 +446,7 @@ Nizho does not set it again.
   records it and tells the user once, and Settings shows "Changed from default" or "Changed, not
   encrypted". While a second network without such a server is in use, both servers are asked. While
   a VPN brings its own DNS for all names, only the VPN's server is asked.
-- **DNS with a VPN:** when a VPN's network device (WireGuard, or a TUN/TAP device as
+- **DNS with a VPN:** when a VPN's network device (WireGuard, OpenVPN's own kernel device, or a TUN/TAP device as
   OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
   catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain
   list and has systemd-resolved reload it, so that names are looked up at the VPN's
@@ -470,8 +471,8 @@ Nizho does not set it again.
   28 December 2026, names still went to the server used before for up to 2.8 seconds after a VPN
   started; up to 60 seconds are possible. After a VPN stops, names go to Quad9 at once; until
   the next check puts the catch-all domain back, a network DNS server that speaks
-  DNS-over-TLS can be asked as well. A VPN without DNS servers, or one
-  that claims only its own domains, changes nothing. Nor does a VPN device that is still
+  DNS-over-TLS can be asked as well. A VPN without DNS servers changes nothing, and one
+  that claims only its own domains is described below. Nor does a VPN device that is still
   there but that the resolver no longer uses (it lists it with `Current Scopes: none`: the
   device is down or has no link): the end is recorded and the usual setting comes back at
   the next check. If a VPN stops claiming all names
@@ -504,6 +505,33 @@ Nizho does not set it again.
   the network's own link, so nizhod takes public domains of that VPN off there as if the network had
   announced them, and its claim on all names (`~.`) as well: names then go to Quad9 and not to the VPN's
   server. Neither kind was tried.
+- **A VPN for its own names:** a VPN can have a DNS server and claim only some domains, such as `corp.example`.
+  systemd-resolved asks that server for names under them, and everything else goes where it went before.
+  nizhod tries DNS-over-TLS with that server, and if it gets no answer that way it turns DNS-over-TLS off on
+  that device. These names, and the names of addresses in the VPN's own network, are then looked up inside the VPN
+  without DNS encryption: the VPN's server and whoever runs the VPN see them, as they do in any case. A server whose
+  certificate does not fit its address counts as one without TLS. nizhod does this only while
+  the device is one of the kinds above, no claimed domain is a public ending
+  (`com`, `co.in`, from the Public Suffix List in the image), and the kernel's route to each of its DNS servers leaves by
+  that device. A server on the network you are in is therefore not asked in plain text. If the saved
+  connection asks for DNS-over-TLS, it stays on. nizhod looks again at every check and when NetworkManager changes DNS settings;
+  a change made past NetworkManager can take up to 60 seconds. Settings names all the domains and the panel in the top bar the first two, or they say
+  why the names may not be found, and the Activity page records the start and the end. The domains are then also in
+  `/var/log/nizho/privacy.jsonl`, the first two each time, which every account on the computer can read. The setting still reads as in place,
+  because it is about all other names.
+  When the VPN goes, its domains go too: the same names are then looked up at Quad9 over TLS, so Quad9 can see them, and
+  so it is in the first moments after the VPN starts. A VPN can claim any number of domains that are not public
+  endings, also one that is not its own, such as `bank.example`; its server then answers for it. nizhod cannot tell. It also takes
+  a single word that is not in the list, such as `office`, for a company's name, so an ending newer than the list would pass, and
+  domains under which a company gives away names, such as `github.io`, are not counted as public endings. If two VPNs that are on claim
+  the same domain, both are asked, both in plain text if neither offers TLS. nizhod reads the kernel's route to the DNS server, not
+  what WireGuard does with it: a server that no peer has in its allowed addresses gets nothing. OpenVPN's `DOMAIN-ROUTE` does nothing here,
+  because NetworkManager's OpenVPN plugin (1.12.5) ignores it; a domain typed into the connection's search domains works. Whoever can add a VPN
+  connection, which a program running as the user can, can do that. After systemd-resolved restarts, the VPN's names are
+  not found until the next check. If the internal names are under a domain that is signed with DNSSEC in public and not inside
+  the VPN, they may not be found; that was not tried. Tried on 30 December 2026 in a closed test network, not on a real one, with
+  NetworkManager 1.58, systemd-resolved 261, a stand-in for a VPN and OpenVPN 2.7 in its older TUN mode: with names asked all the time while the VPN started, changed
+  and ended, no name of the VPN was seen in plain text outside it. OpenVPN's kernel device and a real WireGuard tunnel were not tried.
 - **Connectivity check:** Fedora's `NetworkManager-config-connectivity-fedora` is
   installed. NetworkManager fetches `http://fedoraproject.org/static/hotspot.txt`
   over plain HTTP every few minutes to detect sign-in pages and missing internet.

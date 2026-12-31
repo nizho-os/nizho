@@ -14,7 +14,7 @@ use gtk4::{Align, Orientation};
 use nizho_dashboard::activity::LogEvent;
 use nizho_dashboard::checks::{checked_rows, checked_text, home_port_words, home_row, ipv6_choices, ipv6_missing, missing_choice, now_secs, open_ports, own_name, setting_rows, shut_ports, summary_title, Row};
 use nizho_dashboard::dbus::{ask, Ask};
-use nizho_dashboard::dns::{self, dns_box_button, dns_box_note, dns_changed_on, dns_changed_words, dns_choice, dns_does, dns_own_lines, dns_server_words, dns_silent_words, dns_vpn_lines, dns_vpn_words, DnsMode, Net, Nets};
+use nizho_dashboard::dns::{self, dns_box_button, dns_box_note, dns_changed_on, dns_changed_words, dns_choice, dns_does, dns_own_lines, dns_own_names_words, dns_server_words, dns_silent_words, dns_vpn_lines, dns_vpn_words, DnsMode, Net, Nets};
 use nizho_dashboard::state::{DashboardState, StateUpdate};
 use nizho_shell_common::send_port::rejects;
 use nizho_shell_common::{BrowserSandbox, DnsStatus};
@@ -271,7 +271,7 @@ const NOT_ALL: [&str; 1] = [
 
 /// What each setting's check looks at (nizhod's enforcers). In the order of `SETTINGS`.
 const HOW_CHECKED: [&str; 6] = [
-    "The privacy service reads what the system's name service is set to. It does not watch what each app sends. Where a network's own server is the only one asked, it also looks up example.org there at each check, and the network can see that.",
+    "The privacy service reads what the system's name service is set to. It does not watch what each app sends. Where a network's own server is the only one asked, it also looks up example.org there at each check, and the network can see that. It tries whether the DNS server of a VPN for its own names answers with encryption.",
     "The privacy service reads Nizho's network settings file and compares the address each connected card uses with the card's own.",
     "The privacy service compares the saved computer name with Nizho's default, or with the one chosen in setup.",
     "The privacy service reads the system's setting for every network card that uses IPv6. Where a card has no temporary address, it also reads that network's own setting.",
@@ -744,6 +744,7 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         body.extend(note.map(|n| Block::Text(n.into())));
         body.extend(fresh.and_then(|s| dns_silent_words(s, &nets)).map(Block::Warning));
         body.extend(fresh.and_then(|s| dns_server_words(s, &nets)).map(Block::Text));
+        body.extend(fresh.and_then(dns_own_names_words).map(Block::Text));
         if let Some((words, _)) = &vpn { body.extend(words.iter().cloned().map(Block::Text)); }
         // The DNS choice belongs to the DNS setting, and only when the network it is for is known.
         let mut way_back = Vec::new();
@@ -1456,6 +1457,20 @@ mod tests {
         let k = Known { networks: Some(in_use("Cafe")), ..known(Some(DashboardState { dns_status: DnsStatus::ForcedPlaintext, settings: own_dns("allowed", "10.0.2.3", "no"), ..all_good() })) };
         let all = texts(&model(&k, "dns", NOW));
         assert!(all.contains("Names are looked up at 10.0.2.3, the server of \u{201c}Cafe\u{201d}. These lookups are not") && all.contains("Use dns.quad9.net on"), "{all}");
+    }
+
+    #[test]
+    fn a_vpn_for_its_own_names_is_said_under_what_the_setting_does() {
+        let vpn = [("id", "dns-vpn"), ("dev", "wg0"), ("domains", "corp.example"), ("how", "plain"), ("what", "")].map(|(k, v)| (k.into(), v.into())).into();
+        let mut k = Known { networks: Some(in_use("Home")), ..known(Some(DashboardState { settings: vec![vpn], ..all_good() })) };
+        let m = model(&k, "dns", NOW);
+        assert_eq!(m.body[..2], [Block::Text("Requires system DNS lookups to be encrypted, except for a VPN's own names.".into()),
+            Block::Text("Names of corp.example are looked up inside the VPN, without DNS encryption.".into())]);
+        // It is still in place, and no fault: this is about all other names.
+        assert!(!attention(&k, NOW) && !m.head.warn && marks(&m)[0] == Some("in place"));
+        // Nothing of it from a check that is too old.
+        k.state.as_mut().unwrap().last_check = 1;
+        assert!(!texts(&model(&k, "dns", NOW)).contains("corp.example"));
     }
 
     #[test]

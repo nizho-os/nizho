@@ -4,7 +4,7 @@
 For every value nizhod can report, the words of desktop/plasma-statuspill/contents/ui/Rows.js (run in node) are
 compared with those of nizho-shell/nizho-dashboard/src/checks.rs (dns_row and Row::words, read from the source).
 Both are the plain value, without what nizhod says about a network's own server: scripts/qml/tst_rows.qml and
-checks.rs test that part.
+checks.rs test that part. The line about a VPN for its own names is compared too.
 """
 import json, pathlib, re, shutil, subprocess, sys, unittest
 
@@ -69,6 +69,16 @@ class Same(unittest.TestCase):
             console.log(JSON.stringify([isOut(st[0]), words(st), singleOut(st), level(st)]))"""
         out = json.loads(subprocess.run([shutil.which("node") or "node", "-e", script], capture_output=True, text=True, timeout=60).stdout or "null")
         self.assertEqual(out, [True, "4 of 6 in place, 1 changed, 1 needs attention", "Encrypted DNS (DoT)", "partial"])
+
+    def test_a_vpn_for_its_own_names_is_told_in_the_same_words(self):
+        source = (ROOT / "nizho-shell/nizho-dashboard/src/dns.rs").read_text(encoding="utf-8")
+        body = re.search(r"pub fn dns_own_names_words\(.*?\n}\n", source, re.S)[0]
+        there = {how: words.replace("{names}", "a.example").replace("{what}", "X") for how, words in re.findall(r'"(\w+)" => Some\(format!\("([^"]+)"\)\)', body)}
+        self.assertEqual(sorted(there), ["outside", "plain", "public"])
+        script = ROWS.read_text(encoding="utf-8").replace(".pragma library", "") + \
+            "\nconsole.log(JSON.stringify(%s.map(function (h) { return ownNames([{ id: 'dns-vpn', domains: 'a.example', what: 'X', how: h }]) })))" % json.dumps(list(there))
+        here = json.loads(subprocess.run([shutil.which("node") or "node", "-e", script], capture_output=True, text=True, timeout=60).stdout or "null")
+        self.assertEqual(here, list(there.values()))
 
 
 if __name__ == "__main__":

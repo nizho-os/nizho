@@ -264,8 +264,8 @@ if [[ $COLS -ge 80 ]]; then
         "     ${D}Changes come as a new version you can go back from.${E}" \
         "" \
         "   ${G}*${E} ${B}Encrypted DNS${E}" \
-        "     ${D}DNS lookups go over TLS to Quad9 (9.9.9.9:853), except${E}" \
-        "     ${D}on a network where you allow or pause it.${E}" \
+        "     ${D}DNS lookups go over TLS to Quad9, except where you${E}" \
+        "     ${D}allow or pause it, or for a VPN's own names or DNS.${E}" \
         "     ${D}Website name lookups are encrypted; your provider can${E}" \
         "     ${D}still see which servers you reach.${E}" \
         "" \

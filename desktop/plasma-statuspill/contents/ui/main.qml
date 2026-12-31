@@ -81,9 +81,11 @@ PlasmoidItem {
                                    : i18n(R.words(states)) + withExceptions
     // For a screen reader the pill's name keeps saying what it is about.
     readonly property string spoken: netWords !== "" ? i18n("%1. Privacy: %2", i18n(netWords), i18n(R.words(states))) + withExceptions : label
+    readonly property string ownNames: !values || stale ? "" : R.ownNames(choices)
     readonly property string note: !values ? i18n("The privacy service isn't answering. Nothing is shown as in place until it does.")
                                 : (net !== "" ? i18n(R.netNote(net, internet.dns)) + " " : "")
                                 + (netWords !== "" ? i18n(R.restWords(states, net, internet.dns)) + withExceptions + " " : "")
+                                + (ownNames !== "" ? ownNames + " " : "")
                                 + i18n("Checked %1. Covers only what is listed here.", R.ago(nowSecs - checkedAt))
     function colorFor(state) {
         return state === R.CONFIGURED ? Kirigami.Theme.positiveTextColor

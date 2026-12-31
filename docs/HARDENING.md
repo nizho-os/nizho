@@ -52,7 +52,7 @@ transactional first-run flow remains future work.
   and periodic enforcement, propagates failed operations, bounds subprocesses
   and verification, and only records recovery after verification succeeds.
 - DNS requires the resolved stub path and strict TLS on every reported DNS
-  scope, including split-DNS links. This checks system-resolver policy; it does
+  scope, except on the link of a VPN that claims only its own domains (THREAT-MODEL.md, "A VPN for its own names"). This checks system-resolver policy; it does
   not prove reachability, query success, application-specific DNS or DNS uptime.
   Conflicting VPN settings stay unconfirmed without overwriting the VPN.
 - MAC status compares active physical-interface addresses with their permanent

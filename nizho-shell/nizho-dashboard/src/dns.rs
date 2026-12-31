@@ -143,6 +143,7 @@ pub fn dns_does(s: &DashboardState, now: u64) -> &'static str {
     if !s.check_is_fresh_at(now) { return START; }
     if own_networks(s, &Nets::default()).iter().any(|e| get(e, "encrypted") != "yes") { return "System DNS lookups are not encrypted on this network."; }
     match s.dns_status {
+        DnsStatus::Encrypted if vpn_entries(s).any(|e| get(e, "how") == "plain") => "Requires system DNS lookups to be encrypted, except for a VPN's own names.",
         DnsStatus::Encrypted | DnsStatus::ServerUnreachable | DnsStatus::Offline => "Requires system DNS lookups to be encrypted.",
         DnsStatus::ForcedPlaintext => "System DNS lookups are not encrypted on this network.",
         DnsStatus::PausedForSignIn => "Encrypted DNS is paused for this network's sign-in page.",
@@ -234,10 +235,29 @@ pub fn dns_server_words(s: &DashboardState, nets: &Nets) -> Option<String> {
         words.push(format!("Names used over {} go to this server too, except names under a search domain set in that network's settings and home names such as nas.lan.", others.join(" and ")));
     } else if !usual {
         // Only nizhod knows whether another connection, such as a VPN for its own domain, answers too.
-        if get(first, "alone") != "yes" { words.push("Another connection, such as a VPN, may look up names of its own.".into()); }
+        if get(first, "alone") != "yes" && dns_own_names_words(s).is_none() { words.push("Another connection, such as a VPN, may look up names of its own.".into()); }
         words.push(format!("Other networks use {default}, encrypted."));
     }
     Some(words.join(" "))
+}
+
+fn vpn_entries(s: &DashboardState) -> impl Iterator<Item = &Entry> {
+    s.settings.iter().filter(|e| s.available && get(e, "id") == "dns-vpn")
+}
+
+/// Which names a VPN is asked for without encryption, all of them, or why its own names may not be found. Rows.js of the
+/// top bar has the same words and says only the first two names (scripts/test-privacy-words.py compares the words).
+pub fn dns_own_names_words(s: &DashboardState) -> Option<String> {
+    let words: Vec<String> = vpn_entries(s).filter_map(|e| {
+        let (names, what) = (Some(get(e, "all")).filter(|n| !n.is_empty()).unwrap_or(get(e, "domains")), get(e, "what"));
+        match get(e, "how") {
+            "plain" => Some(format!("Names of {names} are looked up inside the VPN, without DNS encryption.")),
+            "public" => Some(format!("Names of {names} may not be found. The VPN claims every name under {what}, so Nizho asks its server only with encryption.")),
+            "outside" => Some(format!("Names of {names} may not be found. The VPN's DNS server {what} is not reached through the VPN, so Nizho asks it only with encryption.")),
+            _ => None,
+        }
+    }).collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// Said when the server of the person's own is the only one asked and does not answer.
@@ -858,6 +878,28 @@ mod dns_status_tests {
         assert!(page(&nets, vec![])[0].starts_with("A VPN is on and brings"));
         assert_eq!(text(dns_vpn_lines(&none, &nets))[0], "In use: The VPN's server, encryption not checked");
         assert_eq!(dns_vpn_words(&with(Encrypted, vec![]), &nets), None);
+    }
+
+    #[test]
+    fn a_vpn_for_its_own_names_is_said_in_one_line() {
+        let vpn = |how: &str, what: &str| Entry::from([("id", "dns-vpn"), ("dev", "wg0"), ("domains", "corp.example"), ("how", how), ("what", what)].map(|(k, v)| (k.into(), v.into())));
+        let say = |e: Vec<Entry>| dns_own_names_words(&with(Encrypted, e));
+        assert_eq!(say(vec![vpn("plain", "")]).unwrap(), "Names of corp.example are looked up inside the VPN, without DNS encryption.");
+        assert_eq!(say(vec![vpn("public", "com")]).unwrap(), "Names of corp.example may not be found. The VPN claims every name under com, so Nizho asks its server only with encryption.");
+        assert_eq!(say(vec![vpn("outside", "192.168.1.1")]).unwrap(), "Names of corp.example may not be found. The VPN's DNS server 192.168.1.1 is not reached through the VPN, so Nizho asks it only with encryption.");
+        let many = set(vpn("plain", ""), &[("domains", "a.example, b.example and 1 more"), ("all", "a.example, b.example and bank.example")]);
+        assert_eq!(say(vec![many]).unwrap(), "Names of a.example, b.example and bank.example are looked up inside the VPN, without DNS encryption.");
+        assert_eq!((say(vec![]), say(vec![vpn("later", "")]), say(vec![entry("", "", "", "yes")])), (None, None, None));
+        // What the setting says it does has the same exception, and only then.
+        let does = |e: Vec<Entry>| dns_does(&DashboardState { last_check: 100, ..with(Encrypted, e) }, 110);
+        assert_eq!(does(vec![vpn("plain", "")]), "Requires system DNS lookups to be encrypted, except for a VPN's own names.");
+        assert_eq!(does(vec![vpn("public", "com")]), does(vec![]));
+        // It is no choice of the person's, and "a VPN may look up names of its own" is not said as well.
+        assert!(!dns_changed(&with(Encrypted, vec![vpn("plain", "")])));
+        let mine = set(entry("typed", "10.0.2.53", "no", "no"), &[("alone", "no")]);
+        assert!(dns_server_words(&with(Encrypted, vec![mine.clone()]), &home()).unwrap().contains("Another connection, such as a VPN"));
+        assert!(!dns_server_words(&with(Encrypted, vec![mine, vpn("plain", "")]), &home()).unwrap().contains("Another connection"));
+        assert_eq!(dns_own_names_words(&DashboardState { settings: vec![vpn("plain", "")], ..Default::default() }), None);
     }
 
     #[test]

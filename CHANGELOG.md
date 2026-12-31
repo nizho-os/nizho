@@ -52,6 +52,10 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
 - A DNS server you set for a network yourself, with its automatic DNS turned off, is the only one asked there,
   also when it isn't encrypted. Settings shows it and can go back to Quad9. Tested with stand-ins, not yet tried in
   a Nizho image.
+- Names of a company's VPN are found while it is on. A VPN that claims only its own domains is asked for names under them,
+  inside the VPN, without DNS encryption unless its server offers it, and Settings lists the domains. All other names
+  go where they went before. A VPN that claims a public ending such as `com` is not asked without encryption. Tried in
+  a closed test network, not yet in a Nizho image or with a company's VPN.
 - Settings names the ports that another program opened in the firewall, and asks if they stay open. It can't tell
   which app uses them. Tested with stand-ins, not yet tried in a Nizho image.
 - Crest has pages for Clipboard, Timer, Files, Projects, System and Privacy beside its Home. Tried in hidden

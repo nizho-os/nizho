@@ -101,6 +101,17 @@ function checkedState(row, value, entries) {
     return state
 }
 
+// Which names a VPN is asked for without encryption, or why they may not be found; "" without such a VPN. The words of
+// Settings (nizho-dashboard/src/dns.rs, dns_own_names_words).
+function ownNames(entries) {
+    return entries.filter(function (e) { return e.id === "dns-vpn" }).map(function (e) {
+        return e.how === "plain" ? "Names of " + e.domains + " are looked up inside the VPN, without DNS encryption."
+             : e.how === "public" ? "Names of " + e.domains + " may not be found. The VPN claims every name under " + e.what + ", so Nizho asks its server only with encryption."
+             : e.how === "outside" ? "Names of " + e.domains + " may not be found. The VPN's DNS server " + e.what + " is not reached through the VPN, so Nizho asks it only with encryption."
+             : ""
+    }).filter(function (t) { return t !== "" }).join(" ")
+}
+
 function count(states, wanted) { return states.filter(wanted).length }
 
 // "ok" all in place, "changed" all in place, as the person set them or theirs to decide, else "partial".

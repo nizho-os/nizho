@@ -161,7 +161,7 @@ exactly that: we haven't tried it.
   networks while they are on, and one port while *Phone Transfer* offers a file. A port
   opened with another program can stay open. `nizhod` checks the zone's actual rules and policies, not just
   its name. Setup, the dashboard and the tray show the result.
-- **Encrypted DNS, with two exceptions.** On a network that blocks encrypted DNS
+- **Encrypted DNS, with three exceptions.** On a network that blocks encrypted DNS
   (some hotels and sign-in pages), the dashboard notices that names aren't
   resolving and offers to allow unencrypted DNS **on that network only**. It then
   shows *Off on this network*, and other networks stay strict.
@@ -188,9 +188,19 @@ exactly that: we haven't tried it.
   carries the traffic decides which server is asked, for the names of both. While a VPN brings its own DNS for all names, only the VPN's server
   is asked. Settings shows the server and whether it is encrypted, and has a
   button that goes back to Quad9. Tested with stand-in tools, not yet in a VM or on a laptop.
+  The third exception is a VPN that claims only its own domains, such as a company's. Names under them are looked up
+  inside the VPN, without DNS encryption unless its server offers it, and Settings lists the domains. All other names
+  go where they went before. A VPN that claims a public ending such as `com`, or whose DNS server is not reached through
+  the VPN, is not asked without encryption, so its names may not be found. Nizho cannot tell which domains belong to your
+  company. A VPN can claim any domain that is not a public ending, also a bank's, and its server then answers for it. Use
+  only VPN profiles you trust, and look at the names Settings shows. Just after the VPN starts, and after it ends, Quad9
+  can be asked for your company's names, encrypted. If the system's name service restarts, company names may not be found
+  for up to a minute. OpenVPN profiles that name their domains only with `DOMAIN-ROUTE` do not work with this:
+  NetworkManager ignores it. Type the domain into the connection's search domains. Tried in a closed test network, not
+  yet in a VM or with a company's VPN.
 - **Your own choices stay.** A DNS server you type into a network's settings, with that
   network's automatic DNS off, is used at once and is the only one asked there. A VPN with
-  its own DNS server comes first while it is on. A name an administrator gives this computer
+  its own DNS server for all names comes first while it is on. A name an administrator gives this computer
   stays, and so do temporary IPv6 addresses you turn off for a network. Settings marks each as
   "Changed from default", tells you once, and has the way back. If your server does not answer,
   Settings says so and offers Quad9; it never changes by itself. After going back to an earlier

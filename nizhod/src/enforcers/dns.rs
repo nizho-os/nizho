@@ -1539,6 +1539,15 @@ impl OwnNames {
         }
     }
 
+    /// All of them, for Settings: a claim must not be hidden behind the others.
+    fn all(&self) -> String {
+        let mut d: Vec<String> = self.domains.iter().map(|d| shown(d)).collect();
+        match d.pop() {
+            Some(last) if !d.is_empty() => format!("{} and {last}", d.join(", ")),
+            last => last.unwrap_or_default(),
+        }
+    }
+
     fn event(&self) -> String {
         let dev = shown(&self.dev);
         match &self.how {
@@ -1556,7 +1565,7 @@ impl OwnNames {
         };
         Entry {
             id: "dns-vpn", scope: String::new(), label: String::new(), default: usual.into(), in_use: String::new(), chosen: false, state: Is::Right,
-            more: [("dev", self.dev.clone()), ("domains", self.listed()), ("how", how.into()), ("what", what)].into(),
+            more: [("dev", self.dev.clone()), ("domains", self.listed()), ("all", self.all()), ("how", how.into()), ("what", what)].into(),
         }
     }
 }
@@ -5211,6 +5220,8 @@ mod tests {
             let b = ResolvedBench::office(&format!("ownform{i}"), &OFFICE.replace("~corp.example", claims));
             let r = b.read(vpn_and_wifi("-1 (default)").path()).await;
             assert_eq!(of_vpns(&r), [format!("wg9|plain|{said}|")]);
+            let all = &r.entries.iter().find(|e| e.id == "dns-vpn").unwrap().more["all"];
+            assert_eq!(*all, if i == 5 { format!("{} and site99.example", many[..99].join(", ")) } else { said.to_string() });
             assert!(!b.encrypted("wg9"));
         }
     }

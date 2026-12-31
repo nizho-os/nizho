@@ -12,6 +12,16 @@ TestCase {
         verify(Rows.stateOf("dns", "VpnDns") !== Rows.ATTENTION)
     }
 
+    function test_a_vpn_for_its_own_names_is_said_in_one_line() {
+        function vpn(how, what) { return { id: "dns-vpn", dev: "wg0", domains: "corp.example", how: how, what: what } }
+        compare(Rows.ownNames([{ id: "dns" }, vpn("plain", "")]), "Names of corp.example are looked up inside the VPN, without DNS encryption.")
+        verify(Rows.ownNames([vpn("public", "com")]).indexOf("every name under com,") > 0)
+        verify(Rows.ownNames([vpn("outside", "192.168.1.1")]).indexOf("server 192.168.1.1 is not reached") > 0)
+        compare(Rows.ownNames([]) + Rows.ownNames([{ id: "dns", how: "plain" }, vpn("later", "")]), "")
+        // It changes no state: every other name is what this row is about.
+        compare(Rows.stateWith(Rows.ROWS[0], "Encrypted", [vpn("plain", "")]), Rows.CONFIGURED)
+    }
+
     function test_the_other_values_have_their_words() {
         compare(Rows.stateOf("dns", "Encrypted"), Rows.CONFIGURED)
         compare(Rows.stateOf("dns", "ForcedPlaintext"), Rows.CHANGED_PLAIN)
