@@ -1,5 +1,5 @@
 #!/bin/sh
-# nizho-home-network list | set <uuid> on|off | check: mark a saved network as home.
+# nizho-home-network list | set <uuid> on|off | check | watch: mark a saved network as home.
 #
 # A home network uses the firewall zone "nizho-home" instead of the default "nizho". It also lets in the messages
 # by which printers and other devices are found (mDNS). When the user turns on phone linking or remote login, those
@@ -37,13 +37,26 @@
 #       none, or one that cannot be read: the card is in "nizho". Nothing is asked and nothing is shown; "list"
 #       says "router" (home, router remembered) or "unconfirmed" (marked before this rule: mark it again; the
 #       address in ROUTERS is "-") in the "can be home" field, and "counts" says what the firewall does now.
+#       A pulled cable: NetworkManager keeps the connection for some seconds and runs nothing, so the card would
+#       stay in the home zone on whatever the cable goes into next, until an address comes. "watch" (root only,
+#       nizho-home-watch.service) reads the kernel's word of each card (ip monitor link) and takes the card of a
+#       marked cable out of the home zone as soon as it has no carrier; with the carrier back, "check" asks the
+#       router anew, so the card is home again only on the remembered one. No answer from the firewall or from
+#       NetworkManager counts as "not known": the card is moved out all the same, and asked again up to five
+#       times. While no cable is marked, the watch starts no program.
 #       Limits: somebody who knows the router's hardware address can give it to another router. With several
-#       default gateways on one card the first one counts. After firewalld was started again a cable at home
+#       default gateways on one card the first one counts. Between the pull and the end of the firewall's answer
+#       (two calls of firewall-cmd and one of nmcli) the card is still in the home zone: a network that had the
+#       carrier up again within that time would see it as home until "check" has run. When the firewall gives no
+#       answer five times in a row, the card stays where it is until the kernel next speaks of it or an address
+#       comes. A cable that stays in a switch while the
+#       switch is moved to another router loses no carrier: that is seen only when the address is next renewed.
+#       After firewalld was started again a cable at home
 #       does not count as home until its address is next renewed or it connects again; when nizhod loaded the
 #       firewall's missing rules again, it runs "check" itself.
 #
 # Tests: NIZHO_HOME_NETWORK_TEST=1 allows running set and check unprivileged and honours NIZHO_NMCLI,
-# NIZHO_FIREWALL_CMD, NIZHO_IP, NIZHO_PING, NIZHO_HOME_ROUTERS and NIZHO_HOME_RECORD. Without that
+# NIZHO_FIREWALL_CMD, NIZHO_IP, NIZHO_PING, NIZHO_HOME_ROUTERS, NIZHO_HOME_RECORD, NIZHO_HOME_WAIT, NIZHO_HOME_RETRY and NIZHO_SYS. Without that
 # variable (or when run as root) it is ignored.
 
 HOME_ZONE=nizho-home
@@ -54,6 +67,11 @@ ROUTERS=/var/lib/nizho/home-routers
 IP=ip
 PING=ping
 OTHER_ZONE=nizho
+# Seconds before the router is asked a second time after the carrier came back, and before the firewall is asked
+# again about a pulled cable when it gave no answer.
+WAIT=3
+RETRY=1
+SYS=/sys/class/net
 
 # The test variables are ignored when run as root.
 if [ "${NIZHO_HOME_NETWORK_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ]; then
@@ -63,10 +81,13 @@ if [ "${NIZHO_HOME_NETWORK_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ]; then
     ROUTERS=${NIZHO_HOME_ROUTERS:-$ROUTERS}
     IP=${NIZHO_IP:-$IP}
     PING=${NIZHO_PING:-$PING}
+    WAIT=${NIZHO_HOME_WAIT:-$WAIT}
+    RETRY=${NIZHO_HOME_RETRY:-$RETRY}
+    SYS=${NIZHO_SYS:-$SYS}
 fi
 MARKS=$ROUTERS.marks
 
-usage() { echo "usage: nizho-home-network list | set <uuid> on|off | check" >&2; exit 2; }
+usage() { echo "usage: nizho-home-network list | set <uuid> on|off | check | watch" >&2; exit 2; }
 die() { echo "nizho-home-network: $*" >&2; exit 1; }
 
 kind() {
@@ -371,7 +392,102 @@ $uuid:"*) ;; *) remember "$uuid" || failed=1 ;; esac
     return $failed
 }
 
+# Whether a card belongs to a cable connection that is marked as home: 0 yes, 1 no, 2 NetworkManager gave no
+# answer. A connection that is gone (nmcli says 10) has no card.
+marked_cable() { # card
+    [ -s "$ROUTERS" ] && [ ! -L "$ROUTERS" ] || return 1
+    for u in $(awk 'NF == 2 { print $1 }' "$ROUTERS" 2>/dev/null); do
+        devs=$("$NMCLI" -g GENERAL.DEVICES connection show uuid "$u" 2>/dev/null)
+        case $? in 0) ;; 10) continue ;; *) return 2 ;; esac
+        case " $(printf '%s' "$devs" | tr ',' ' ') " in *" $1 "*) return 0 ;; esac
+    done
+    return 1
+}
+
+# A card without carrier: out of the home zone, if it is the card of a marked cable. 0 it is outside now, 1 not
+# a marked cable (nothing done), 2 not known or not moved: the caller tries again. No answer from the firewall
+# or from NetworkManager is "not known", never "not home". The zone is asked first, to be quick.
+leave() { # card
+    zone=$(timeout 5 "$FIREWALL_CMD" --get-zone-of-interface="$1" 2>/dev/null)
+    marked_cable "$1"; is=$?
+    [ $is != 1 ] || return 1
+    res=0; [ $is = 0 ] || res=2
+    case $zone in
+        "$HOME_ZONE"|'')
+            if ! timeout 10 "$FIREWALL_CMD" --zone="$OTHER_ZONE" --change-interface="$1" >/dev/null 2>&1; then
+                res=2
+                [ -z "$zone" ] || echo "nizho-home-network: could not take $1 out of the home zone after its cable was pulled" >&2
+            fi ;;
+    esac
+    # The kernel forgets the old router's answer when the carrier goes; once more, should it not have.
+    "$IP" -4 neigh flush dev "$1" >/dev/null 2>&1
+    # A check that was running when the cable was pulled may have read the home router before and move the card
+    # after this look: wait for it (the lock), then look again, whatever the first look found.
+    (
+        alone
+        case $(timeout 5 "$FIREWALL_CMD" --get-zone-of-interface="$1" 2>/dev/null) in
+            "$HOME_ZONE") timeout 10 "$FIREWALL_CMD" --zone="$OTHER_ZONE" --change-interface="$1" >/dev/null 2>&1 || exit 2 ;;
+            '') exit 2 ;;
+        esac
+    ) || res=2
+    return $res
+}
+
+# Runs until the kernel stops talking (systemd starts it again). First every card as it is now, then each change.
+# One line per card and change: "2: enp0s3: <NO-CARRIER,BROADCAST,MULTICAST,UP> ...". LOWER_UP is the carrier.
+# While no cable is marked, no program is started for any line.
+do_watch() {
+    need_root watch
+    { "$IP" -o link show 2>/dev/null; "$IP" -o monitor link 2>/dev/null; } | {
+        # seen: " card=number ", the kernel's count of carrier changes of a card when it was last dealt with.
+        seen=' '
+        while IFS= read -r line; do
+            [ -s "$ROUTERS" ] || continue
+            case $line in Deleted*) gone=1 ;; *) gone=0 ;; esac
+            case $line in *[0-9]': '*'<'*'>'*) ;; *) continue ;; esac
+            dev=${line#*: }; dev=${dev%%:*}; dev=${dev%%@*}
+            case $dev in ''|*[!A-Za-z0-9_.-]*) continue ;; esac
+            case $seen in *" $dev="*) rest=${seen#*" $dev="}; was=${rest%% *}; seen="${seen%%" $dev="*} ${rest#* }" ;; *) was= ;; esac
+            [ $gone = 0 ] || continue
+            # A line can be old when many came at once (a loose plug): what counts is the state of now, and
+            # nothing is done twice for the same state. Without /sys the line is taken at its word.
+            count='' now=''
+            [ ! -r "$SYS/$dev/carrier_changes" ] || read -r count < "$SYS/$dev/carrier_changes"
+            if [ -n "$count" ]; then
+                [ "$count" != "$was" ] || { seen="$seen$dev=$count "; continue; }
+                { read -r now < "$SYS/$dev/carrier"; } 2>/dev/null
+            fi
+            case $now in
+                1) up=1 ;;
+                0) up=0 ;;
+                *) flags=${line#*<}; flags=,${flags%%>*},
+                   case $flags in *,LOWER_UP,*) up=1 ;; *) up=0 ;; esac ;;
+            esac
+            if [ $up = 1 ]; then
+                # The router is asked anew for every marked cable, beside the watch: the next pull must not wait
+                # for it. Twice, because a router may not answer in the first moment and nothing else may ask again.
+                marked_cable "$dev"
+                [ $? = 1 ] || ( do_check >/dev/null; [ "$(timeout 5 "$FIREWALL_CMD" --get-zone-of-interface="$dev" 2>/dev/null)" = "$HOME_ZONE" ] || { sleep "$WAIT"; do_check >/dev/null; } ) &
+            else
+                # Not known or not moved: again after a moment, the kernel may say nothing more about this card.
+                tries=0
+                while :; do
+                    leave "$dev"; left=$?
+                    [ $left = 2 ] || break
+                    tries=$((tries + 1)); [ $tries -lt 5 ] || break
+                    sleep "$RETRY"
+                done
+                # Still not known: the kernel's next line about the card is another try.
+                [ $left != 2 ] || { echo "nizho-home-network: whether $dev left the home zone is not known" >&2; continue; }
+            fi
+            [ -z "$count" ] || seen="$seen$dev=$count "
+        done
+        wait
+    }
+}
+
 case ${1:-} in
+    watch) [ $# = 1 ] || usage; do_watch ;;
     list) [ $# = 1 ] || usage; do_list ;;
     set)  [ $# = 3 ] || usage; case $3 in on|off) ;; *) usage ;; esac; do_set "$2" "$3" ;;
     check) [ $# = 1 ] || usage; do_check ;;

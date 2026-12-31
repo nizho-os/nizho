@@ -253,6 +253,7 @@ COPY system/nizho-arm-boot-counter /usr/libexec/nizho-arm-boot-counter
 COPY system/nizho-phone-link /usr/libexec/nizho-phone-link
 COPY system/polkit/org.nizho.phone-link.policy /usr/share/polkit-1/actions/org.nizho.phone-link.policy
 COPY system/nizho-home-network /usr/libexec/nizho-home-network
+COPY system/systemd/nizho-home-watch.service /usr/lib/systemd/system/nizho-home-watch.service
 COPY system/polkit/org.nizho.home-network.policy /usr/share/polkit-1/actions/org.nizho.home-network.policy
 # Phone Transfer: opens one port on the firewall for the file being sent (nizho-shell/nizho-send).
 COPY system/nizho-send-port /usr/libexec/nizho-send-port
@@ -1581,7 +1582,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
     printf '\n# Nizho: also ask these time servers by address. With a dead clock battery the date\n# starts wrong, DNS then rejects every answer, and a time service that needs DNS\n# can never fix the date. Cloudflare and Google answer on fixed addresses.\nserver 162.159.200.1 iburst\nserver 162.159.200.123 iburst\nserver 216.239.35.0 iburst\nserver 216.239.35.4 iburst\n' >> /etc/chrony.conf && \
     mkdir -p /usr/share/nizho/nizhosetup && \
     cp -a /var/home/nizhosetup/.bash_profile /var/home/nizhosetup/.hushlogin /usr/share/nizho/nizhosetup/ && \
-    systemctl enable nizho-logo-ahead.service nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-update-trust.service nizho-remote-login-resume.service nizho-disk-unlock.service nizho-from-arkaos.service nizho-from-arkaos-users.service
+    systemctl enable nizho-logo-ahead.service nizhod.service nizho-home-watch.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-update-trust.service nizho-remote-login-resume.service nizho-disk-unlock.service nizho-from-arkaos.service nizho-from-arkaos-users.service
 
 # The sound system does not ask networks for AirPlay speakers. Our file says so (system/pipewire-no-airplay.conf);
 # the build stops when Fedora's file no longer looks at that setting, or when another file starts the search.

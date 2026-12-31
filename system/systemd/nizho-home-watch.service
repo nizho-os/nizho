@@ -1,0 +1,15 @@
+[Unit]
+Description=Take a cable marked as home out of the home zone when it is pulled
+# NetworkManager runs nothing when a cable loses its carrier and keeps the connection for some seconds. Without
+# this the card stays in the home zone on the next router until an address comes (system/nizho-home-network).
+After=firewalld.service
+
+[Service]
+ExecStart=/usr/libexec/nizho-home-network watch
+Restart=always
+RestartSec=5s
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

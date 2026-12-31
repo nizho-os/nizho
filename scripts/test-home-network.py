@@ -23,6 +23,8 @@ BRIDGE = "11111111-2222-3333-4444-555555555555"
 FAKE = r'''#!/bin/sh
 echo "$*" >> "$FAKE_DIR/log"
 [ "${FAKE_DOWN:-0}" = 0 ] || exit 8
+# NetworkManager gives no answer once (it is starting again).
+[ ! -f "$FAKE_DIR/nm-silent" ] || { rm -f "$FAKE_DIR/nm-silent"; exit 8; }
 d=$FAKE_DIR
 case "$*" in
   "-g UUID,TYPE,ACTIVE,NAME connection show")
@@ -51,8 +53,11 @@ esac
 # The zone of each card lives in $FAKE_DIR/fw-<card>, apart from what is saved.
 FAKE_FIREWALL = r'''#!/bin/sh
 echo "firewall-cmd $*" >> "$FAKE_DIR/log"
+# firewalld gives no answer once (busy, or starting again).
+[ ! -f "$FAKE_DIR/fw-silent" ] || { rm -f "$FAKE_DIR/fw-silent"; exit 1; }
 case "$1" in
-  --get-zone-of-interface=*) cat "$FAKE_DIR/fw-${1#*=}" 2>/dev/null || exit 2 ;;
+  # late-fw-<card>: a check that is still running moves the card there just after this look.
+  --get-zone-of-interface=*) c=${1#*=}; cat "$FAKE_DIR/fw-$c" 2>/dev/null; r=$?; [ ! -f "$FAKE_DIR/late-fw-$c" ] || mv "$FAKE_DIR/late-fw-$c" "$FAKE_DIR/fw-$c"; [ $r = 0 ] || exit 2 ;;
   --zone=*) case "$2" in --change-interface=*) [ "${FAKE_MOVE_FAILS:-0}" = 0 ] || exit 1; echo "${1#*=}" > "$FAKE_DIR/fw-${2#*=}" ;; *) exit 2 ;; esac ;;
   *) exit 2 ;;
 esac
@@ -64,6 +69,10 @@ FAKE_IP = r'''#!/bin/sh
 case "$*" in
   "-4 route show default dev "*) [ ! -f "$FAKE_DIR/gw-$6" ] || for g in $(cat "$FAKE_DIR/gw-$6"); do echo "default via $g proto dhcp src 192.168.1.20 metric 100"; done ;;
   "-4 neigh show "*) [ ! -f "$FAKE_DIR/mac-$4" ] || cat "$FAKE_DIR/mac-$4" ;;
+  "-o link show") cat "$FAKE_DIR/links" 2>/dev/null || true ;;
+  # What the kernel says while "watch" runs; a line "then <router>" is the cable going into that router just then.
+  "-o monitor link") while IFS= read -r l; do case $l in "then "*) rm -f "$FAKE_DIR"/mac-*; echo "192.168.1.1 lladdr ${l#then } REACHABLE" > "$FAKE_DIR/mac-192.168.1.1" ;; *) echo "$l" ;; esac; done < "$FAKE_DIR/monitor" ;;
+  "-4 neigh flush dev "*) echo "ip $*" >> "$FAKE_DIR/log" ;;
   *) exit 2 ;;
 esac
 '''
@@ -399,6 +408,144 @@ class HomeNetwork(unittest.TestCase):
         self.router("enp0s3", HOME_ROUTER.upper())
         self.assertEqual(self.run_helper("check").returncode, 0)
         self.assertEqual(self.card_zone("enp0s3"), "nizho-home")
+
+    # --- a cable that is pulled
+
+    DOWN = "2: enp0s3: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc fq_codel state DOWN group default \\    link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff"
+    UP = "2: enp0s3: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP group default \\    link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff"
+
+    def watch(self, *lines, links=""):
+        (self.dir / "monitor").write_text("".join(l + "\n" for l in lines))
+        (self.dir / "links").write_text(links)
+        (self.dir / "log").write_text("")
+        r = self.run_helper("watch", NIZHO_HOME_WAIT="0", NIZHO_HOME_RETRY="0", NIZHO_SYS=str(self.dir / "sys"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [l for l in self.log().splitlines() if "--change-interface=" in l]
+
+    def test_a_pulled_cable_leaves_the_home_zone_before_anything_else_is_asked(self):
+        # NetworkManager keeps the connection for some seconds when the cable is pulled, and says nothing: the
+        # card stayed in the home zone, also on the next router, until an address came (VM, 30 Dec).
+        self.home_cable()
+        self.assertEqual(self.watch(self.DOWN), ["firewall-cmd --zone=nizho --change-interface=enp0s3"] )
+        self.assertEqual(self.card_zone("enp0s3"), "nizho")
+        first = self.log().splitlines()
+        self.assertEqual(first[0], "firewall-cmd --get-zone-of-interface=enp0s3", "the zone is asked first: no other program in between")
+        self.assertIn("firewall-cmd --zone=nizho --change-interface=enp0s3", first[:3], "one question to NetworkManager in between, no more")
+        self.assertIn("ip -4 neigh flush dev enp0s3", self.log(), "what the old router answered is forgotten")
+
+    def test_a_cable_pulled_and_put_into_another_router_is_never_home_there(self):
+        self.home_cable()
+        moves = self.watch(self.DOWN, f"then {OTHER_ROUTER}", self.UP, self.UP)
+        self.assertEqual(moves, ["firewall-cmd --zone=nizho --change-interface=enp0s3"], "out once, and never back in")
+        self.assertEqual(self.card_zone("enp0s3"), "nizho")
+        self.assertEqual(self.may(WIRED), "router", "the mark stays for the home router")
+
+    def test_a_cable_pulled_and_put_back_is_home_again_once_the_router_has_answered(self):
+        self.home_cable()
+        moves = self.watch(self.DOWN, self.DOWN, f"then {HOME_ROUTER}", self.UP)
+        self.assertEqual(moves, ["firewall-cmd --zone=nizho --change-interface=enp0s3", "firewall-cmd --zone=nizho-home --change-interface=enp0s3"])
+        self.assertEqual(self.card_zone("enp0s3"), "nizho-home")
+
+    def test_a_cable_already_out_when_the_watch_starts_is_not_home(self):
+        self.home_cable()
+        self.assertEqual(self.watch(links=self.DOWN + "\n"), ["firewall-cmd --zone=nizho --change-interface=enp0s3"])
+
+    def test_the_watch_touches_only_cables_marked_as_home(self):
+        # Wi-Fi marked as home keeps its zone through NetworkManager, which sets it again at each connection.
+        self.wifi_in_use()
+        self.firewall("wlan5", "nizho-home")
+        self.firewall("enp0s3", "work")
+        wlan = self.DOWN.replace("enp0s3", "wlan5")
+        self.assertEqual(self.watch(wlan, self.DOWN, "Deleted 7: veth0@if2: <BROADCAST> mtu 1500", "nonsense", self.UP), [])
+        self.assertEqual((self.card_zone("wlan5"), self.card_zone("enp0s3")), ("nizho-home", "work"))
+        # Not marked, yet in the home zone by some other way: not the watch's business either.
+        self.firewall("enp0s3", "nizho-home")
+        self.assertEqual(self.watch(self.DOWN), [])
+
+    def test_a_card_that_cannot_be_moved_out_is_tried_again_and_reported(self):
+        self.home_cable()
+        (self.dir / "monitor").write_text(self.DOWN + "\n")
+        (self.dir / "links").write_text("")
+        (self.dir / "log").write_text("")
+        r = self.run_helper("watch", NIZHO_HOME_WAIT="0", NIZHO_HOME_RETRY="0", NIZHO_SYS=str(self.dir / "sys"), FAKE_MOVE_FAILS="1")
+        self.assertIn("could not take enp0s3 out of the home zone", r.stderr)
+        self.assertGreaterEqual(self.log().count("--zone=nizho --change-interface=enp0s3"), 5, "the kernel may say nothing more: tried again by itself")
+
+    # No answer is "not known", and not known is not "not home" (review of 30 Dec: three ways the card stayed home).
+
+    def test_a_firewall_that_gives_no_answer_once_is_asked_again(self):
+        self.home_cable()
+        (self.dir / "fw-silent").touch()
+        self.watch(self.DOWN)
+        self.assertEqual(self.card_zone("enp0s3"), "nizho")
+
+    def test_networkmanager_that_gives_no_answer_at_the_pull_does_not_keep_the_card_home(self):
+        self.home_cable()
+        (self.dir / "nm-silent").touch()
+        self.watch(self.DOWN)
+        self.assertEqual(self.card_zone("enp0s3"), "nizho")
+
+    def test_a_check_that_was_running_at_the_pull_does_not_have_the_last_word(self):
+        # The check had read the home router and moves the card after the watch looked: the watch waits for the
+        # check (the lock) and looks again, also when its first look found the card outside the home zone.
+        self.home_cable()
+        self.firewall("enp0s3", "nizho")
+        (self.dir / "late-fw-enp0s3").write_text("nizho-home\n")
+        self.watch(self.DOWN)
+        self.assertEqual(self.card_zone("enp0s3"), "nizho")
+
+    def test_the_carrier_back_asks_for_every_marked_cable_also_after_the_watch_was_started_again(self):
+        # A watch that was started again knows nothing of what it took out before.
+        self.home_cable()
+        self.firewall("enp0s3", "nizho")
+        self.assertEqual(self.watch(links=self.UP + "\n"), ["firewall-cmd --zone=nizho-home --change-interface=enp0s3"])
+        self.firewall("enp0s3", "nizho")
+        self.assertEqual(self.watch(self.UP), ["firewall-cmd --zone=nizho-home --change-interface=enp0s3"])
+
+    def test_without_a_marked_cable_the_watch_starts_no_program_at_all(self):
+        # Most computers: nothing is marked, and containers bring cards without carrier by the dozen.
+        self.firewall("enp0s3", "nizho-home")
+        veth = [self.DOWN.replace("enp0s3", f"veth{i}") for i in range(30)]
+        self.assertEqual(self.watch(self.DOWN, self.UP, *veth, links="".join(v + "\n" for v in veth)), [])
+        self.assertEqual(self.log(), "")
+        # Marked, then unmarked: the empty list counts as none.
+        self.assertEqual(self.run_helper("set", WIRED, "on").returncode, 0)
+        self.assertEqual(self.run_helper("set", WIRED, "off").returncode, 0)
+        self.watch(self.DOWN, self.UP)
+        self.assertEqual(self.log(), "")
+
+    def test_wifi_marked_as_home_is_left_alone_beside_a_marked_cable(self):
+        self.home_cable()
+        self.wifi_in_use()
+        self.firewall("wlan5", "nizho-home")
+        self.assertEqual(self.watch(self.DOWN.replace("enp0s3", "wlan5")), [])
+        self.assertEqual(self.card_zone("wlan5"), "nizho-home")
+
+    def test_many_changes_in_a_row_count_once_with_the_state_of_now(self):
+        # A loose plug: the kernel says down, up, down ... ten times a second. Only what is true now counts, read
+        # from /sys, so the watch does not work through old lines while the cable is pulled for good.
+        self.home_cable()
+        card = self.dir / "sys" / "enp0s3"
+        card.mkdir(parents=True)
+        (card / "carrier").write_text("0\n")
+        (card / "carrier_changes").write_text("41\n")
+        self.watch(*[self.DOWN, self.UP] * 40)
+        self.assertEqual(self.card_zone("enp0s3"), "nizho", "the lines said up last; the card has no carrier")
+        asked = self.log().count("--get-zone-of-interface=enp0s3")
+        self.assertLessEqual(asked, 2, "one look and the look behind the lock, for 80 lines")
+        # The next real change is dealt with again.
+        self.firewall("enp0s3", "nizho-home")
+        (card / "carrier_changes").write_text("42\n")
+        self.watch(self.DOWN)
+        self.assertEqual(self.card_zone("enp0s3"), "nizho")
+
+    def test_the_watch_runs_from_the_first_start_and_comes_back(self):
+        unit = (ROOT / "system/systemd/nizho-home-watch.service").read_text().splitlines()
+        self.assertIn("ExecStart=/usr/libexec/nizho-home-network watch", unit)
+        self.assertIn("Restart=always", unit)
+        build = (ROOT / "Containerfile").read_text()
+        self.assertIn("COPY system/systemd/nizho-home-watch.service /usr/lib/systemd/system/nizho-home-watch.service\n", build)
+        self.assertRegex(build, r"systemctl enable [^\n]*\bnizho-home-watch\.service")
 
     def test_a_router_that_cannot_be_read_is_not_home(self):
         self.home_cable()
