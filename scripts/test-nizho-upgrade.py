@@ -641,7 +641,8 @@ class FailedUpdateTest(unittest.TestCase):
     def test_greenboot_notes_a_failed_check_and_is_never_held_up_by_it(self):
         script = ROOT / "system/greenboot/red.d/20_nizho_update_bad.sh"
         lines = [l for l in script.read_text().splitlines() if l and not l.startswith("#")]
-        self.assertEqual(lines, ["/usr/bin/timeout -k 5 25 /usr/libexec/nizho-upgrade record-bad || true"])
+        self.assertEqual(lines, ["/usr/bin/timeout -k 5 10 /usr/libexec/nizho-fallback-guard back || true",
+                                 "/usr/bin/timeout -k 5 25 /usr/libexec/nizho-upgrade record-bad || true"])
         self.assertTrue(os.access(script, os.X_OK))
         text = (ROOT / "Containerfile").read_text()
         self.assertIn("COPY system/greenboot/red.d/ /usr/lib/greenboot/red.d/\n", text)

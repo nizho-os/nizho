@@ -1,0 +1,84 @@
+#!/bin/sh
+# nizho-fallback-guard hold | back: keeps the start after GRUB gave up on a version safe against a power cut.
+#
+# After the tries for a new version ran out, GRUB's rule (08_greenboot in grub.cfg) starts the second line, the
+# version before, and keeps boot_counter=-1: "take the second line" at every start until one is good. In that
+# start greenboot swaps the two lines (bootc rollback) and clears the counter only after its checks, seconds
+# later. Power off in between left: the version before is line 1, GRUB still takes line 2, and line 2 is now the
+# version that failed; one that cannot start at all was then taken at every start (VM, 30 December 2026).
+# GRUB cannot see the swap, so no order of those two writes is right at every moment.
+#
+# hold  runs before greenboot (greenboot-healthcheck.service, last ExecStartPre). Only when boot_counter is -1:
+#       sets it to the number of tries (GREENBOOT_MAX_BOOT_ATTEMPTS, 3). Then:
+#         power off before the swap:  GRUB tries line 1, the failed version, that many times and then takes
+#                                     the version before again, as after the update;
+#         power off after the swap:   GRUB starts line 1, the version before; its first good start clears the
+#                                     counter (nizho-stale-trigger-check, or greenboot after its checks).
+#       A good start clears the counter as before: greenboot does that whatever its value.
+# back  runs first when a check failed (red.d). Puts -1 back if "hold" changed it in this start, so that
+#       greenboot decides about a failed start exactly as it did without this.
+#
+# When GRUB can read the new number: /boot is XFS, and GRUB does not replay its log, so after a cut GRUB may read
+# an older grubenv than the last one written; the sync below forces the log only. By reading (bootc's source and
+# the journal of the VM), bootc freezes and thaws /boot just before the swap is complete, and that puts the
+# number where GRUB reads it. No real cut has shown this yet.
+#
+# What is left (greenboot-rs 0.16.6, read; docs/RECOVERY.md has the same list):
+#  - Power cut after the swap and then again in each of the next three starts before their checks end: the tries
+#    run out and GRUB takes line 2 as before.
+#  - Power cut between "hold" and the swap, or bootc rollback fails and the power goes before the checks end:
+#    the failed version is tried three times before the version before returns.
+#  - New with this script: grub2-editenv empties grubenv before it writes it. "hold" is one such write before
+#    the swap, where there was none. A cut inside it (milliseconds) can leave an empty grubenv with the failed
+#    version as line 1 and no counter: the failed version at every start. Read from Fedora's source, not seen.
+#  - "back" after a swap that worked: a required check fails in the start after the fallback, -1 is put back,
+#    the version before is line 1 by then, so GRUB takes line 2, the failed version, at every start. The same
+#    as without this script. Nizho's own checks pass in that start; it needs a check that somebody added.
+#    "back" is right when bootc rollback failed (greenboot then goes back again by itself).
+#  - bootc rollback fails and the checks pass: greenboot clears counter and id, line 1 stays the failed version.
+#    The same as without this script.
+#  - nizho-stale-trigger-check does nothing (no answer from bootc) in the start after a cut behind the swap:
+#    greenboot 0.16.6 swaps the lines again; one point of a cut then ends on the failed version, three without
+#    this script.
+# Any doubt (no grubenv, unreadable, not writable): nothing is changed, which is the state before this existed.
+# Tests: scripts/test-fallback-cuts.py walks every point of a cut and names the holes above that it can show.
+set -u
+grubenv=${NIZHO_GRUBENV:-/boot/grub2/grubenv}
+mark=${NIZHO_FALLBACK_MARK:-/run/nizho-fallback-guard}
+conf=${NIZHO_GREENBOOT_CONF:-/etc/greenboot/greenboot.conf}
+log() { echo "$1" | systemd-cat -t nizho-fallback-guard -p "${2:-info}" 2>/dev/null || echo "$1" >&2; }
+
+case ${1:-} in
+    hold) from=-1
+          to=$(sed -n 's/^GREENBOOT_MAX_BOOT_ATTEMPTS=//p' "$conf" 2>/dev/null | tail -1)
+          case "$to" in ''|*[!0-9]*|0) to=3 ;; esac ;;
+    back) [ -e "$mark" ] || exit 0
+          from=$(cat "$mark" 2>/dev/null) to=-1
+          rm -f "$mark"
+          case "$from" in ''|*[!0-9]*) exit 0 ;; esac ;;
+    *)    echo "usage: nizho-fallback-guard hold | back" >&2; exit 2 ;;
+esac
+[ $# = 1 ] || exit 2
+[ -e "$grubenv" ] || exit 0
+notes=$(grub2-editenv list 2>/dev/null) || exit 0
+[ "$(printf '%s\n' "$notes" | sed -n 's/^boot_counter=//p')" = "$from" ] || exit 0
+
+was_ro=0
+if mountpoint -q /boot 2>/dev/null; then
+    options=$(findmnt -no OPTIONS /boot 2>/dev/null) || exit 0
+    case ",$options," in *,ro,*) was_ro=1; mount -o remount,rw /boot || exit 0 ;; esac
+fi
+# The mark first: a number that "back" does not know of would stay after a failed check.
+if [ "$1" = hold ] && ! echo "$to" > "$mark"; then
+    log "could not note the change; the boot counter stays as it is" warning
+elif grub2-editenv - set "boot_counter=$to"; then
+    # Forces the log of /boot; what GRUB can read after a cut is another matter (see the top).
+    sync -f "$grubenv" 2>/dev/null || sync
+    [ "$1" = hold ] && log "GRUB gave up on the newer version; line 1 gets $to tries while the two lines are swapped"
+    [ "$1" = back ] && log "A check failed; the boot counter is -1 again, as GRUB left it"
+else
+    [ "$1" = hold ] && rm -f "$mark"
+    log "could not write the boot counter; it stays as it is" warning
+fi
+[ "$was_ro" = 0 ] || mount -o remount,ro /boot
+exit 0

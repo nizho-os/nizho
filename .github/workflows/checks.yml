@@ -169,6 +169,8 @@ on:
       - "scripts/test-wheel-shortcut-text.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
+      - "system/nizho-fallback-guard"
+      - "scripts/test-fallback-cuts.py"
       - "system/greenboot/**"
       - "system/systemd/greenboot-set-rollback-trigger.service.d/**"
       - "scripts/test-greenboot-checks.py"
@@ -498,6 +500,8 @@ on:
       - "scripts/test-wheel-shortcut-text.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
+      - "system/nizho-fallback-guard"
+      - "scripts/test-fallback-cuts.py"
       - "system/greenboot/**"
       - "system/systemd/greenboot-set-rollback-trigger.service.d/**"
       - "scripts/test-greenboot-checks.py"
@@ -792,7 +796,7 @@ jobs:
       - name: Test that the wheel shortcuts are described as they work
         run: python3 -I scripts/test-wheel-shortcut-text.py
       - name: Test the boot counter's failure paths with fake commands
-        run: sh -n system/nizho-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
+        run: sh -n system/nizho-arm-boot-counter system/nizho-fallback-guard && python3 scripts/test-arm-boot-counter.py && python3 -I scripts/test-fallback-cuts.py
       - name: Test Nizho's greenboot checks with fake systemctl and a fake /sys
         run: sh -n system/greenboot/nizho-greenboot-unit-check && python3 -I scripts/test-greenboot-checks.py
       - name: Test the update image check against fake bootc status

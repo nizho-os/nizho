@@ -276,6 +276,7 @@ COPY system/systemd/nizho-hotspot-rules.service /usr/lib/systemd/system/nizho-ho
 COPY system/NetworkManager/60-nizho-home /usr/lib/NetworkManager/dispatcher.d/no-wait.d/60-nizho-home
 COPY system/NetworkManager/70-nizho-recheck /usr/lib/NetworkManager/dispatcher.d/no-wait.d/70-nizho-recheck
 COPY system/nizho-stale-trigger-check /usr/libexec/nizho-stale-trigger-check
+COPY --chmod=755 system/nizho-fallback-guard /usr/libexec/nizho-fallback-guard
 COPY system/nizho-kalendarac-if-used /usr/libexec/nizho-kalendarac-if-used
 # How the bar widgets start programs: apps in a systemd unit of their own, short commands time-limited
 # with capped output, so nothing a program prints piles up inside plasmashell (system/nizho-shell-run).
@@ -420,7 +421,7 @@ COPY system/nizho-update-gate /usr/libexec/nizho-update-gate
 COPY system/systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf
 # Nizho's own greenboot checks. required.d: the login screen and the privacy daemon
 # run (a failure counts toward going back to the previous version). wanted.d: a
-# display, NetworkManager and firewalld (reported only). greenboot 0.16.4 reads
+# display, NetworkManager and firewalld (reported only). greenboot (0.16.4 when this was written, 0.16.6 in Fedora 44 now) reads
 # /usr/lib/greenboot and /etc/greenboot; /usr/lib is used so the checks always
 # match the image. See docs/RECOVERY.md and scripts/test-greenboot-checks.py.
 COPY system/greenboot/check/ /usr/lib/greenboot/check/
