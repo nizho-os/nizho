@@ -99,6 +99,7 @@ while IFS= read -r l; do printf '%s\\n' "$l"; done < "$FAKE_DIR/rpmostree.json"
 """
 FAKE_PODMAN = """#!/bin/sh
 printf '%s\\n' "podman $*" >> "$FAKE_LOG"
+if [ -n "$FAKE_PODMAN_SAYS" ]; then printf '%b\\n' "$FAKE_PODMAN_SAYS" >&2; [ -n "$FAKE_PODMAN_EXIT" ] && exit "$FAKE_PODMAN_EXIT"; fi
 if [ "$1 $2 $3" = "container exists nizho-dev" ]; then
   [ -e "$FAKE_DIR/container" ] && exit 0
   exit 1
@@ -164,6 +165,28 @@ class Env:
 class SetupTest(unittest.TestCase):
     def setUp(self):
         self.env = Env(self)
+
+    CHDIR = "cannot chdir to /var/roothome: Permission denied"
+
+    def test_podman_that_fails_is_not_taken_for_no_container(self):
+        # podman ends with 1 for "no such container" and also when it cannot open the folder it was started in.
+        self.env.run("lang", "go")
+        before = self.env.state()
+        for code in ("1", "125"):
+            for command in (["list"], ["status"], ["status", "--json"], ["setup"], ["lang", "rust"], ["dnf", "remove", "golang"], ["containers", "off"]):
+                with self.subTest(code=code, command=command):
+                    result = self.env.run(*command, FAKE_PODMAN_SAYS=self.CHDIR, FAKE_PODMAN_EXIT=code)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertEqual(result.stderr.strip().splitlines()[-1], "podman failed: " + self.CHDIR)
+                    self.assertNotIn("Nothing", result.stdout)
+        self.assertEqual(self.env.state(), before)
+
+    def test_a_warning_of_podman_does_not_count_as_a_failure(self):
+        for warning in ('time="2026-12-30T00:00:00+05:30" level=warning msg="The cgroupv2 manager is set to systemd"', "WARN[0000] something"):
+            with self.subTest(warning):
+                result = self.env.run("status", "--json", FAKE_PODMAN_SAYS=warning)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["container"], "missing")
 
     def test_create_uses_the_exact_arguments(self):
         result = self.env.run("setup")
@@ -559,7 +582,7 @@ class LanguageTest(Prepared):
         result = self.env.run("lang", "go", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y golang")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr.strip().splitlines()[-1],
-                         "Go could not be installed in the developer container. Check your network and try again.")
+                         "Go could not be installed in the developer container. Check your network and free disk space, then try again.")
         self.assertEqual(self.env.state()["languages"], [])
         self.assertNotIn("go", self.env.state()["commands"])
 
@@ -930,7 +953,7 @@ class VscodeTest(Prepared):
                 if failing.startswith("dnf") else self.env.run("vscode", FAKE_FAIL="enter")
             self.assertEqual(result.returncode, 1, failing)
             self.assertEqual(result.stderr.strip().splitlines()[-1],
-                             "VS Code could not be installed in the developer container. Check your network and try again.")
+                             "VS Code could not be installed in the developer container. Check your network and free disk space, then try again.")
             self.assertIs(self.env.state()["vscode"], False)
             self.assertNotIn("code", self.env.state()["packages"])
 
@@ -1164,6 +1187,16 @@ class RpmOstreeStatusTest(Prepared):
         self.assertIn("nizho-dev system-remove tmux", result.stdout)
 
 
+class FullDiskTest(unittest.TestCase):
+    def test_every_failed_download_names_the_disk_beside_the_network(self):
+        # dnf and podman end the same way for both, and a language is up to a gigabyte.
+        text = SCRIPT.read_text()
+        failures = re.findall(r'"(\w+)": "([^"]*[Cc]heck[^"]*your network[^"]*)"', text)
+        self.assertGreaterEqual(len(failures), 7)
+        for key, sentence in failures:
+            self.assertIn("free disk space", sentence, key)
+
+
 class RefusalTest(unittest.TestCase):
     def setUp(self):
         self.env = Env(self)
@@ -1283,6 +1316,8 @@ for kind in ("container", "volume", "secret", "image", "ports"):
     (root / kind).mkdir(parents=True, exist_ok=True)
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write("podman " + " ".join(a) + "\\n")
+if os.environ.get("FAKE_PODMAN_SAYS"):
+    print(os.environ["FAKE_PODMAN_SAYS"], file=sys.stderr); sys.exit(int(os.environ["FAKE_PODMAN_EXIT"]))
 def have(kind, name):
     return root / kind / name
 if a[:2] == ["container", "inspect"]:
@@ -1385,6 +1420,16 @@ class DatabaseTest(unittest.TestCase):
         self.assertNotIn("is running", result.stdout)
         self.assertIn("port 6379 does not answer", result.stderr)
         self.assertTrue(self.has("volume", "redis"))
+
+    def test_podman_that_fails_is_not_taken_for_no_database(self):
+        says = "cannot chdir to /var/roothome: Permission denied"
+        self.run_db("start", "redis")
+        for action in ("start", "stop", "remove", "status"):
+            for code in ("1", "125"):
+                with self.subTest(action=action, code=code):
+                    result = self.run_db(action, "redis", FAKE_PODMAN_SAYS=says, FAKE_PODMAN_EXIT=code)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    self.assertEqual(result.stderr.strip(), "podman failed: " + says)
 
     def test_the_port_is_really_tried(self):
         with socket.socket() as server:
