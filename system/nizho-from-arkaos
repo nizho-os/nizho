@@ -876,7 +876,9 @@ def session(save_only=False):
         pass
     firstrun = os.environ.get("NIZHO_PLASMA_FIRSTRUN") or "/usr/libexec/nizho-plasma-firstrun"
     apply_look = os.environ.get("NIZHO_APPLY_LOOK") or "/usr/libexec/nizho-apply-look"
-    subprocess.run([firstrun], timeout=300)
+    if subprocess.run([firstrun], timeout=300).returncode:
+        print("the desktop could not be set up yet; the next sign-in goes on with it")
+        return 1
     if ACCENT_RE.fullmatch(accent) and accent_known(accent):
         subprocess.run([apply_look, look, accent], timeout=120)
     write_atomic(state / "session.done", name + "\n", mode=0o644)

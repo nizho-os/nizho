@@ -1023,6 +1023,20 @@ class FromArkaosTest(unittest.TestCase):
             self.assertEqual(os.readlink(state / "config-latest"), "config-20261221T100000Z")
             self.assertEqual((Path(tmp) / "log").read_text().splitlines(), ["firstrun", "apply light blue"] * 2)
 
+    def test_a_desktop_that_did_not_answer_is_set_up_at_the_next_sign_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, stubs = self.session_home(tmp)
+            state = home / ".local/share/nizho/from-arkaos"
+            real = (stubs / "firstrun").read_text()
+            put(stubs, "firstrun", real + "exit 1\n", 0o755)
+            self.assertEqual(self.run_session(tmp, home, stubs).returncode, 1)
+            self.assertFalse((state / "session.done").exists())
+            put(stubs, "firstrun", real, 0o755)
+            self.assertEqual(self.run_session(tmp, home, stubs, utc="20261225T100000Z").returncode, 0)
+            self.assertTrue((state / "session.done").exists())
+            self.assertEqual(len(list(state.glob("config-2*"))), 1, "the same run goes on")
+            self.assertEqual((Path(tmp) / "log").read_text().splitlines(), ["firstrun", "firstrun", "apply light blue"])
+
     def test_file_times_decide_nothing(self):
         for past in (True, False):
             with tempfile.TemporaryDirectory() as tmp:
