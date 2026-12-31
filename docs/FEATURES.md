@@ -708,7 +708,12 @@ exactly that: we haven't tried it.
   It never changes the source, never overwrites your files (a different file with
   the same name is kept as `name (imported).ext`), and skips identical files. It
   leaves out apps, browser profiles, passwords, keychains and mail. It does not
-  unlock encrypted drives. Facts and limits: [IMPORT.md](IMPORT.md). Tested with
+  unlock encrypted drives. On a Windows drive it also reads Documents, Desktop,
+  Pictures and the other known folders inside OneDrive; everything else in OneDrive goes to
+  `~/Imported/OneDrive`. A OneDrive file that is only
+  online is named as not copied and is never copied as an empty file. Everything
+  left out is listed by name; a long list is saved in full to a file in your home
+  folder. Not tested with a real OneDrive folder. Facts and limits: [IMPORT.md](IMPORT.md). Tested with
   temporary folders and files in CI (layouts, name clashes, a read-only source,
   unreadable files, refusal of a source that is or contains your home folder). Two
   tests inject a fault: low free space and a read error. Not tested on a real NTFS

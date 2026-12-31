@@ -139,8 +139,8 @@ class Layouts(Env):
         self.assertEqual(code, 0)
         self.assertIn("Windows drive", out)
         self.assertIn("1 files", out)
-        self.assertIn("Import Data from Another Browser", out)
-        self.assertIn("not imported", out.lower())
+        self.assertIn("Export the passwords there first.", out)
+        self.assertIn("never copied: passwords", out.lower())
         self.assertEqual(before, snapshot(self.home))
 
 
@@ -212,8 +212,8 @@ class Filters(Env):
         self.assertEqual(code, 0)
         d = self.h("Imported", "drive")
         self.assertEqual(os.listdir(d), ["keep.txt"])
-        self.assertIn("2 symlinks", out)
-        self.assertIn("3 browser or password items", out)
+        self.assertIn("links (not followed), 2:", out)
+        self.assertIn("password files and key folders, 3:", out)
 
     def test_dry_run_copies_nothing(self):
         write(os.path.join(self.src, "a.txt"), b"a")
@@ -449,7 +449,7 @@ class Safety(Env):
         write(os.path.join(self.src, "a.txt"), b"a")
         code, out, _ = self.run_cli("files", self.src)
         self.assertEqual(code, 0)
-        self.assertIn("1 special files", out)
+        self.assertIn("special files, 1:", out)
 
     def test_summary_is_honest(self):
         write(os.path.join(self.src, "a.txt"), b"abc")
@@ -457,6 +457,523 @@ class Safety(Env):
         self.assertIn("Copied 1 files, 3 bytes.", out)
         for word in ("safe", "complete", "successfully"):
             self.assertNotIn(word, out.lower())
+
+class OneDrive(Env):
+    """Windows 10 and 11 move Documents, Desktop and Pictures into OneDrive once its backup is on."""
+
+    def home_with_onedrive(self, name="OneDrive"):
+        u = os.path.join(self.src, "Users", "Sam")
+        os.makedirs(os.path.join(u, "AppData"), exist_ok=True)
+        os.makedirs(os.path.join(u, "Downloads"), exist_ok=True)
+        return u, os.path.join(u, name)
+
+    def sparse(self, path, size=5 * 1024 * 1024):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.truncate(size)
+        if os.lstat(path).st_blocks:
+            self.skipTest("this filesystem gives blocks to an empty sparse file")
+
+    def test_folders_inside_onedrive_are_copied(self):
+        u, od = self.home_with_onedrive()
+        write(os.path.join(od, "Documents", "thesis.docx"), b"thesis")
+        write(os.path.join(od, "Desktop", "todo.txt"), b"todo")
+        write(os.path.join(od, "Pictures", "Camera Roll", "p.jpg"), b"jpg")
+        write(os.path.join(u, "Downloads", "d.zip"), b"zip")
+        before = snapshot(self.src)
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(rd(self.h("Documents", "thesis.docx")), b"thesis")
+        self.assertEqual(rd(self.h("Desktop", "todo.txt")), b"todo")
+        self.assertEqual(rd(self.h("Pictures", "Camera Roll", "p.jpg")), b"jpg")
+        self.assertEqual(rd(self.h("Downloads", "d.zip")), b"zip")
+        self.assertIn(os.path.join("Users", "Sam", "OneDrive", "Documents") + " -> ~/Documents", out)
+        self.assertEqual(before, snapshot(self.src))
+
+    def test_company_onedrive_and_lower_case_names(self):
+        u, od = self.home_with_onedrive("OneDrive - Contoso Ltd")
+        write(os.path.join(od, "documents", "w.docx"), b"work")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(rd(self.h("Documents", "w.docx")), b"work")
+
+    def test_scan_counts_onedrive(self):
+        u, od = self.home_with_onedrive()
+        write(os.path.join(od, "Documents", "a.txt"), b"12345")
+        code, out, _ = self.run_cli("scan", self.src)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Found 1 files, 5 bytes", out)
+
+    def test_same_folder_in_both_places_keeps_both(self):
+        u, od = self.home_with_onedrive()
+        write(os.path.join(u, "Documents", "a.txt"), b"local")
+        write(os.path.join(od, "Documents", "a.txt"), b"cloud")
+        write(os.path.join(u, "Documents", "same.txt"), b"same")
+        write(os.path.join(od, "Documents", "same.txt"), b"same")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(rd(self.h("Documents", "a.txt")), b"local")
+        self.assertEqual(rd(self.h("Documents", "a (imported).txt")), b"cloud")
+        self.assertEqual(sorted(os.listdir(self.h("Documents"))), ["a (imported).txt", "a.txt", "same.txt"])
+        self.assertIn("Already there (identical content, skipped): 1", out)
+
+    def test_online_only_file_is_named_and_never_copied_empty(self):
+        u, od = self.home_with_onedrive()
+        ghost = os.path.join(od, "Documents", "only-online.mp4")
+        self.sparse(ghost)
+        write(os.path.join(od, "Documents", "real.txt"), b"real")
+        write(os.path.join(od, "Documents", "empty.txt"), b"")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 2, out)
+        self.assertFalse(os.path.lexists(self.h("Documents", "only-online.mp4")))
+        self.assertEqual(rd(self.h("Documents", "real.txt")), b"real")
+        self.assertTrue(os.path.exists(self.h("Documents", "empty.txt")))
+        self.assertIn(ghost + ": only online: its content is not on this drive", out)
+        self.assertIn("Not everything was copied. Items left out of the folders above: 1.", out)
+        self.assertNotIn("Every file", out)
+        code, out, _ = self.run_cli("scan", self.src)
+        self.assertEqual(code, 2)
+        self.assertIn(ghost, out)
+
+    def test_sparse_file_outside_onedrive_is_copied_as_it_is(self):
+        u, od = self.home_with_onedrive()
+        self.sparse(os.path.join(u, "Documents", "zeros.bin"), 70000)
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(rd(self.h("Documents", "zeros.bin")), bytes(70000))
+
+    def test_file_marked_offline_by_windows_is_not_copied(self):
+        u, od = self.home_with_onedrive()
+        ghost = os.path.join(od, "Pictures", "p.jpg")
+        write(ghost, b"")
+        write(os.path.join(od, "Pictures", "here.jpg"), b"here")
+
+        def fake(path, name, follow_symlinks=True):
+            if path == ghost and name == "system.ntfs_attrib":
+                return (0x400 | 0x1000 | 0x200 | 0x20).to_bytes(4, "little")
+            raise OSError(errno.ENODATA, "no data")
+        with mock.patch.object(ni.os, "getxattr", fake, create=True):
+            code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 2, out)
+        self.assertFalse(os.path.lexists(self.h("Pictures", "p.jpg")))
+        self.assertEqual(rd(self.h("Pictures", "here.jpg")), b"here")
+        self.assertIn(ghost + ": only online", out)
+
+    def test_link_ntfs3g_makes_for_a_cloud_file_is_named(self):
+        u, od = self.home_with_onedrive()
+        link = os.path.join(od, "Documents", "report.docx")
+        os.makedirs(os.path.dirname(link))
+        os.symlink("unsupported reparse tag 0x9000601a", link)
+        other = os.path.join(u, "Downloads", "packed.exe")
+        os.symlink("unsupported reparse tag 0x80000017", other)
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 2, out)
+        self.assertIn(link + ": cloud file (OneDrive or similar) that cannot be read from here", out)
+        self.assertIn(other + ": Windows file of a kind that cannot be read from here", out)
+        self.assertNotIn("links (not followed)", out)
+        self.assertEqual(os.listdir(self.h("Documents")) if os.path.isdir(self.h("Documents")) else [], [])
+
+    def test_translated_names_and_own_folders_in_onedrive_are_copied(self):
+        for name in ("OneDrive", "OneDrive - Contoso GmbH & Co. KG"):
+            u, od = self.home_with_onedrive(name)
+            write(os.path.join(od, "Documents", "a.txt"), b"a")
+            for i, folder in enumerate(("Dokumente", "Imágenes", "Área de Trabalho", "デスクトップ", "ஆவணங்கள்", "Work")):
+                write(os.path.join(od, folder, f"{i}.txt"), str(i).encode())
+            write(os.path.join(od, "loose.xlsx"), b"loose")
+            os.makedirs(os.path.join(od, "Nested", "Documents"))
+            write(os.path.join(od, "Nested", "Documents", "deep.txt"), b"deep")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(os.listdir(self.h("Documents")), ["a.txt"])
+        for name in ("OneDrive", "OneDrive - Contoso GmbH & Co. KG"):
+            got = self.h("Imported", name)
+            self.assertEqual(rd(os.path.join(got, "Dokumente", "0.txt")), b"0")
+            self.assertEqual(rd(os.path.join(got, "Imágenes", "1.txt")), b"1")
+            self.assertEqual(rd(os.path.join(got, "デスクトップ", "3.txt")), b"3")
+            self.assertEqual(rd(os.path.join(got, "ஆவணங்கள்", "4.txt")), b"4")
+            self.assertEqual(rd(os.path.join(got, "Nested", "Documents", "deep.txt")), b"deep")
+            self.assertEqual(rd(os.path.join(got, "loose.xlsx")), b"loose")
+            self.assertFalse(os.path.exists(os.path.join(got, "Documents")), "copied once, to ~/Documents")
+            self.assertIn(f"{name} -> ~/Imported/{name}", out)
+        self.assertNotIn(os.sep + "OneDrive" + os.sep + "\n", out)
+        code, out, _ = self.run_cli("scan", self.src)
+        self.assertIn("Found 18 files", out)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read everything")
+    def test_a_onedrive_folder_that_cannot_be_listed_is_named(self):
+        u, od = self.home_with_onedrive()
+        write(os.path.join(u, "Documents", "a.txt"), b"a")
+        write(os.path.join(od, "Documents", "b.txt"), b"b")
+        os.chmod(od, 0)
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 2, out)
+        self.assertIn(od + ": folder could not be listed: permission denied", out)
+        self.assertNotIn("Every file", out)
+
+    def test_an_empty_folder_marked_online_is_named(self):
+        u, od = self.home_with_onedrive()
+        ghost = os.path.join(od, "Pictures", "2019")
+        os.makedirs(ghost)
+        os.makedirs(os.path.join(od, "Pictures", "really empty"))
+        write(os.path.join(od, "Pictures", "here.jpg"), b"here")
+
+        def fake(path, name, follow_symlinks=True):
+            if path == ghost and name == "system.ntfs_attrib":
+                return (0x400 | 0x40000 | 0x10).to_bytes(4, "little")
+            raise OSError(errno.ENODATA, "no data")
+        with mock.patch.object(ni.os, "getxattr", fake, create=True):
+            code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 2, out)
+        self.assertIn(ghost + ": only online", out)
+        self.assertNotIn("really empty", out)
+
+
+class LeftOut(Env):
+    def test_library_inside_documents_is_a_normal_folder(self):
+        u = self.win()
+        write(os.path.join(u, "Documents", "Library", "book.txt"), b"book")
+        write(os.path.join(u, "Music", "iTunes", "library", "song.mp3"), b"song")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(rd(self.h("Documents", "Library", "book.txt")), b"book")
+        self.assertEqual(rd(self.h("Music", "iTunes", "library", "song.mp3")), b"song")
+        self.assertIn("Every file in the folders above", out)
+
+    def test_library_at_the_top_of_a_plain_home_is_left_out_and_named(self):
+        write(os.path.join(self.src, "Library", "Preferences", "x.plist"), b"p")
+        write(os.path.join(self.src, "work", "Library", "y.txt"), b"y")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        d = self.h("Imported", "drive")
+        self.assertEqual(os.listdir(d), ["work"])
+        self.assertEqual(rd(os.path.join(d, "work", "Library", "y.txt")), b"y")
+        self.assertIn("  " + os.path.join(self.src, "Library") + os.sep, out)
+
+    def test_password_file_is_named(self):
+        u = self.win()
+        vault = os.path.join(u, "Documents", "passwords.kdbx")
+        write(vault, b"vault")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Left out on purpose, browser data, password files and key folders, 1:", out)
+        self.assertIn("  " + vault, out)
+        self.assertIn("Not everything was copied. Items left out of the folders above: 1.", out)
+        self.assertIn("Before you erase the old drive", out)
+
+    def test_everything_copied_is_said_only_when_true(self):
+        u = self.win()
+        os.rmdir(os.path.join(u, "AppData"))
+        write(os.path.join(u, "Documents", "a.txt"), b"a")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertIn("Every file in the folders above was copied or was already there.", out)
+        self.assertNotIn("Before you erase", out)
+        write(os.path.join(u, "Documents", "Thumbs.db"), b"j")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertIn("was already there, except system junk.", out)
+        os.symlink("a.txt", os.path.join(u, "Documents", "link"))
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0)
+        self.assertNotIn("Every file", out)
+        self.assertIn("Not everything was copied. Items left out of the folders above: 1.", out)
+        code, out, _ = self.run_cli("files", self.src, "--dry-run")
+        self.assertNotIn("Every file", out)
+
+    def test_other_folders_on_the_source_are_named(self):
+        u = self.win()
+        write(os.path.join(u, "Projects", "code.py"), b"c")
+        write(os.path.join(u, "OneDrive", "Documents", "a.txt"), b"a")
+        write(os.path.join(u, "notes.txt"), b"n")
+        write(os.path.join(u, "$prices.tmp"), b"n")
+        write(os.path.join(self.src, "Users", "Public", "Documents", "p.txt"), b"pub")
+        write(os.path.join(self.src, "Data", "big.iso"), b"d")
+        write(os.path.join(self.src, "Windows", "System32", "x.dll"), b"w")
+        write(os.path.join(self.src, "pagefile.sys"), b"w")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        part = out[out.index("Not looked at, other folders and files on the drive, 6:"):]
+        for path in (os.path.join(u, "Projects") + os.sep, os.path.join(u, "$prices.tmp"),
+                     os.path.join(u, "AppData") + os.sep, os.path.join(u, "notes.txt"),
+                     os.path.join(self.src, "Users", "Public") + os.sep, os.path.join(self.src, "Data") + os.sep):
+            self.assertIn("  " + path + "\n", part)
+        self.assertNotIn("Windows" + os.sep + "\n", part)
+        self.assertNotIn("pagefile", part)
+        self.assertNotIn(os.path.join(u, "OneDrive") + os.sep + "\n", part)
+        self.assertIn("Before you erase the old drive", out)
+
+    def test_own_folders_come_before_windows_files_in_a_long_list(self):
+        u = self.win()
+        for i in range(12):
+            write(os.path.join(u, f"NTUSER.DAT{i}"), b"s")
+            write(os.path.join(u, f"a{i:02}.log"), b"s")
+        for name in ("Default", "Public"):
+            write(os.path.join(self.src, "Users", name, "x"), b"x")
+        write(os.path.join(self.src, "Games", "save.dat"), b"g")
+        write(os.path.join(u, "ntuser.ini"), b"s")
+        _, out, _ = self.run_cli("files", self.src)
+        self.assertIn("  " + os.path.join(self.src, "Games") + os.sep + "\n", out)
+        self.assertIn(os.path.join("Users", "Public"), out)
+        text = rd(self.h("Not copied by nizho-import.txt")).decode()
+        self.assertIn("a11.log", text)
+        self.assertNotIn("ntuser.ini", text)
+        self.assertNotIn(os.path.join("Users", "Default"), text)
+
+    def test_home_folder_that_is_a_link_to_the_old_drive(self):
+        u = self.win()
+        doc = os.path.join(u, "Documents")
+        write(os.path.join(doc, "thesis.txt"), b"t")
+        write(os.path.join(u, "Pictures", "a.jpg"), b"p")
+        write(os.path.join(u, "Music", "a.mp3"), b"m")
+        os.symlink(doc, self.h("Documents"))
+        os.symlink(u, self.h("Pictures"))
+        before = snapshot(self.src)
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(snapshot(self.src), before)
+        self.assertEqual(code, 2, out)
+        for path in (os.path.join(doc, "thesis.txt"), os.path.join(u, "Pictures", "a.jpg")):
+            self.assertIn(f"  {path}: the folder for it in your home is a link to the drive you copy from", out)
+        self.assertNotIn("Every file", out)
+        self.assertEqual(rd(self.h("Music", "a.mp3")), b"m")
+
+    def test_home_folder_on_another_part_of_the_old_drive(self):
+        u = self.win()
+        write(os.path.join(u, "Documents", "thesis.txt"), b"t")
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        os.symlink(other, self.h("Documents"))
+        real = os.stat
+
+        def stat_(path, **kw):
+            st = real(path, **kw)
+            old = os.path.realpath(path).startswith((self.src, other))
+            return mock.Mock(st_dev=1 if old else 2, st_mode=st.st_mode)
+        with mock.patch.object(ni.os, "stat", stat_):
+            code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual((code, os.listdir(other)), (2, []), out)
+
+    def test_what_was_copied_is_on_the_disk_before_it_is_said(self):
+        write(os.path.join(self.src, "a.txt"), b"a")
+        out = io.StringIO()
+        seen = []
+        with mock.patch.object(ni.os, "sync", lambda: seen.append(out.getvalue())):
+            ni.main(["files", self.src], out)
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn("Every file", seen[0])
+        self.assertTrue(out.getvalue().endswith("was copied or was already there.\n"))
+
+    def test_long_list_is_cut_on_screen_and_saved_in_full(self):
+        u = self.win()
+        for i in range(40):
+            write(os.path.join(u, "Documents", f"vault{i:02}.kdbx"), b"v")
+        code, out, _ = self.run_cli("files", self.src, "--dry-run")
+        self.assertEqual(out.count(".kdbx"), 40)
+        self.assertEqual(os.listdir(self.home), [])
+        code, out, _ = self.run_cli("scan", self.src)
+        self.assertEqual(out.count(".kdbx"), 10)
+        self.assertIn("--dry-run shows them in full", out)
+        self.assertEqual(os.listdir(self.home), [])
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(out.count(".kdbx"), 10)
+        self.assertIn("  and 30 more", out)
+        report = self.h("Not copied by nizho-import.txt")
+        self.assertIn("The full list is in " + report, out)
+        text = rd(report).decode()
+        self.assertEqual(text.count(".kdbx"), 40)
+        self.assertIn(os.path.join(u, "AppData"), text)
+        mine = rd(report)
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(rd(report), mine)
+        self.assertTrue(os.path.exists(self.h("Not copied by nizho-import (2).txt")))
+
+    def test_a_name_with_a_line_break_cannot_fake_a_line(self):
+        u = self.win()
+        os.rmdir(os.path.join(u, "AppData"))
+        write(os.path.join(u, "Documents", "x\nEvery file in the folders above was copied.kdbx"), b"v")
+        write(os.path.join(u, "Documents", b"caf\xe9.kdbx".decode("utf-8", "surrogateescape")), b"v")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0)
+        self.assertNotIn("\nEvery file", out)
+        self.assertIn("x\\nEvery file", out)
+        self.assertIn("caf\\xe9.kdbx", out)
+
+    def test_full_list_is_printed_when_it_cannot_be_saved(self):
+        u = self.win()
+        for i in range(12):
+            write(os.path.join(u, "Documents", f"v{i:02}.kdbx"), b"v")
+
+        def refuse(target, text):
+            raise ni.Fail("no")
+        with mock.patch.object(ni, "write_new_file", refuse):
+            code, out, _ = self.run_cli("files", self.src)
+        self.assertIn("The full list could not be saved. Here it is:", out)
+        self.assertEqual(out.count("v11.kdbx"), 1)
+
+    def test_full_disk_says_how_many_are_missing(self):
+        for i in range(5):
+            write(os.path.join(self.src, f"f{i}.txt"), b"data")
+        real = ni.copy_one
+        calls = []
+
+        def full(item, stats):
+            calls.append(item)
+            if len(calls) == 3:
+                raise ni.Fail("The disk filled up while copying. Files copied so far were kept.")
+            return real(item, stats)
+        with mock.patch.object(ni, "copy_one", full):
+            code, out, err = self.run_cli("files", self.src)
+        self.assertEqual(code, 1)
+        self.assertIn("Stopped early after 2 files. 3 files were not copied.", out)
+        self.assertNotIn("Every file", out)
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0)
+        self.assertIn("Copied 3 files", out)
+        self.assertIn("skipped): 2", out)
+
+    def test_full_disk_names_every_file_that_is_missing(self):
+        names = [f"f{i}.txt" for i in range(6)]
+        for i, n in enumerate(names):
+            write(os.path.join(self.src, n), b"data %d" % i)
+        write(os.path.join(self.src, "g-twin.txt"), b"data 4")   # identical to one that is not reached
+        write(os.path.join(self.src, "sub", "f4.txt"), b"data 4")
+        write(os.path.join(self.src, "vault.kdbx"), b"v")
+        real, calls = os.link, []
+
+        def full(a, b):
+            calls.append(b)
+            if len(calls) == 3:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(a, b)
+        with mock.patch.object(ni.os, "link", full), mock.patch.object(ni.os, "rename", side_effect=OSError(errno.ENOSPC, "x")):
+            code, out, err = self.run_cli("files", self.src)
+        self.assertEqual(code, 1)
+        self.assertIn("The disk filled up", err)
+        d = self.h("Imported", "drive")
+        self.assertEqual(sorted(os.listdir(d)), names[:2], "no half file and no hidden leftover")
+        for n in names[2:] + ["g-twin.txt", os.path.join("sub", "f4.txt")]:
+            self.assertIn(os.path.join(self.src, n) + ": not copied, the disk was full\n", out)
+        self.assertIn(os.path.join(self.src, "vault.kdbx") + "\n", out)
+        self.assertNotIn("Every file", out)
+        self.assertIn("Not everything was copied. Items left out of the folders above: 7.", out)
+
+    def test_identical_file_is_copied_when_the_first_of_the_two_fails(self):
+        """Counted as "already there" although the file it was identical to never arrived."""
+        u = self.win()
+        os.makedirs(os.path.join(u, "OneDrive", "Documents"))
+        first = os.path.join(u, "Documents", "a.txt")
+        write(first, b"same")
+        write(os.path.join(u, "OneDrive", "Documents", "a.txt"), b"same")
+        real = ni.copy_one
+
+        def bad_first(item, stats):
+            if item["src"] == first:
+                stats.failed.append((first, "read error (the disk may have bad sectors)"))
+                return None
+            return real(item, stats)
+        with mock.patch.object(ni, "copy_one", bad_first):
+            code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 2)
+        self.assertEqual(rd(self.h("Documents", "a.txt")), b"same")
+        self.assertIn("Copied 1 files", out)
+        self.assertIn("skipped): 0", out)
+        self.assertIn(first + ": read error", out)
+
+    def test_names_like_windows_folders_in_an_old_home_are_named(self):
+        """At the top of a Windows drive "Recovery" is Windows; in a home folder it is the person's."""
+        for d in ("Documents", "Videos", "Recovery", "$prices", "desktop.ini"):
+            write(os.path.join(self.src, d, "f.txt"), b"f")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertIn("Looks like: Windows style home folder", out)
+        for d in ("Recovery", "$prices", "desktop.ini"):
+            self.assertIn("  " + os.path.join(self.src, d) + os.sep + "\n", out)
+        write(os.path.join(self.src, "Documents", "Thumbs.db", "real.txt"), b"a folder of that name")
+        self.run_cli("files", self.src)
+        self.assertEqual(rd(self.h("Documents", "Thumbs.db", "real.txt")), b"a folder of that name")
+
+    def test_a_home_whose_only_known_folder_is_in_onedrive_is_listed_too(self):
+        u = os.path.join(self.src, "Users", "Sam")
+        write(os.path.join(u, "OneDrive", "Documents", "a.txt"), b"a")
+        write(os.path.join(u, "Projects", "code.py"), b"c")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertIn("Not looked at, other folders and files on the drive, 1:", out)
+        self.assertIn("  " + os.path.join(u, "Projects") + os.sep + "\n", out)
+
+    def test_no_files_is_not_called_every_file(self):
+        self.win()
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertNotIn("Every file", out)
+        self.assertIn("No files were found in the folders above.", out)
+
+    def test_a_folder_named_tmp_is_the_persons_own(self):
+        u = self.win()
+        write(os.path.join(u, "Documents", "Umbau.tmp", "plan.txt"), b"plan")
+        write(os.path.join(u, "Documents", "._old", "x.txt"), b"x")
+        write(os.path.join(u, "Documents", "~WRL0001.tmp"), b"junk")
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(rd(self.h("Documents", "Umbau.tmp", "plan.txt")), b"plan")
+        self.assertEqual(rd(self.h("Documents", "._old", "x.txt")), b"x")
+        self.assertIn("  " + os.path.join(u, "Documents", "~WRL0001.tmp") + "\n", out)
+
+    def test_a_closed_window_leaves_no_half_file_and_a_second_run_finishes(self):
+        import signal
+        import subprocess
+        import sys
+        import time
+        big = os.path.join(self.src, "big.bin")
+        with open(big, "wb") as f:
+            f.truncate(2 * 1024 ** 3)       # takes far longer to copy than the signal needs to arrive
+        write(os.path.join(self.src, "a.txt"), b"a")
+        d = self.h("Imported", "drive")
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            p = subprocess.Popen([sys.executable, "-I", "-B", os.path.join(HERE, "nizho-import"), "files", self.src],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env={"HOME": self.home})
+            end = time.monotonic() + 20
+            while time.monotonic() < end and not (os.path.isdir(d) and "a.txt" in os.listdir(d) and any(
+                    n.startswith(".nizho-import-") for n in os.listdir(d))):    # a.txt is done, big.bin is not
+                time.sleep(0.002)
+            p.send_signal(sig)
+            err = p.communicate()[1].decode()
+            self.assertEqual(p.returncode, 1, err)
+            self.assertIn("none is half written", err)
+            self.assertEqual(os.listdir(d), ["a.txt"])
+        os.truncate(big, 1000)
+        code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(os.listdir(d)), ["a.txt", "big.bin"])
+        self.assertIn("Every file in the folders above", out)
+
+    def test_same_file_from_a_second_run_counts_as_already_there(self):
+        write(os.path.join(self.src, "a.txt"), b"abc")
+        real = ni.publish
+
+        def raced(tmp, dest):
+            write(dest, b"abc")     # the other run was first
+            return real(tmp, dest)
+        with mock.patch.object(ni, "publish", raced):
+            code, out, _ = self.run_cli("files", self.src)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Copied 0 files", out)
+        self.assertIn("skipped): 1", out)
+        self.assertEqual(os.listdir(self.h("Imported", "drive")), ["a.txt"])
+
+    def test_unplugged_source_is_said(self):
+        write(os.path.join(self.src, "a.txt"), b"abc")
+        write(os.path.join(self.src, "b.txt"), b"abc")
+        real = ni.copy_one
+        moved = self.src + ".gone"
+
+        def unplug(item, stats):
+            if os.path.isdir(self.src):
+                os.rename(self.src, moved)
+            return real(item, stats)
+        try:
+            with mock.patch.object(ni, "copy_one", unplug):
+                code, out, _ = self.run_cli("files", self.src)
+        finally:
+            os.rename(moved, self.src)
+        self.assertEqual(code, 2)
+        self.assertIn("Not copied, 2:", out)
+        self.assertIn("The source can no longer be read. Was the drive unplugged?", out)
+        self.assertIn("Not everything was copied. Items left out of the folders above: 2.", out)
+
 
 class Tree(html.parser.HTMLParser):
     """Read a Netscape bookmarks file back into nested tuples, independently of the writer."""
@@ -998,14 +1515,14 @@ class Bookmarks(Env):
         self.assertIn("Bookmarks that can be exported", out)
         self.assertIn("Chrome (Sam / Default)", out)
         self.assertIn("Safari (Sam)", out)
-        self.assertIn("Passwords, cookies, history and other browser data are not imported.", out)
+        self.assertIn("Never copied: passwords, cookies and profiles", out)
         self.assertFalse(os.path.exists(self.h("Downloads")))
 
     def test_scan_without_browsers(self):
         write(os.path.join(self.src, "a.txt"), b"a")
         _, out, _ = self.run_cli("scan", self.src)
         self.assertIn("No browser bookmarks found.", out)
-        self.assertIn("are not imported", out)
+        self.assertIn("Never copied: passwords", out)
 
     def test_summary_never_claims_import(self):
         write_chrome(self.src)

@@ -15,10 +15,17 @@ already exists with different content keeps both, and the new one is saved as
 "name (imported).ext", then "name (imported 2).ext". Identical files are skipped.
 Browser profiles, password stores and keychains are not imported.
 
+On a Windows drive the folders inside OneDrive (Users/NAME/OneDrive/Documents and so on, also
+"OneDrive - Company") are read as well; everything else in OneDrive, also a folder with a translated
+name (OneDrive/Dokumente), goes to ~/Imported/OneDrive. A OneDrive file whose content is only online cannot be read
+from Linux: it is named as not copied and never copied as an empty file.
+Everything that was left out is named. A long list is cut on screen and saved in full to
+"~/Not copied by nizho-import.txt".
+
 Bookmarks only: saved passwords, cookies, history and whole profiles are never read.
 The bookmarks file goes to ~/Downloads, where the sandboxed Firefox can read it (or --to FILE) and never replaces a file.
 
-Exit code: 0 everything copied, 2 some files were skipped because of an error, 1 fatal error.
+Exit code: 0 no file failed, 2 some files could not be copied, 1 fatal error.
 """
 import argparse
 import contextlib
@@ -30,6 +37,7 @@ import os
 import plistlib
 import secrets
 import shutil
+import signal
 import sqlite3
 import stat
 import sys
@@ -42,17 +50,37 @@ MAC_FOLDERS = {"Documents": "Documents", "Pictures": "Pictures", "Music": "Music
                "Movies": "Videos", "Desktop": "Desktop", "Downloads": "Downloads"}
 WIN_SKIP_USERS = {"public", "default", "default user", "all users"}
 
-JUNK_NAMES = {"desktop.ini", "thumbs.db", ".ds_store", "$recycle.bin", "system volume information",
-              ".trashes", ".spotlight-v100", ".fseventsd", ".temporaryitems"}
-PRIVATE_DIRS = {"appdata", "library", ".mozilla", ".thunderbird", ".gnupg", ".ssh"}
+JUNK_FILES = {"desktop.ini", "thumbs.db", ".ds_store"}
+JUNK_DIRS = {"$recycle.bin", "system volume information", ".trashes", ".spotlight-v100", ".fseventsd",
+             ".temporaryitems"}
+PRIVATE_DIRS = {"appdata", ".mozilla", ".thunderbird", ".gnupg", ".ssh"}
+# "Library" is the macOS settings folder only directly under a home folder. Deeper down
+# (Documents/Library) it is a folder the person made.
+HOME_ONLY_PRIVATE_DIRS = {"library"}
+# Folders at the top of a Windows drive that hold no personal files.
+WIN_SYSTEM_TOP = {"windows", "program files", "program files (x86)", "programdata", "perflogs",
+                  "recovery", "documents and settings", "msocache", "bootmgr", "bootnxt",
+                  "$windows.~bt", "$windows.~ws", "$winreagent", "$sysreset", "$getcurrent", "$extend"}
 PRIVATE_FILES = {"logins.json", "key3.db", "key4.db", "signons.sqlite", "cookies.sqlite",
                  "places.sqlite", "login data", "ntuser.dat"}
 PRIVATE_EXT = (".kdbx", ".kdb", ".keychain", ".keychain-db")
 
-FIREFOX_NOTE = ("Not imported: browser profiles, saved passwords, cookies and keychains.\n"
-                "Firefox can import bookmarks and logins itself "
-                "(Firefox: Menu > Import Data from Another Browser).")
+BROWSER_NOTE = ("Never copied: passwords, cookies and profiles of the old browsers. Export the passwords there first.\n"
+                "Bookmarks: nizho-import bookmarks SOURCE")
 CHUNK = 1024 * 1024
+SCREEN_LIMIT = 10
+REPORT_NAME = "Not copied by nizho-import.txt"
+ONLINE_ONLY = "only online: its content is not on this drive"
+LEADS_BACK = "the folder for it in your home is a link to the drive you copy from"
+NOT_REACHED = "not copied, the disk was full"
+CLOUD_LINK = "cloud file (OneDrive or similar) that cannot be read from here"
+WINDOWS_LINK = "Windows file of a kind that cannot be read from here"
+# NTFS file attributes (system.ntfs_attrib): reparse point, offline, recall on open, recall on data access
+ATTR_REPARSE, ATTR_OFFLINE, ATTR_RECALL_OPEN, ATTR_RECALL_DATA = 0x400, 0x1000, 0x40000, 0x400000
+LEFT_KINDS = [("private", "browser data, password files and key folders"),
+              ("special", "special files"),
+              ("symlinks", "links (not followed)"),
+              ("junk", "system junk")]
 
 
 class Fail(Exception):
@@ -81,13 +109,86 @@ def reason_for(e):
     return e.strerror or str(e)
 
 
-def is_junk(name):
+def is_junk(name, folder):
+    """A folder is junk only by its exact name: "Old.tmp" may be a folder the person made."""
     low = name.lower()
-    return low in JUNK_NAMES or low.startswith("._") or low.endswith(".tmp")
+    if folder:
+        return low in JUNK_DIRS
+    return low in JUNK_FILES or low.startswith("._") or low.endswith(".tmp")
 
 
-def is_private_dir(name):
-    return name.lower() in PRIVATE_DIRS
+def is_private_dir(name, top_of_home=False):
+    low = name.lower()
+    return low in PRIVATE_DIRS or (top_of_home and low in HOME_ONLY_PRIVATE_DIRS)
+
+
+def is_onedrive(name):
+    """OneDrive, or "OneDrive - Company" as Windows names a work or school account."""
+    low = name.casefold()
+    return low == "onedrive" or low.startswith("onedrive - ")
+
+
+def in_cloud_folder(path):
+    return any(is_onedrive(part) for part in path.split(os.sep))
+
+
+def all_zero(path):
+    """True when the file holds nothing but zero bytes."""
+    with open_source(path) as f:
+        try:
+            start = os.lseek(f.fileno(), 0, os.SEEK_DATA)
+        except OSError as e:
+            if e.errno == errno.ENXIO:
+                return True     # one hole from start to end
+            start = 0
+        f.seek(start)
+        for chunk in iter(lambda: f.read(CHUNK), b""):
+            if chunk.count(0) != len(chunk):
+                return False
+    return True
+
+
+def ntfs_attributes(path):
+    try:
+        raw = os.getxattr(path, "system.ntfs_attrib", follow_symlinks=False)
+    except (OSError, AttributeError):
+        return 0
+    return int.from_bytes(raw[:4], "little") if len(raw) >= 4 else 0
+
+
+def marked_online(path):
+    """True when Windows marked this file or folder as a placeholder whose content is elsewhere."""
+    attrs = ntfs_attributes(path)
+    return bool(attrs & ATTR_REPARSE and attrs & (ATTR_OFFLINE | ATTR_RECALL_OPEN | ATTR_RECALL_DATA))
+
+
+def online_only(path, st):
+    """A reason when Windows keeps only a placeholder of this file on the drive, else None.
+
+    Two signs: Windows marked it (reparse point plus offline or recall), or it lies in a OneDrive
+    folder, takes no space on the drive and reads as zero bytes only."""
+    if marked_online(path):
+        return ONLINE_ONLY
+    if st.st_size > 0 and st.st_blocks == 0 and in_cloud_folder(path) and all_zero(path):
+        return ONLINE_ONLY
+    return None
+
+
+def unreadable_link(path):
+    """ntfs-3g shows a Windows file it cannot read as a link to "unsupported reparse tag 0x...".
+    Returns a reason for such a link, else None."""
+    try:
+        target = os.readlink(path)
+    except OSError:
+        return None
+    mark = "unsupported reparse tag 0x"
+    if not target.startswith(mark):
+        return None
+    try:
+        tag = int(target[len(mark):], 16)
+    except ValueError:
+        return WINDOWS_LINK
+    return CLOUD_LINK if tag & 0xFFFF0FFF == 0x9000001A else WINDOWS_LINK
 
 
 def is_private_file(name):
@@ -128,6 +229,27 @@ def subdirs(path):
         return []
 
 
+def win_targets(h, names):
+    """The personal folders of one Windows home, and its OneDrive folders.
+
+    Documents, Desktop and so on inside OneDrive go to the same folder here. Windows gives them translated
+    names (OneDrive/Dokumente), and people keep other folders there too: all of that is read as one target,
+    the OneDrive folder itself, and goes to ~/Imported/OneDrive (walk leaves out what has its own target)."""
+    found = [(os.path.join(h, f), f) for f in WIN_FOLDERS if f in names]
+    for od in sorted(n for n in names if is_onedrive(n)):
+        root = os.path.join(h, od)
+        sub = {n.casefold(): n for n in subdirs(root)}
+        known = [(os.path.join(root, sub[f.casefold()]), f) for f in WIN_FOLDERS if f.casefold() in sub]
+        found += known
+        try:
+            rest = set(os.listdir(root)) - {os.path.basename(p) for p, _ in known}
+        except OSError:
+            rest = {root}   # cannot be listed: keep it as a target, so that walk names it with the reason
+        if any(n.lower() not in JUNK_FILES for n in rest):
+            found.append((root, os.path.join("Imported", od)))
+    return found
+
+
 def detect(src):
     """Return (kind label, [(source folder, destination folder name or relative path)])."""
     users = os.path.join(src, "Users")
@@ -138,11 +260,11 @@ def detect(src):
     for name, h in homes:
         names = set(subdirs(h))
         if names & {"AppData", "Videos"} or os.path.exists(os.path.join(h, "NTUSER.DAT")):
-            win += [(os.path.join(h, f), f) for f in WIN_FOLDERS if f in names]
+            win += win_targets(h, names)
         elif names & {"Movies", "Library"}:
             mac += [(os.path.join(h, f), t) for f, t in MAC_FOLDERS.items() if f in names]
-        elif names & set(WIN_FOLDERS):
-            win += [(os.path.join(h, f), f) for f in WIN_FOLDERS if f in names]
+        elif names & set(WIN_FOLDERS) or any(is_onedrive(n) for n in names):
+            win += win_targets(h, names)
     if win:
         return "Windows drive", win
     if mac:
@@ -155,7 +277,7 @@ def detect(src):
         return "macOS home or Time Machine style folder", \
             [(os.path.join(src, f), t) for f, t in MAC_FOLDERS.items() if f in names]
     if len(names & set(WIN_FOLDERS)) >= 2:
-        return "Windows style home folder", [(os.path.join(src, f), f) for f in WIN_FOLDERS if f in names]
+        return "Windows style home folder", win_targets(src, names)
     base = os.path.basename(src.rstrip(os.sep)) or "source"
     return "plain folder", [(src, os.path.join("Imported", base))]
 
@@ -167,10 +289,21 @@ class Stats:
         self.private = 0
         self.special = 0
         self.failed = []  # (path, reason)
+        self.left = []    # (kind, path): everything left out on purpose, by name
+        self.late_same = 0
+
+    def leave(self, kind, path):
+        setattr(self, kind, getattr(self, kind) + 1)
+        self.left.append((kind, path))
 
 
-def walk(root, stats):
-    """Yield (path, relative path, lstat) for regular files. Never follows symlinks."""
+def walk(root, stats, top_of_home=False, own_target=()):
+    """Yield (path, relative path, lstat) for regular files. Never follows symlinks.
+
+    own_target: folders that are copied on their own, not again as part of this one.
+
+    top_of_home: root is used like a home folder (a plain folder), so "Library" directly in it is
+    left out as the macOS settings folder."""
     stack = [(root, "")]
     while stack:
         d, rel = stack.pop()
@@ -180,25 +313,38 @@ def walk(root, stats):
         except OSError as e:
             stats.failed.append((d, "folder could not be listed: " + reason_for(e)))
             continue
+        if not entries and marked_online(d):
+            stats.failed.append((d, ONLINE_ONLY))
         dirs = []
         for e in entries:
+            if e.path in own_target:
+                continue
             try:
                 if e.is_symlink():
-                    stats.symlinks += 1
-                elif is_junk(e.name):
-                    stats.junk += 1
+                    why = unreadable_link(e.path)
+                    if why:
+                        stats.failed.append((e.path, why))
+                    else:
+                        stats.leave("symlinks", e.path)
+                elif is_junk(e.name, e.is_dir(follow_symlinks=False)):
+                    stats.leave("junk", e.path + (os.sep if e.is_dir(follow_symlinks=False) else ""))
                 elif e.is_dir(follow_symlinks=False):
-                    if is_private_dir(e.name):
-                        stats.private += 1
+                    if is_private_dir(e.name, top_of_home and rel == ""):
+                        stats.leave("private", e.path + os.sep)
                     else:
                         dirs.append((e.path, os.path.join(rel, e.name)))
                 elif e.is_file(follow_symlinks=False):
                     if is_private_file(e.name):
-                        stats.private += 1
+                        stats.leave("private", e.path)
                     else:
-                        yield e.path, os.path.join(rel, e.name), e.stat(follow_symlinks=False)
+                        st = e.stat(follow_symlinks=False)
+                        why = online_only(e.path, st)
+                        if why:
+                            stats.failed.append((e.path, why))
+                        else:
+                            yield e.path, os.path.join(rel, e.name), st
                 else:
-                    stats.special += 1
+                    stats.leave("special", e.path)
             except OSError as e2:
                 stats.failed.append((e.path, reason_for(e2)))
         stack.extend(reversed(dirs))
@@ -265,21 +411,39 @@ def choose_dest(dest, src, reserved):
 class Plan:
     def __init__(self):
         self.copy = []      # dicts: src, dest, size, mtime_ns, renamed
+        self.twins = []     # the same dicts for files identical to one in copy: only needed if that one fails
         self.same = 0
         self.bytes = 0
         self.stats = Stats()
         self.files_seen = 0
 
 
+def leads_back(folder, src, home):
+    """True when this folder of the home lies on the source: a link such as ~/Documents -> the Windows
+    Documents. Its files would look as if they were already here, and go when the old drive is erased."""
+    while not os.path.exists(folder):
+        folder = os.path.dirname(folder)
+    dev = os.stat(folder).st_dev
+    return inside(os.path.realpath(folder), src) or dev == os.stat(src).st_dev != os.stat(home).st_dev
+
+
 def build_plan(src, targets, home):
     plan = Plan()
     reserved = {}
+    back = {}
+    folders = {folder for folder, _ in targets}
     for folder, destrel in targets:
         destroot = os.path.join(home, destrel)
-        for path, rel, st in walk(folder, plan.stats):
+        for path, rel, st in walk(folder, plan.stats, folder == src, folders - {folder}):
             plan.files_seen += 1
             dest = os.path.join(destroot, rel)
             try:
+                place = os.path.dirname(dest)
+                if place not in back:
+                    back[place] = leads_back(place, src, home)
+                if back[place]:
+                    plan.stats.failed.append((path, LEADS_BACK))
+                    continue
                 action, cand = choose_dest(dest, path, reserved)
                 if action == "copy":
                     with open_source(path):
@@ -287,12 +451,15 @@ def build_plan(src, targets, home):
             except OSError as e:
                 plan.stats.failed.append((path, reason_for(e)))
                 continue
+            item = {"src": path, "dest": cand, "size": st.st_size,
+                    "mtime_ns": st.st_mtime_ns, "renamed": cand != dest}
             if action == "same":
                 plan.same += 1
+                if cand in reserved:
+                    plan.twins.append(item)
                 continue
             reserved[cand] = path
-            plan.copy.append({"src": path, "dest": cand, "size": st.st_size,
-                              "mtime_ns": st.st_mtime_ns, "renamed": cand != dest})
+            plan.copy.append(item)
             plan.bytes += st.st_size
     return plan
 
@@ -337,6 +504,9 @@ def copy_one(item, stats):
             return None
         os.utime(tmp, ns=(before.st_mtime_ns, before.st_mtime_ns))
         if not publish(tmp, dest):
+            if same_content(src, dest):
+                stats.late_same += 1    # another run of this tool copied the same file meanwhile
+                return None
             stats.failed.append((src, "a file with the planned name appeared in your home folder, left alone"))
             return None
         tmp = None
@@ -390,9 +560,10 @@ def cmd_scan(args, out):
     print(f"Looks like: {kind}", file=out)
     stats = Stats()
     total_files = total_bytes = 0
+    folders = {folder for folder, _ in targets}
     for folder, destrel in targets:
         n = b = 0
-        for _p, _r, st in walk(folder, stats):
+        for _p, _r, st in walk(folder, stats, folder == src, folders - {folder}):
             n += 1
             b += st.st_size
         total_files += n
@@ -403,7 +574,10 @@ def cmd_scan(args, out):
     print(f"Found {total_files} files, {human(total_bytes)} that could be imported.", file=out)
     print(f"Would be skipped: {stats.junk} system junk, {stats.symlinks} symlinks, "
           f"{stats.private} browser or password items, {stats.special} special files.", file=out)
-    report_failed(stats, out, "could not be read during the scan")
+    cut = print_sections(sections(stats, not_looked_at(src, targets), "Cannot be read"),
+                         out, SCREEN_LIMIT)
+    if cut:
+        print("The lists above are cut. nizho-import files SOURCE --dry-run shows them in full.", file=out)
     marks = find_bookmarks(src)
     if marks:
         print("Bookmarks that can be exported (nizho-import bookmarks):", file=out)
@@ -412,16 +586,102 @@ def cmd_scan(args, out):
             print(f"  {it.browser}{who}", file=out)
     else:
         print("No browser bookmarks found.", file=out)
-    print("Passwords, cookies, history and other browser data are not imported.", file=out)
-    print(FIREFOX_NOTE, file=out)
+    print(BROWSER_NOTE, file=out)
     return 2 if stats.failed else 0
 
 
-def report_failed(stats, out, what):
+def not_looked_at(src, targets):
+    """Folders and files next to the imported folders that this tool does not read, by name."""
+    taken = {folder for folder, _ in targets}
+    if src in taken:
+        return []       # a plain folder is read whole
+    places = []     # every folder on the way from the source to an imported folder
+    for folder, _ in targets:
+        p = os.path.dirname(folder)
+        while inside(p, src):
+            if p not in places and p not in taken:
+                places.append(p)
+            if p == src:
+                break
+            p = os.path.dirname(p)
+    keep = taken | set(places)
+    users = os.path.join(src, "Users")
+    windows_drive = users in keep
+    rows = []       # folders first: a long list is cut on screen
+    for place in places:
+        try:
+            with os.scandir(place) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            rows.append((0, place + os.sep))
+            continue
+        for e in entries:
+            low = e.name.lower()
+            if e.path in keep:
+                continue
+            if windows_drive and place == src and (low in WIN_SYSTEM_TOP or low.endswith(".sys")):
+                continue
+            try:
+                link, folder = e.is_symlink(), e.is_dir(follow_symlinks=False)
+            except OSError:
+                link, folder = False, False
+            if low in (JUNK_DIRS if folder else JUNK_FILES):
+                continue
+            if low.startswith("ntuser.") or place == users and low in WIN_SKIP_USERS - {"public"}:
+                continue        # Windows' own settings file, and the empty accounts it makes
+            rows.append((2 if link else 0 if folder else 1, e.path + (os.sep if folder else "")))
+    return [path for _order, path in sorted(rows)]
+
+
+def one_line(name):
+    """A file name may hold line breaks; shown raw it could pass for a line of this report."""
+    return "".join(ch if ch.isprintable() or "\udc80" <= ch <= "\udcff" else ch.encode("unicode_escape").decode()
+                   for ch in name)
+
+
+def sections(stats, unvisited, failed_what):
+    """Everything that was not copied, as (heading, [lines])."""
+    secs = []
     if stats.failed:
-        print(f"{len(stats.failed)} items {what}:", file=out)
-        for path, why in stats.failed:
-            print(f"  {path}: {why}", file=out)
+        secs.append((f"{failed_what}, {len(stats.failed)}:",
+                     [f"{one_line(p)}: {why}" for p, why in stats.failed]))
+    for kind, label in LEFT_KINDS:
+        names = [one_line(p) for k, p in stats.left if k == kind]
+        if names:
+            secs.append((f"Left out on purpose, {label}, {len(names)}:", names))
+    if unvisited:
+        secs.append((f"Not looked at, other folders and files on the drive, {len(unvisited)}:",
+                     [one_line(p) for p in unvisited]))
+    return secs
+
+
+def print_sections(secs, out, limit=None):
+    """Print each list, at most `limit` lines of it. Returns True when a list was cut."""
+    cut = False
+    for heading, lines in secs:
+        print(heading, file=out)
+        shown = lines if limit is None else lines[:limit]
+        for line in shown:
+            print(f"  {line}", file=out)
+        if len(shown) < len(lines):
+            cut = True
+            print(f"  and {len(lines) - len(shown)} more", file=out)
+    return cut
+
+
+def save_full_list(secs, src, home, out):
+    """Write every name to a new file in the home folder; if that fails, print them all."""
+    text = f"nizho-import: what was not copied from {src}\n\n"
+    for heading, lines in secs:
+        text += heading + "\n" + "".join(f"  {line}\n" for line in lines) + "\n"
+    try:
+        written = write_new_file(os.path.join(home, REPORT_NAME), text.encode("utf-8", "surrogateescape")
+                                 .decode("utf-8", "backslashreplace"))
+    except Fail:
+        print("The full list could not be saved. Here it is:", file=out)
+        print_sections(secs, out)
+        return
+    print(f"The full list is in {written}", file=out)
 
 
 def cmd_files(args, out):
@@ -430,35 +690,70 @@ def cmd_files(args, out):
     kind, targets = detect(src)
     print(f"Source: {src}", file=out)
     print(f"Looks like: {kind}", file=out)
+    for folder, destrel in targets:
+        print(f"  {os.path.relpath(folder, src)} -> ~/{destrel}", file=out)
     plan = build_plan(src, targets, home)
     free = free_space(home)
     if plan.bytes > free:
         raise Fail(f"Not enough free space in your home folder: {human(plan.bytes)} needed, "
                    f"{human(free)} free. Nothing was copied.")
     stats = plan.stats
+    full = None
     if args.dry_run:
         for it in plan.copy:
             note = "  (name already used, kept both)" if it["renamed"] else ""
-            print(f"WOULD COPY {it['src']} -> {it['dest']}{note}", file=out)
+            print(f"WOULD COPY {one_line(it['src'])} -> {one_line(it['dest'])}{note}", file=out)
         print("Dry run: nothing was copied.", file=out)
         verb, nbytes, nfiles = "Would copy", plan.bytes, len(plan.copy)
     else:
-        verb, nbytes, nfiles = "Copied", 0, 0
+        verb, nbytes, nfiles, tried, again = "Copied", 0, 0, 0, 0
         try:
             for it in plan.copy:
                 n = copy_one(it, stats)
+                tried += 1
                 if n is not None:
                     nfiles += 1
                     nbytes += n
-        except Fail:
-            print(f"Stopped early after {nfiles} files.", file=out)
-            raise
+            for it in plan.twins:
+                if not os.path.lexists(it["dest"]):     # the first of the two identical files failed
+                    n = copy_one(it, stats)
+                    if n is not None:
+                        nfiles += 1
+                        nbytes += n
+                    plan.same -= 1
+                again += 1
+        except Fail as e:
+            full = e
+            twins = [it["src"] for it in plan.twins[again:] if not os.path.lexists(it["dest"])]
+            plan.same -= len(twins)
+            left = [it["src"] for it in plan.copy[tried:]] + twins
+            stats.failed += [(p, NOT_REACHED) for p in left]
+            print(f"Stopped early after {nfiles} files. {len(left)} files were not copied.", file=out)
+            print("Run the same command again when there is space. Files already copied are skipped.", file=out)
     print(f"{verb} {nfiles} files, {human(nbytes)}.", file=out)
-    print(f"Already there (identical content, skipped): {plan.same}", file=out)
-    print(f"Skipped on purpose: {stats.junk} system junk, {stats.symlinks} symlinks, "
-          f"{stats.private} browser or password items, {stats.special} special files.", file=out)
-    report_failed(stats, out, "skipped with an error")
-    print(FIREFOX_NOTE, file=out)
+    print(f"Already there (identical content, skipped): {plan.same + stats.late_same}", file=out)
+    unvisited = not_looked_at(src, targets)
+    secs = sections(stats, unvisited, "Would not be copied" if args.dry_run else "Not copied")
+    if print_sections(secs, out, None if args.dry_run else SCREEN_LIMIT):
+        save_full_list(secs, src, home, out)
+    print(BROWSER_NOTE, file=out)
+    if not args.dry_run:
+        os.sync()       # "copied" below has to mean on the disk, not only in memory
+        if not os.path.isdir(src):
+            print("The source can no longer be read. Was the drive unplugged?", file=out)
+        left = len(stats.failed) + stats.private + stats.symlinks + stats.special
+        if left:
+            print(f"Not everything was copied. Items left out of the folders above: {left}.", file=out)
+        elif not plan.files_seen:
+            print("No files were found in the folders above.", file=out)
+        elif stats.junk:
+            print("Every file in the folders above was copied or was already there, except system junk.", file=out)
+        else:
+            print("Every file in the folders above was copied or was already there.", file=out)
+        if left or unvisited or stats.junk:
+            print("Before you erase the old drive, read the lists above: what they name was not copied.", file=out)
+    if full:
+        raise full
     return 2 if stats.failed else 0
 
 
@@ -1142,4 +1437,7 @@ def main(argv=None, out=None):
 
 
 if __name__ == "__main__":
+    # A closed terminal window or a shutdown ends the run like Ctrl+C: the file being written is removed.
+    for _sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(_sig, signal.default_int_handler)
     sys.exit(main())
