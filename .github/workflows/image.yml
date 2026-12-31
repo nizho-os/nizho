@@ -154,7 +154,7 @@ jobs:
           sudo skopeo copy --preserve-digests oci:/var/lib/containers/chunked "docker://$IMAGE:candidate-${GITHUB_SHA::7}"
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
+      - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3 (v3.9.1)
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/test/')
         with:
           cosign-release: v2.4.1
