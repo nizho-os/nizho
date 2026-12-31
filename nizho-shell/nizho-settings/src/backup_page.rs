@@ -98,7 +98,9 @@ impl Page {
             }
         });
         let drives = gio::VolumeMonitor::get();
-        let (added, removed) = (again.clone(), again.clone());
+        let (added, removed, plugged, pulled) = (again.clone(), again.clone(), again.clone(), again.clone());
+        drives.connect_volume_added(move |_, _| plugged());
+        drives.connect_volume_removed(move |_, _| pulled());
         drives.connect_mount_added(move |_, _| added());
         drives.connect_mount_removed(move |_, _| removed());
         // The folder may not be there before the first set-up, and a folder that comes later is not watched.
@@ -160,7 +162,7 @@ impl Page {
         let drive = status.as_ref().and_then(|s| backup::drive_line(s, crate::restore_browser::today()));
         let how = how_it_works(configured, drive, wide).upcast::<gtk4::Widget>();
         let waits = parts::facts("When a backup waits or is skipped", &[
-            ("Drive not connected", "Skipped that day".to_string()),
+            ("Drive not connected", "Starts a few minutes after you connect it. One with its own password: after you open it".to_string()),
             ("Battery at 20% or less", "Waits for the charger".to_string()),
             ("Meeting mode on", "Waits until you turn it off".to_string()),
         ], &[], 176, wide).upcast::<gtk4::Widget>();
@@ -195,6 +197,9 @@ impl Page {
         if status.is_some_and(|s| s.readable && !s.configured) {
             sub = NOT_SET_UP.into();
         }
+        let old = busy.is_none().then(|| status.and_then(|s| backup::old_headline(s, crate::restore_browser::today()))).flatten();
+        let is_old = old.is_some();
+        title = old.unwrap_or(title);
         match busy {
             Some(Busy::SettingUp) => sub = "Setting up…".into(),
             Some(Busy::BackingUp) => (title, sub) = ("Backing up…".into(), "Encrypted, on the drive you chose.".into()),
@@ -204,7 +209,7 @@ impl Page {
         }
 
         let head = gtk4::Box::new(Orientation::Horizontal, 16);
-        let icon = parts::icon(if status.is_some_and(|s| !s.readable) { "warning-circle" } else { "hard-drives" }, 28, "ic-hi");
+        let icon = parts::icon(if is_old || status.is_some_and(|s| !s.readable) { "warning-circle" } else { "hard-drives" }, 28, if is_old { "ic-warn" } else { "ic-hi" });
         icon.set_valign(Align::Start);
         icon.set_margin_top(4);
         head.append(&icon);
@@ -425,7 +430,7 @@ impl Page {
         if d.choose_future().await != "go" {
             return None;
         }
-        let path = entry.text().to_string();
+        let path = entry.text().trim().to_string();
         if !backup::valid_restore_path(&path) {
             let text = "The path starts in your home folder, for example Documents/report.odt.".into();
             self.note.replace(Some(Note { title: "That path cannot be used", text }));
@@ -474,7 +479,7 @@ const KEY_FACT: &str = "Keep a copy away from this computer. Without the key, no
 fn how_it_works(configured: bool, drive: Option<String>, wide: bool) -> gtk4::Box {
     let mut list: Vec<_> = drive.map(|d| ("Backup drive", d)).into_iter().collect();
     list.extend([
-        ("Schedule", "Once a day, while the drive is connected".to_string()),
+        ("Schedule", "Once a day. If the drive was not connected then, a few minutes after you connect it.".to_string()),
         ("Older copies kept", backup::KEEP_TEXT.to_string()),
         ("Recovery key", KEY_FACT.to_string()),
     ]);
@@ -485,17 +490,20 @@ fn how_it_works(configured: bool, drive: Option<String>, wide: bool) -> gtk4::Bo
     parts::facts("How it works", &list, &[], 129, wide)
 }
 
+const SAVED: [(&str, &str); 9] = [
+    ("Files", "Your home folder, with the settings of your apps"),
+    ("Each backup", "All files as they were then. Only changes take new space."),
+    ("Left out", "Caches, thumbnails and the trash"),
+    ("", "Folders named node_modules (developer packages, can be downloaded again)"),
+    ("", "Developer containers and their images, with everything you installed in them"),
+    ("", "Other drives opened inside your home folder, and folders elsewhere that a link points to"),
+    ("", "The recovery key itself"),
+    ("", "The system"),
+    ("Databases", "One in a container may not be saved in full. Save it to a file in your home folder first."),
+];
+
 fn what_is_saved(wide: bool) -> gtk4::Box {
-    let list = [
-        ("Files", "Your home folder, with the settings of your apps"),
-        ("Each backup", "All files as they were then. Only changes take new space."),
-        ("Left out", "Caches, thumbnails and the trash"),
-        ("", "Folders named node_modules (developer packages, can be downloaded again)"),
-        ("", "Other drives opened inside your home folder"),
-        ("", "The recovery key itself"),
-        ("", "The system"),
-    ].map(|(name, value)| (name, value.to_string()));
-    parts::facts("What is saved", &list, &[], 98, wide)
+    parts::facts("What is saved", &SAVED.map(|(name, value)| (name, value.to_string())), &[], 98, wide)
 }
 
 fn recovery_key_dialog(window: &adw::ApplicationWindow, key: &str, folder: &str) -> adw::MessageDialog {
@@ -647,6 +655,25 @@ mod tests {
         assert!(!body.contains("only now"), "{body}");
         assert!(body.contains("A copy stays here in .config/nizho/backup.key in your home folder."), "{body}");
         window.destroy();
+    }
+
+    #[test]
+    fn containers_are_said_to_be_left_out_as_the_program_does() {
+        let tool = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../backup/nizho-backup")).unwrap();
+        let podman = tool.lines().find(|l| l.starts_with("PODMAN = ")).expect("the program leaves containers out");
+        assert!(podman.contains(".local/share/containers/storage/overlay*"), "{podman}");
+        assert!(!podman.contains("volumes") && !podman.contains("containers/storage\""), "volumes are saved: {podman}");
+        assert!(tool.lines().any(|l| l.starts_with("EXCLUDES = ") && l.ends_with("+ PODMAN")));
+        let said = |text: &str| SAVED.iter().any(|(_, value)| value.contains(text));
+        assert!(said("Developer containers and their images, with everything you installed in them"));
+    }
+
+    #[test]
+    fn what_the_daily_backup_does_not_do_is_said() {
+        // nizho-priority starts the unit when the drive comes after the timer; a link is saved as a link.
+        let facts = include_str!("backup_page.rs");
+        assert!(facts.contains("(\"Schedule\", \"Once a day. If the drive was not connected then, a few minutes after you connect it.\""));
+        assert!(SAVED.iter().any(|(_, value)| value.contains("folders elsewhere that a link points to")));
     }
 
     #[test]

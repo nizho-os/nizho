@@ -3244,7 +3244,8 @@ mod sidebar_tests {
         };
         let text = seen(&page);
         for line in ["Last backup: 2 days ago", "Encrypted, on the drive you chose.", "The latest backup failed", "The backup drive is full.",
-                     "Exact message", "Get a file back", "How it works", "When a backup waits or is skipped", "What is saved", "Versions of the system"] {
+                     "Exact message", "Get a file back", "How it works", "When a backup waits or is skipped", "What is saved", "Versions of the system",
+                     "Developer containers and their images, with everything you installed in them", "Databases"] {
             assert!(has(&text, line), "{line}: {text}");
         }
         assert!(text.find("Get a file back") < text.find("Exact message"), "{text}");
@@ -3265,6 +3266,31 @@ mod sidebar_tests {
 
         let text = again("not json");
         assert!(has(&text, "Couldn’t read the backup status") && has(&text, "Look again"), "{text}");
+        window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn an_old_backup_has_the_warning_sign_on_the_page() {
+        fn warns(w: &gtk4::Widget) -> usize {
+            let mut n = usize::from(w.has_css_class("ic-warn") && w.is_mapped());
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                n += warns(&c);
+                child = c.next_sibling();
+            }
+            n
+        }
+        let (dir, window, page) = backup_page("cat \"$here/status\" 2>/dev/null || echo '{\"configured\": true, \"connected\": true, \"old\": true, \"last_ok\": \"2020-12-20T10:00:00\", \"text\": \"Last backup: 9 days ago.\"}'");
+        let text = seen(&page);
+        assert!(text.contains("Last backup: 9 days ago, 20 Dec 2020") && warns(page.upcast_ref()) == 1, "{} {text}", warns(page.upcast_ref()));
+        std::fs::write(dir.join("status"), r#"{"configured": true, "connected": true, "old": false, "last_ok": "2020-12-20T10:00:00", "text": "Last backup: 6 days ago."}"#).unwrap();
+        page.set_visible(false);
+        page.set_visible(true);
+        wait_a_while();
+        let text = seen(&page);
+        assert!(text.contains("Last backup: 6 days ago") && !text.contains("20 Dec") && warns(page.upcast_ref()) == 0, "{text}");
         window.destroy();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3298,7 +3324,7 @@ mod sidebar_tests {
         page.set_visible(true);
         wait_a_while();
         let text = seen(&page);
-        assert!(!text.contains("full") && !text.contains("Exact message") && text.contains("Encrypted, on the drive you chose."), "{text}");
+        assert!(!text.contains("drive is full") && !text.contains("Exact message") && text.contains("Encrypted, on the drive you chose."), "{text}");
         window.destroy();
         let _ = std::fs::remove_dir_all(dir);
     }

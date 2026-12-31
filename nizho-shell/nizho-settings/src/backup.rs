@@ -17,9 +17,13 @@ pub struct Status {
     pub readable: bool,
     pub configured: bool,
     pub connected: bool,
+    /// Plugged in, and not open. The daily backup opens it when it may, and closes it again.
+    pub closed: bool,
     pub text: String,
-    /// When the last backup was saved, as the tool writes it. Only compared, never shown.
+    /// When the last backup was saved, as the tool writes it.
     pub last_ok: String,
+    /// The daily backup is on, and the last one was saved a week ago or earlier.
+    pub old: bool,
     /// The drive holds something to get back: a finished backup of this computer, or earlier copies.
     pub has_copies: bool,
     /// Another backup left its lock on the drive, and nobody renews it.
@@ -62,6 +66,7 @@ pub fn drive_line(s: &Status, today: (i32, u32, u32)) -> Option<String> {
     if !s.configured {
         return None;
     }
+    let away = if s.closed { "not open" } else { "not connected" };
     Some(match (&s.drive, s.connected) {
         (None, true) => return None,
         (None, false) => "Not connected".into(),
@@ -70,9 +75,9 @@ pub fn drive_line(s: &Status, today: (i32, u32, u32)) -> Option<String> {
         (Some(d), false) => match d.free_gb.zip(friendly_day(&d.seen, today)) {
             Some((gb, day)) => {
                 let free = free(gb);
-                format!("{}, not connected. {}{} on {day}.", d.name, free[..1].to_uppercase(), &free[1..])
+                format!("{}, {away}. {}{} on {day}.", d.name, free[..1].to_uppercase(), &free[1..])
             }
-            None => format!("{}, not connected", d.name),
+            None => format!("{}, {away}", d.name),
         },
     })
 }
@@ -260,7 +265,7 @@ pub fn parse_status(json: &str) -> Status {
     let lock_left = v.get("lock_left").and_then(|x| x.as_bool()).unwrap_or(false);
     // An older tool does not say it: then only its first words tell.
     let has_copies = v.get("has_copies").and_then(|x| x.as_bool()).unwrap_or_else(|| !text.starts_with("No backup has finished"));
-    Status { readable: true, configured, connected, text, last_ok: word(&v, "last_ok"), has_copies, problem, lock_left, unsaved: v.get("unsaved").and_then(parse_unsaved), drive: v.get("drive").and_then(parse_drive) }
+    Status { readable: true, configured, connected, closed: v.get("closed").and_then(|x| x.as_bool()).unwrap_or(false), text, last_ok: word(&v, "last_ok"), old: v.get("old").and_then(|x| x.as_bool()).unwrap_or(false), has_copies, problem, lock_left, unsaved: v.get("unsaved").and_then(parse_unsaved), drive: v.get("drive").and_then(parse_drive) }
 }
 
 /// The status card's second line.
@@ -298,6 +303,13 @@ pub fn headline(s: &Status) -> (String, String) {
     (first, sub)
 }
 
+/// The large line of a backup that is a week old or older: with its day, and the page gives it the warning sign.
+pub fn old_headline(s: &Status, today: (i32, u32, u32)) -> Option<String> {
+    let title = headline(s).0;
+    let day = friendly_day(s.last_ok.get(..10)?, today)?;
+    (s.old && title.starts_with("Last backup: ")).then(|| format!("{title}, {day}"))
+}
+
 /// One strip on the page. `calm`: nothing went wrong.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
@@ -309,7 +321,7 @@ pub struct Notice {
 }
 
 /// Messages whose first sentence says what happened.
-const TITLED: [&str; 6] = ["Another backup", "Another recovery key", "Part of that backup", "That key", "Backups are set up, but", "The lock was not"];
+const TITLED: [&str; 7] = ["Another backup", "Another recovery key", "Part of that backup", "Part of the saved backup", "That key", "Backups are set up, but", "The lock was not"];
 
 /// What the page explains: why it did not work or why it cannot, and what was left out.
 pub fn notices(s: &Status, trouble: Option<&Trouble>) -> Vec<Notice> {
@@ -333,6 +345,7 @@ pub fn notices(s: &Status, trouble: Option<&Trouble>) -> Vec<Notice> {
             }
         }
         None if s.configured && s.drive.as_ref().is_some_and(|d| d.folder_gone) => out.push(strip(true, "The backup folder was not found", "The drive is connected, but the folder may have been renamed, moved or deleted.")),
+        None if s.configured && s.closed => out.push(strip(true, "The backup drive is not open", "Open it in Files to back up now, or to get a file back.")),
         None if s.configured && !s.connected => out.push(strip(true, "The backup drive is not connected", "Connect it to back up, or to get a file back.")),
         None => {}
     }
@@ -408,7 +421,7 @@ pub fn restore(paths: &[&str], target: &Path, snapshot: Option<&str>) -> Result<
         args.extend(["--snapshot", id]);
     }
     args.push("--");
-    args.extend(paths.iter().map(|p| p.trim()));
+    args.extend(paths); // as they are: a name can begin or end with a space, and without it another file can be meant
     let out = run(&args)?;
     let done: Vec<&str> = out.lines().filter(|l| l.starts_with("Restored to ")).collect();
     Ok(match done.as_slice() {
@@ -631,6 +644,9 @@ mod tests {
         let gone = said(r#"{"name": "T7", "folder_gone": true}"#, false);
         assert_eq!((gone.len(), gone[0].title.as_str()), (1, "The backup folder was not found"));
         assert_eq!(said(r#"{"name": "T7"}"#, false)[0].title, "The backup drive is not connected");
+        let closed = parse_status(r#"{"configured": true, "connected": false, "closed": true, "text": "Last backup: 2 hours ago. The backup drive is not open.", "drive": {"name": "T7", "free_gb": 412, "seen": "2026-12-29"}}"#);
+        assert_eq!(notices(&closed, None)[0].title, "The backup drive is not open");
+        assert_eq!(drive_line(&closed, (2026, 12, 29)).unwrap(), "T7, not open. 412 GB free on 29 Dec.");
     }
 
     #[test]
@@ -664,6 +680,28 @@ mod tests {
         assert_eq!(said(&s, Some(&failed)), [("The backup drive is full".to_string(), String::new()), left]);
         assert_eq!(Unsaved { count: Some(1), items: vec![("a".into(), "".into())], ..u }.short(), "a");
         assert_eq!(parse_status(r#"{"text": "x"}"#).unsaved, None);
+    }
+
+    #[test]
+    fn older_copies_that_are_damaged_do_not_make_the_latest_backup_a_failed_one() {
+        let tool = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../backup/nizho-backup")).unwrap();
+        let text = "Part of the saved backup could not be read. It may be damaged.";
+        assert!(tool.contains(text));
+        let s = parse_status(&format!(r#"{{"configured": true, "connected": true, "text": "Last backup: just now.", "problem": {{"kind": "damaged", "text": "{text} Do not delete anything on the drive.", "detail": "x"}}}}"#));
+        let n = notices(&s, trouble(&s, None));
+        assert_eq!((n.len(), n[0].title.as_str(), n[0].text.as_str()), (1, "Part of the saved backup could not be read", "It may be damaged. Do not delete anything on the drive."));
+    }
+
+    #[test]
+    fn a_backup_that_is_a_week_old_is_a_warning_with_its_day() {
+        let s = |old: bool, last: &str, text: &str| parse_status(&format!(r#"{{"configured": true, "connected": false, "old": {old}, "last_ok": "{last}", "text": "{text}"}}"#));
+        let away = "Last backup: 9 days ago. The backup drive is not connected.";
+        let today = (2026, 12, 29);
+        assert_eq!(old_headline(&s(true, "2026-12-20T10:00:00", away), today).as_deref(), Some("Last backup: 9 days ago, 20 Dec"));
+        assert_eq!(old_headline(&s(true, "2025-12-20T10:00:00", "Last backup: 374 days ago."), today).as_deref(), Some("Last backup: 374 days ago, 20 Dec 2025"));
+        assert_eq!(old_headline(&s(false, "2026-12-20T10:00:00", away), today), None, "no schedule, or not that old");
+        assert_eq!(old_headline(&s(true, "", away), today), None);
+        assert_eq!(old_headline(&parse_status(r#"{"configured": true, "last_ok": "2026-12-20T10:00:00", "text": "Last backup: 9 days ago."}"#), today), None, "an older tool");
     }
 
     #[test]
@@ -925,6 +963,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.path().join("args")).unwrap().trim(), "restore --to /tmp/r --snapshot abc123 -- Documents/a.txt");
         restore(&["Pictures"], Path::new("/tmp/r"), None).unwrap();
         assert_eq!(std::fs::read_to_string(d.path().join("args")).unwrap().trim(), "restore --to /tmp/r -- Pictures");
+    }
+
+    #[test]
+    fn a_name_that_ends_with_a_space_is_not_taken_for_another() {
+        let (d, _g) = fake("for a in \"$@\"; do echo \"[$a]\"; done > \"$(dirname \"$0\")/args\"; echo 'Restored to /tmp/r/x'");
+        restore(&["Documents/letter ", " list"], Path::new("/tmp/r"), Some("abc123")).unwrap();
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        assert!(args.ends_with("[--]\n[Documents/letter ]\n[ list]\n"), "{args}");
     }
 
     #[test]
