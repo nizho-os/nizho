@@ -27,7 +27,8 @@ nizho-backup tidy
 
 `ls` shows what is inside a folder of a saved backup, folders first. Without a folder it shows your home
 folder. `--snapshot ID` picks an older backup (the newest is the default) and `--json` prints a list for
-programs. `nizho-backup snapshots --json` lists the backups, newest first.
+programs. `nizho-backup snapshots --json` lists the backups, newest first. The newest is the one this installation
+made last, also when the computer's clock was wrong then.
 
 `setup` prints a recovery key once. It also saves the key on this computer, in `~/.config/nizho/backup.key`
 (readable only by you). Write it down or keep a copy somewhere other than this computer. The backup does
@@ -36,8 +37,30 @@ not contain its own key, so a lost key cannot be found inside it.
 recovery key, and it only reads there. Setting up never writes over an existing backup; in Settings, choosing a
 drive that holds one asks for its key. After that, new backups are added to it, and the copies that
 are there stay (see "Whose copies").
-A daily timer runs `now` for you after setup, and does nothing when the drive is not plugged in. On battery at 20 % or less the daily run does not start; it runs once the laptop is charging, and Settings > Backup says it is waiting. A backup you start yourself always runs, and one already running is not stopped.
-`setup` refuses a backup folder inside your home folder unless you add `--allow-home`.
+A daily timer runs `now` for you after setup, and does nothing when the drive is not connected at that moment.
+When you connect the drive later, the backup of that day starts three minutes after that. The same is looked at three minutes after
+you sign in, after you unlock the screen and after the computer wakes up. There is one such backup a day, and none when you
+already made one that day with Back up now.
+
+You do not have to open the drive. When a backup is due, Nizho opens the drive with the number of the one you chose, makes the
+backup and closes the drive again. A drive that you opened yourself stays open, and so does one that a program is still using. The
+number is that of the file system and can be copied to another drive (see THREAT-MODEL.md), so before anything is written to it your key has to open the backup in its folder. If it
+does not, the drive is closed again and left alone until you connect it again.
+
+Nizho does not open the drive while the screen is locked or another person is using the computer, when the drive has a password of
+its own, when opening it needs your password (often a second disk inside the computer), when it is listed in `/etc/fstab`, when two
+connected drives have the same number, or after you ejected it, until you connect it again. Open it yourself then, in Files; the
+backup starts three minutes later. No window ever asks for a password for this.
+
+Eject the drive as always. A daily backup that is running then stops, and nothing is reported as failed. The first try can still say that
+the drive is in use; try again after a few seconds. The backup starts over the next time you connect the drive or open it,
+and what the first one left on the drive is removed after it. A backup
+that you started yourself with Back up now is not stopped by an eject.
+
+From seven days on, Settings, Backup shows the last backup with a warning sign and its date. There is no notification about it. On battery at 20 % or less the daily run does not start; it runs once the laptop is charging, and Settings > Backup says it is waiting. A backup you start yourself always runs, and one already running is not stopped.
+`setup` refuses a backup folder inside your home folder unless you add `--allow-home`. Such a backup leaves itself out.
+
+The backup drive is found again when it has another name, by the number of its file system, if your key opens the backup on it.
 
 ## Finding a file in Settings
 
@@ -58,6 +81,8 @@ so its layout and keyboard behaviour are not visually verified.
   a theft that takes both.
 - It skips caches, the trash, thumbnails, `node_modules` folders and anything on another mounted
   drive, so it is smaller than a full copy of your home folder.
+- A link is saved as a link. If your Documents folder is a link to a folder on another disk, the files there are
+  not in the backup.
 - It leaves out Podman's containers and images, so also the programs you installed in the developer container or
   in Toolbx. See "Containers".
 - Firefox's saved profile, `~/.local/share/nizho/firefox-profile`, is in your home folder and is
@@ -70,7 +95,8 @@ so its layout and keyboard behaviour are not visually verified.
 - Backup progress is not shown while it runs.
 - A scheduled backup that fails shows one notification. An unplugged drive is not counted as a failure.
   Tested with a stand-in for restic; the notification has not been seen on a running Nizho.
-- You restore one file or folder at a time, because the restore folder must be empty.
+- There is no button that puts everything back at once. Choose the files and folders you want, several at a time, and an
+  empty folder for them.
 
 ## Containers
 
@@ -144,6 +170,20 @@ ever written without one.
 A file or folder that cannot be brought back, because the backup is damaged or the disk is full, is named, and the rest
 is put into the folder you chose, with a list in "Missing files.txt". A file that came back only in part is left out.
 
+After a restore that was cut off, choose the same folder again: what the first try left there is removed if nothing else is in it.
+
+Once a week, after the daily backup, restic looks whether every file that the saved copies need is on the drive and has its
+full size. It does not read what they hold, so a file with wrong contents is found only when you bring it back. When something
+is missing, Settings says that part of the saved backup could not be read, also when today's backup worked, until a later
+look finds it whole. Nothing is tidied until then, and Nizho mends nothing by itself. Someone who knows the command line can
+save again what is still on this computer. The second command removes from older copies what is lost:
+
+```sh
+export RESTIC_REPOSITORY=FOLDER RESTIC_PASSWORD_FILE=~/.config/nizho/backup.key
+restic repair index && nizho-backup now
+restic repair snapshots --forget && nizho-backup now
+```
+
 A backup that was cut off leaves a lock in the backup folder. The next run on the same installation removes it. Any
 other lock is never removed by itself, because another computer may be using the backup at that moment. A running restic
 writes its lock anew every 5 minutes. When the same lock is still there after 11 minutes of watching, Settings says that
@@ -169,6 +209,8 @@ carried to another computer get a new name there. A disk that was copied as a wh
 keeps the name, so give each of the two a backup folder of its own.
 The first backup after this change reads every file again once, so it takes longer.
 
+When the clock was set far back and `tidy` would therefore remove the copy just made, it removes nothing that time.
+
 restic reads part of the backup when it adds to it, not all of it. A backup that works does not show that
 every older copy can still be read.
 
@@ -180,5 +222,8 @@ wrong key is refused, and that a backup folder inside your home folder is refuse
 folders laid out like Podman's, restore them, and check that the layers are not there and that the volumes, secrets
 and networks match; Podman itself is not run. A drive that is full, read-only, missing, damaged or has another key
 is tried with the real restic, on a small pretend drive (the full and the read-only one only where bubblewrap
-runs). They run in CI
+runs). So are a drive that goes away in the middle, a backup and a restore that are cut off, a file of the backup that is gone
+or damaged, a wrong clock, another time zone, names that are not UTF-8 or hold a line break, and a drive with another name (with a
+stand-in for `findmnt`). By hand the backup folder was also on an NTFS partition of a development computer. FAT and exFAT
+have not been tried, and neither has a real power cut. The tests run in CI
 (`.github/workflows/checks.yml`) and use temporary folders, not a real external drive.

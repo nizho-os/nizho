@@ -682,6 +682,15 @@ does not count: nothing is typed, so the password stays the suggestion.
 KDE Wallet has no password to open itself with in this case. Nizho does not make a
 wallet with an empty password and does not reuse the PIN for it.
 
+The daily backup opens its drive without a click, only while the person's session is on the screen and
+not locked. It knows the drive by the number of its file system, and that number can be copied. A
+prepared stick with the same number is opened too, so the kernel reads a file system that somebody else
+made. With two drives of one number connected, neither is opened. Nizho writes nothing to the drive
+before the person's key has opened the backup on it; if it does not, the drive is closed and left alone
+until it is plugged in again. Whoever has also copied the `config` and `keys` files of the backup passes
+that check: the backup of that day then goes to the stick, encrypted, and counts as made. Read from the
+code and tested with stand-ins, not with a prepared stick.
+
 A program running as the person signed in at the computer can start an update check
 or a download without a password. It can do so again and again and can switch the
 network off, so it can delay updates, but it cannot freeze a running one: that runs in

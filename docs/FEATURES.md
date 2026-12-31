@@ -677,11 +677,12 @@ exactly that: we haven't tried it.
 - **Backup page in Settings.** Choose a drive, back up now, and get a file back.
   `nizho-backup` (commands `setup --to`, `now`, `status`, `list`, `restore PATH --to`,
   `tidy`) saves your home folder to the folder you choose with restic, encrypted, and
-  prints a recovery key once. A daily timer runs it after setup and skips the day when
-  the drive is not plugged in. On battery at 20 % or less the daily run waits and starts once
+  prints a recovery key once. A daily timer runs it after setup. When the drive is not connected
+  then, the backup starts three minutes after you connect it: Nizho opens that drive for the backup and closes it again. Not while
+  the screen is locked, and a drive with a password of its own you open yourself. On battery at 20 % or less the daily run waits and starts once
   you plug in; Settings > Backup says so, and Back up now still runs. It does not back up the system or
   Podman's containers and images (with the programs installed in them), is not an offsite backup, never
-  overwrites files when restoring and shows no progress. When a backup fails, Settings says why until one works. Restoring one file means typing its path. Facts
+  overwrites files when restoring and shows no progress. When a backup fails, Settings says why until one works. You choose the files to bring back from a list, and an empty folder for them. Facts
   and limits: [BACKUP.md](BACKUP.md). Tested on a development computer against restic
   0.19.1 with temporary folders (make a backup, delete a file, restore it, compare;
   the backup folder holds no file names or contents in the clear; a wrong key and a

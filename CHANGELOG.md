@@ -61,6 +61,13 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
 - Backup page in Settings and `nizho-backup`: encrypted backups of your files to a
   drive you choose. Tested on a development computer and, for the page, in a VM; not
   with a real drive.
+- Backup: a drive that goes away in the middle no longer counts as a finished backup, a wrong clock or a journey no
+  longer makes an older copy "the newest" or removes the copy just made, and a drive with a new name is found again.
+  Once a week the saved files are counted, and Settings says so when some are gone. One damaged file no longer holds back
+  the others, and a restore that was cut off can be done again in the same folder. A daily backup that was missed starts
+  three minutes after the drive is connected. Nizho opens that drive for it and closes it again, and the backup stops when
+  you eject the drive. Tested with the real restic on a
+  development computer, not yet in a Nizho image.
 - `nizho-import`: copies files in from a Windows or macOS drive. Tested with
   temporary folders only.
 - "Report a problem" in Settings: you write in the window, and GitHub's form opens with the text in its fields. Before,
