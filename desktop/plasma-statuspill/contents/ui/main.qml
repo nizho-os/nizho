@@ -32,6 +32,7 @@ PlasmoidItem {
     Accent { id: acc }
     // Whether this bar hides, as chosen in Settings or with Crest's "Show top bar".
     BarChoice {}
+    ClockMenu { applets: Plasmoid.containment?.applets ?? [] }
     onExpandedChanged: if (expanded) acc.refresh()
     preferredRepresentation: compactRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
