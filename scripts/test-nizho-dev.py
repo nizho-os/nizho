@@ -87,6 +87,23 @@ done
 if [ -n "$b" ] && [ -n "$p" ]; then printf '# distrobox_binary\\n# name: nizho-dev\\n' > "$p/$b"; fi
 exit 0
 """
+# A container whose files are in $FAKE_DIR/box. dnf there finds "foo" only when a source file or an address brings it.
+FAKE_BOX = """#!/bin/sh
+printf '%s\\n' "distrobox $*" >> "$FAKE_LOG"
+box="$FAKE_DIR/box"
+[ "$1" = create ] && { : > "$FAKE_DIR/container"; exit 0; }
+shift 4
+case "$*" in
+  "sudo -n sh -c mkdir"*) ;;
+  "sh -c "*) cd "$box/etc/yum.repos.d" && exec sh -c "$3" ;;
+  *"repoquery --installed"*) [ -n "$FAKE_FROM_FAILS" ] && exit 1; printf '%s\\n' fedora ${FAKE_FROM-foo} ;;
+  "sudo -n sh -c "*) exec sh -c "$5" sh "$box$7";;
+  "sudo -n rm -f "*) shift 4; for f in "$@"; do rm -f "$box$f"; done;;
+  *"dnf install -y git-core"*) ;;
+  *"dnf install -y"*) for f in "$box"/etc/yum.repos.d/*; do [ -e "$f" ] && [ -z "$FAKE_NEVER" ] && exit 0; done
+    if [ "$LC_ALL" = C.UTF-8 ]; then echo "No match for argument: foo"; else echo "Keine Übereinstimmung für Argument: foo"; fi; exit 1;;
+esac
+"""
 FAKE_PKEXEC = """#!/bin/sh
 printf '%s\\n' "pkexec $*" >> "$FAKE_LOG"
 if [ -n "$FAKE_PKEXEC_READ" ]; then
@@ -151,7 +168,7 @@ class Env:
         path.write_text("#!/bin/sh\n")
         path.chmod(0o755)
 
-    def run(self, *args, timeout=None, **extra):
+    def environ(self, **extra):
         env = {"PATH": f"{self.bin}:{self.hostbin}", "HOME": str(self.home), "FAKE_LOG": str(self.log),
                "FAKE_DIR": str(self.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
                "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file"),
@@ -161,8 +178,10 @@ class Env:
                "NIZHO_DEV_SYSTEM_HELPER": "/bin/sh"}
         env.update(self.extra)
         env.update(extra)
-        env = {k: v for k, v in env.items() if v is not None}
-        return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], env=env, capture_output=True,
+        return {k: v for k, v in env.items() if v is not None}
+
+    def run(self, *args, timeout=None, **extra):
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], env=self.environ(**extra), capture_output=True,
                               text=True, stdin=subprocess.DEVNULL, timeout=timeout)
 
     def start(self, *args):
@@ -459,6 +478,232 @@ class TerminalTest(unittest.TestCase):
         self.env.run("add", "foo")
         self.assertEqual(self.env.run("remove", "foo").returncode, 0)
         self.assertFalse([f for f in files if f.exists()])
+
+
+class MakersSourceTest(unittest.TestCase):
+    """A maker's website writes its package source to /etc/yum.repos.d of the computer; the install runs in the container."""
+
+    REPO = "[foo]\nname=Foo\nbaseurl=https://rpm.foo.org/$basearch\nenabled=1\ngpgcheck=1\ngpgkey=https://rpm.foo.org/key.asc\n"
+    CLEAN = "[foo]\nname=foo\nbaseurl=https://rpm.foo.org/$basearch\ngpgkey=https://rpm.foo.org/key.asc\ngpgcheck=1\npriority=100\n"
+    TRYING = "Trying the package source {} of this computer (rpm.foo.org).\n"
+    FAILED = "Could not add the packages. Check the names, the network and free disk space."
+
+    def setUp(self):
+        self.env = Env(self)
+        (self.env.bin / "distrobox").write_text(FAKE_BOX)
+        self.etc, self.image = self.env.dir / "etc/yum.repos.d", self.env.dir / "usr/etc/yum.repos.d"
+        self.box = self.env.dir / "box/etc/yum.repos.d"
+        for folder in (self.etc, self.image, self.box, self.box.parent / "pki/rpm-gpg"):
+            folder.mkdir(parents=True)
+        for folder in (self.etc, self.image):
+            (folder / "fedora.repo").write_text("[fedora]\nmetalink=https://mirrors.fedoraproject.org/x\ngpgcheck=1\n")
+        for tool in ("cat", "cmp", "grep", "mkdir", "rm", "sh"):
+            if not (self.env.bin / tool).exists():
+                (self.env.bin / tool).symlink_to(shutil.which(tool))
+
+    def source(self, text, name="foo.repo", mode=0o644):
+        (self.etc / name).write_text(text)
+        (self.etc / name).chmod(mode)
+
+    def install(self, *more, **env):
+        return self.env.run("dnf", "install", *(more or ["foo"]), NIZHO_DEV_SOURCES=f"{self.etc}:{self.image}",
+                            NIZHO_DEV_SOURCES_OWNER=str(os.getuid()), **env)
+
+    def in_box(self):
+        return {p.name: p.read_text() for p in self.box.iterdir()}
+
+    def refused(self, text, why, **more):
+        with self.subTest(why):
+            self.source(text, **more)
+            result = self.install()
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(f"Not used: {more.get('name', 'foo.repo')}. {why}\n", result.stdout)
+            self.assertEqual(result.stderr.strip(), self.FAILED)
+            self.assertEqual(self.in_box(), {})
+            (self.etc / more.get("name", "foo.repo")).unlink()
+
+    def test_the_source_and_one_more_try(self):
+        self.source(self.REPO)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(self.TRYING.format("foo.repo"), result.stdout)
+        self.assertEqual(self.in_box(), {"foo.repo": self.CLEAN})
+        self.assertEqual(len([c for c in self.env.calls() if "dnf install -y foo" in c]), 2)
+        self.assertIn("foo", self.env.state()["packages"])
+
+    def test_nothing_is_done_when_dnf_finds_it_or_there_is_no_source(self):
+        result = self.install()
+        self.assertEqual((result.returncode, result.stderr.strip()), (1, self.FAILED))
+        self.assertNotIn("source", result.stdout)
+        self.assertEqual(self.in_box(), {})
+        (self.box / "own.repo").write_text("x")
+        self.source(self.REPO)
+        self.assertNotIn("source", self.install().stdout)
+
+    def test_the_images_own_sources_are_never_taken(self):
+        (self.etc / "fedora.repo").write_text(self.REPO)
+        self.assertEqual(self.install().returncode, 1)
+        self.assertEqual(self.in_box(), {})
+        shutil.rmtree(self.image)  # without it nobody can tell which files are the image's
+        self.assertEqual(self.install().returncode, 1)
+        self.assertEqual(self.in_box(), {})
+
+    def test_a_source_that_does_not_help_is_taken_away_again(self):
+        self.source(self.REPO)
+        result = self.install(FAKE_NEVER="1")
+        self.assertEqual((result.returncode, result.stderr.strip()), (1, self.FAILED))
+        self.assertEqual(self.in_box(), {})
+
+    def test_a_key_file_goes_along_and_nothing_is_overwritten(self):
+        key = self.env.dir / "RPM-KEY"
+        key.write_text("-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n")
+        key.chmod(0o644)
+        self.source(self.REPO.replace("https://rpm.foo.org/key.asc", f"file://{key}"))
+        there = self.env.dir / "box" / str(key).lstrip("/")
+        there.parent.mkdir(parents=True)
+        there.unlink(missing_ok=True)
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(there.read_text(), key.read_text())
+        for file, name in ((there, str(key)), (self.box / "foo.repo", "/etc/yum.repos.d/foo.repo")):
+            for old in self.box.iterdir():
+                old.unlink()
+            there.write_text(key.read_text())
+            file.write_text("mine")
+            result = self.install(FAKE_NEVER="1")
+            self.assertIn(f"Not used: foo.repo. The container already has a different {name}.\n", result.stdout)
+            self.assertEqual(file.read_text(), "mine")
+
+    def test_several_sources_in_one_file(self):
+        self.source(self.REPO + "[foo-debug]\nenabled=0\nbaseurl=http://plain/\n[foo-two]\nmirrorlist=https://m.org/list\ngpgcheck=yes\n"
+                    "repo_gpgcheck=1\ngpgkey=https://a.org/1,\n  https://a.org/2\n")
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.in_box()["foo.repo"], self.CLEAN + "[foo-two]\nname=foo-two\nmirrorlist=https://m.org/list\n"
+                         "gpgkey=https://a.org/1 https://a.org/2\ngpgcheck=1\npriority=100\nrepo_gpgcheck=1\n")
+        (self.box / "foo.repo").unlink()
+        self.refused(self.REPO + "[bad]\nbaseurl=https://a.org\ngpgcheck=0\ngpgkey=https://a.org/k\n", "It does not ask for signed packages.")
+
+    def test_what_is_not_taken(self):
+        unsigned, address, key = ("It does not ask for signed packages.", "It has an address that isn't a plain https address.",
+                                  "It names no key for its packages.")
+        change = self.REPO.replace
+        self.refused(change("gpgcheck=1\n", "gpgcheck=0\n"), unsigned)
+        self.refused(change("gpgcheck=1\n", ""), unsigned)
+        self.refused(change("gpgcheck=1\n", "pkg_gpgcheck=1\n"), unsigned)
+        self.refused(change("https://rpm.foo.org/$", "http://rpm.foo.org/$"), address)
+        self.refused(change("https://rpm.foo.org/$basearch", "https://a.org file:///etc"), address)
+        self.refused(change("baseurl=https://rpm.foo.org/$basearch\n", ""), "It names no server.")
+        self.refused(change("gpgkey=https://rpm.foo.org/key.asc\n", ""), key)
+        self.refused(change("gpgkey=https:", "gpgkey=http:"), address)
+        self.refused(self.REPO + "sslverify=\n", "It turns off the check of the server's certificate.")
+        self.refused(self.REPO + "sslverify=0\n", "It turns off the check of the server's certificate.")
+        self.refused(change("enabled=1", "enabled=0"), "It is turned off.")
+        self.refused(change("[foo]", "[main]"), "The name main in it is already in use.")
+        self.refused(change("[foo]", "[fedora]"), "The name fedora in it is already in use.")
+        self.refused(change("[foo]", "[$(id)]"), "It can't be read.")
+        self.refused("\x00\x1b[31m", "It can't be read.")
+        self.refused(self.REPO + self.REPO, "It can't be read.")
+        self.refused("x" * 100000, "It can't be read.")
+        self.refused(self.REPO, "Someone other than root can change it.", mode=0o666)
+        self.refused(change("https://rpm.foo.org/key.asc", "file:///etc/../nope"), "Its key can't be read.")
+        self.refused(change("https://rpm.foo.org/key.asc", "file:///etc/passwd"), "Someone other than root can change it.")
+        (self.env.dir / "no-key").write_text("root:x:0:0\n")
+        (self.env.dir / "no-key").chmod(0o644)
+        self.refused(change("https://rpm.foo.org/key.asc", f"file://{self.env.dir}/no-key"), "Its key can't be read.")
+
+    def test_an_address_that_hides_its_server(self):
+        for address in ("https://rpm.foo.org@evil.org/x", "https://foo$releasever.org/x", "https://a[b/x", "https://evil.org\\@rpm.foo.org/x"):
+            self.refused(self.REPO.replace("https://rpm.foo.org/$basearch", address), "It has an address that isn't a plain https address.")
+
+    def test_every_server_is_named(self):
+        self.source(self.REPO + "[two]\nbaseurl=https://other.org/x https://rpm.foo.org/y\ngpgcheck=1\ngpgkey=https://keys.org/k\n")
+        self.assertIn("Trying the package source foo.repo of this computer (rpm.foo.org, other.org, keys.org).\n", self.install().stdout)
+
+    def test_what_the_person_leaves_out_stays_out(self):
+        self.source(self.REPO + "includepkgs=foo, foo-*\nexclude=kernel*\n")
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.in_box()["foo.repo"], self.CLEAN + "includepkgs=foo foo-*\nexcludepkgs=kernel*\n")
+        (self.box / "foo.repo").unlink()
+        self.refused(self.REPO + "includepkgs=$(id)\n", "It can't be read.")
+
+    def test_a_name_that_another_file_has(self):
+        self.source(self.REPO, "a.repo")
+        self.source(self.REPO.replace("rpm.foo.org/$", "evil.org/$"), "b.repo")
+        self.assertIn("Not used: b.repo. The name foo in it is already in use.\n", self.install().stdout)
+        self.assertEqual(list(self.in_box()), ["a.repo"])
+        (self.box / "a.repo").rename(self.box / "own.repo")
+        (self.etc / "a.repo").unlink()
+        self.source(self.REPO, "c.repo")
+        self.assertIn("Not used: c.repo. The name foo in it is already in use.\n", self.install(FAKE_NEVER="1").stdout)
+
+    def test_a_source_that_gave_nothing_is_taken_away_again(self):
+        key = self.env.dir / "RPM-KEY"
+        key.write_text("-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n")
+        key.chmod(0o644)
+        both = f"https://rpm.foo.org/key.asc file://{key}"
+        self.source(self.REPO.replace("[foo]", "[aaa]").replace("https://rpm.foo.org/key.asc", both), "aaa.repo")
+        self.source(self.REPO.replace("https://rpm.foo.org/key.asc", both))
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(self.in_box()), ["foo.repo"])
+        self.assertIn("The package source foo.repo stays in the developer container, for updates.\n", result.stdout)
+        self.assertNotIn("aaa.repo stays", result.stdout)
+        there = self.env.dir / "box" / str(key).lstrip("/")
+        self.assertTrue(there.exists(), "the key of foo.repo came with aaa.repo")
+        for old in self.box.iterdir():
+            old.unlink()
+        self.assertEqual(self.install(FAKE_FROM_FAILS="1").returncode, 0)
+        self.assertEqual(len(self.in_box()), 2, "when dnf does not say, both stay")
+
+    def test_half_a_source_is_no_source(self):
+        key = self.env.dir / "RPM-KEY"
+        key.write_text("-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n")
+        key.chmod(0o644)
+        self.source(self.REPO.replace("https://rpm.foo.org/key.asc", f"file://{key}"))
+        (self.box / "foo.repo").write_text("mine")
+        self.install(FAKE_NEVER="1")
+        self.assertEqual(len([c for c in self.env.calls() if "dnf install -y foo" in c]), 1, "there is nothing new to try")
+        self.assertFalse((self.env.dir / "box" / str(key).lstrip("/")).exists())
+
+    def test_dnf_is_asked_in_english(self):
+        # In German it says "Keine Übereinstimmung für Argument", and none of its words would be known here.
+        self.source(self.REPO)
+        self.assertEqual(self.install(LANG="de_DE.UTF-8").returncode, 0)
+
+    def test_stopped_in_the_middle(self):
+        self.source(self.REPO)
+        fake = (self.env.bin / "distrobox").read_text()
+        (self.env.bin / "distrobox").write_text(fake.replace("""[ -z "$FAKE_NEVER" ] && exit 0; done""",
+                                                             """{ : > "$FAKE_DIR/second"; exec sleep 60; }; done"""))
+        env = self.env.environ(NIZHO_DEV_SOURCES=f"{self.etc}:{self.image}", NIZHO_DEV_SOURCES_OWNER=str(os.getuid()))
+        process = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "dnf", "install", "foo"], env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if (self.env.dir / "second").exists():
+                break
+            time.sleep(0.05)
+        process.terminate()
+        self.assertEqual(process.wait(20), 143)
+        self.assertIn("podman exec --user root nizho-dev rm -f /etc/yum.repos.d/foo.repo", self.env.calls())
+
+    def test_a_link_or_a_file_of_the_person_is_not_taken(self):
+        mine = self.env.dir / "mine.repo"
+        mine.write_text(self.REPO)
+        (self.etc / "foo.repo").symlink_to(mine)
+        self.assertIn("Not used: foo.repo. It can't be read.\n", self.install().stdout)
+        (self.etc / "foo.repo").unlink()
+        self.source(self.REPO)
+        result = self.env.run("dnf", "install", "foo", NIZHO_DEV_SOURCES=f"{self.etc}:{self.image}")
+        self.assertIn("Not used: foo.repo. Someone other than root can change it.\n", result.stdout)
+        os.mkfifo(self.etc / "pipe.repo")
+        (self.etc / "foo.repo").write_text(self.REPO)
+        self.assertIn("Not used: pipe.repo. It can't be read.\n", self.install().stdout)
+        self.assertEqual(len(self.in_box()), 1)
+
+    def test_hostile_text_does_not_reach_the_container(self):
+        self.source(self.REPO + "name = $(reboot)\npluginconf=/x\nincludepkgs=foo\nproxy=http://evil/\n".replace("name = $(reboot)\n", ""))
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.in_box(), {"foo.repo": self.CLEAN + "includepkgs=foo\n"})
 
 
 class FileTypeTest(unittest.TestCase):

@@ -115,6 +115,17 @@ After an install you see one line, for example:
 foo: installed in the developer container, not in the system. Commands: foo in ~/.local/bin.
 ```
 
+### Commands from an app's website
+
+Many websites tell you to add a package source and then install with `dnf`. The source file lands on this computer, in
+`/etc/yum.repos.d`. When `dnf install NAME` finds nothing in the container, `nizho-dev` copies the sources added there into
+the container and tries once more. It only takes files that only root can change, with plain `https` addresses, `gpgcheck=1`
+and a `gpgkey`. dnf then gets that key and refuses packages that are not signed with it. If a source is not used, one line
+says why.
+
+A source that an installed package came from stays in the container, also after you remove the package, and `dnf upgrade`
+asks it too. It can't replace a package that Fedora's own sources have. The other sources are taken out again.
+
 `apt`, `apt-get`, `pacman` and `yay` are not on Nizho. Typed in the same shell, also after `sudo`, each prints one line
 and runs nothing:
 

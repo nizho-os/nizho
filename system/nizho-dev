@@ -31,10 +31,12 @@ replaces the user id for the root check; NIZHO_DEV_CONTAINER_MARKS (paths separa
 that mean "inside a container"; NIZHO_DEV_FREE_BYTES replaces the free-space reading; NIZHO_DEV_MIN_FREE_BYTES
 replaces the space needed; NIZHO_DEV_PKEXEC, NIZHO_DEV_RPMOSTREE and NIZHO_DEV_SYSTEMCTL name those programs;
 NIZHO_DEV_DB_WAIT is how many seconds `database start` waits for an answer; NIZHO_DEV_DB_PORTS is a folder with one file
-for each port that answers; NIZHO_DEV_CGROUP replaces /proc/self/cgroup.
+for each port that answers; NIZHO_DEV_CGROUP replaces /proc/self/cgroup; NIZHO_DEV_SOURCES is "DIR:DIR", the package
+sources of the computer and those of its image, and NIZHO_DEV_SOURCES_OWNER the user id that must own them.
 """
 import argparse
 import base64
+import configparser
 import fcntl
 import json
 import os
@@ -43,6 +45,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -157,6 +160,8 @@ SAYS_NO_NETWORK = re.compile(r"curl(?: error)?:? \((5|6|7|28)\)|Could not resolv
 # dnf got as far as this, so a mirror that did not answer before it was not the reason.
 SAYS_OTHER = re.compile(r"No match for argument|Failed to resolve the transaction|Transaction failed")
 SAYS_SIGNATURE = "Signature verification failed"
+# The address of a server that can be shown to a person as it is: no name or password in front, no variable in the server's name.
+WEB = re.compile(r"https://([A-Za-z0-9][A-Za-z0-9.-]*)(?::[0-9]+)?(/[!-~]*)?")
 
 ADD_VERBS = frozenset({"install", "in", "reinstall", "localinstall"})
 GROUP_VERBS = frozenset({"group"})
@@ -207,6 +212,20 @@ TEXT = {
     "bad_name": "{item} is not a plain package name or a .rpm file.",
     "bad_file": "{item} is not a .rpm file that can be read.",
     "signature": "Nothing was installed: the signature of a package could not be confirmed.",
+    "source_try": "Trying the package source {file} of this computer ({host}).",
+    "source_no": "Not used: {file}. {why}",
+    "source_kept": "The package source {file} stays in the developer container, for updates.",
+    "source_unread": "It can't be read.",
+    "source_owner": "Someone other than root can change it.",
+    "source_taken": "The name {name} in it is already in use.",
+    "source_off": "It is turned off.",
+    "source_unsigned": "It does not ask for signed packages.",
+    "source_server": "It turns off the check of the server's certificate.",
+    "source_none": "It names no server.",
+    "source_address": "It has an address that isn't a plain https address.",
+    "source_no_key": "It names no key for its packages.",
+    "source_key": "Its key can't be read.",
+    "source_other": "The container already has a different {name}.",
     "dnf_option": "{option} does not work here. Nothing was changed.",
     "dnf_usage": "Say what dnf should do, for example: nizho-dev dnf install PACKAGE",
     "no_container": "There is no developer container yet. dnf install makes it.",
@@ -324,9 +343,12 @@ class Context:
         self.python_mark = self.state_file.parent / "python-in-container"
         self.storage = self.home / ".local" / "share" / "containers"
         self.os_release = Path(env.get("NIZHO_DEV_OS_RELEASE", "/usr/lib/os-release"))
+        self.sources, self.image_sources = map(Path, env.get("NIZHO_DEV_SOURCES", "/etc/yum.repos.d:/usr/etc/yum.repos.d").split(":"))
+        self.sources_owner = int(env.get("NIZHO_DEV_SOURCES_OWNER", "0"))
         self.child = None
         self.lock = None
         self.lines = []
+        self.undo = []  # files in the container that go away again if this is stopped now
 
     def image(self):
         """The container has the same Fedora release as the system; one that exists already stays as it is."""
@@ -795,6 +817,121 @@ def prepare_rpm(ctx, item, container=True):
     return target
 
 
+# -- a package source that a maker's website told the person to add to the computer: the container does not know it
+
+def root_file(ctx, path):
+    """The text of a small plain file that only root can change."""
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            info, data = os.fstat(f.fileno()), f.read(65537)
+        text = data.decode()
+    except (OSError, ValueError):
+        raise Fail(TEXT["source_unread"]) from None
+    if not stat.S_ISREG(info.st_mode) or len(data) > 65536:
+        raise Fail(TEXT["source_unread"])
+    if info.st_uid != ctx.sources_owner or info.st_mode & 0o022:
+        raise Fail(TEXT["source_owner"])
+    return text
+
+
+def read_source(ctx, path, taken):
+    """({file: its text} for the container: the keys, then the source; its names; its servers). The source is written anew from
+    the settings that are checked here, any other line stays behind. Raises Fail with the reason when it is not to be used."""
+    parser, out, files, hosts, names = configparser.RawConfigParser(delimiters=("=",), default_section=""), [], {}, [], []
+    try:
+        parser.read_string(root_file(ctx, path))
+    except (configparser.Error, ValueError):
+        raise Fail(TEXT["source_unread"]) from None
+    for name in parser.sections():
+        def turned(option, on):
+            return parser.get(name, option, fallback="").strip().lower() in (("1", "true", "yes", "on") if on else ("0", "false", "no", "off"))
+
+        def words(option):
+            return re.split(r"[\s,]+", parser.get(name, option, fallback="").strip(" \t\n,"))
+        lists = {o: words(o) for o in ("baseurl", "mirrorlist", "metalink", "gpgkey") if words(o) != [""]}
+        packages = {o: w for o, w in (("includepkgs", words("includepkgs")), ("excludepkgs", words("excludepkgs") + words("exclude"))) if any(w)}
+        key_files = [k.removeprefix("file://") for k in lists.get("gpgkey", []) if k.startswith("file:///")]
+        servers = [a for o in lists if o != "gpgkey" for a in lists[o]]
+        web = servers + [k for k in lists.get("gpgkey", []) if not k.startswith("file:///")]
+        if turned("enabled", False):
+            continue
+        for wrong, why in ((not re.fullmatch(r"[A-Za-z0-9][\w.:-]*", name, re.A), "source_unread"),
+                           (name in taken or name.lower() == "main", "source_taken"),
+                           (not turned("gpgcheck", True), "source_unsigned"),
+                           (parser.has_option(name, "sslverify") and not turned("sslverify", True), "source_server"),
+                           (not servers, "source_none"),
+                           (not all(WEB.fullmatch(a) for a in web), "source_address"),
+                           ("gpgkey" not in lists, "source_no_key"),
+                           (not all(re.fullmatch(r"[\w.+*?-]*", p, re.A) for w in packages.values() for p in w), "source_unread"),
+                           (not all(re.fullmatch(r"/[\w./+-]+", k, re.A) and os.path.realpath(k) == k for k in key_files), "source_key")):
+            if wrong:
+                raise Fail(TEXT[why].format(name=name))
+        files.update((k, root_file(ctx, k)) for k in key_files)
+        if not all("-----BEGIN PGP PUBLIC KEY BLOCK-----" in files[k] for k in key_files):
+            raise Fail(TEXT["source_key"])
+        names.append(name)
+        hosts += [WEB.fullmatch(a)[1] for a in web]
+        # A higher number than the 99 of Fedora's own sources: it can't replace a package that Fedora has.
+        out += [f"[{name}]", f"name={name}", *(f"{o}={' '.join(v)}" for o, v in lists.items()), "gpgcheck=1", "priority=100",
+                *(["repo_gpgcheck=1"] if turned("repo_gpgcheck", True) else []),
+                *(f"{o}={' '.join(filter(None, w))}" for o, w in packages.items())]
+    if not out:
+        raise Fail(TEXT["source_off"])
+    return {**files, f"/etc/yum.repos.d/{path.name}": "\n".join(out) + "\n"}, names, list(dict.fromkeys(hosts))
+
+
+# Never over a file that is there: the same text is fine, another is not. The path is an argument, the text comes on stdin.
+PUT_SCRIPT = 'umask 022; if [ -e "$1" ] || [ -L "$1" ]; then cmp -s - "$1"; else mkdir -p "${1%/*}" && cat > "$1" && echo made; fi'
+NAMES_SCRIPT = 'cd /etc/yum.repos.d && grep -H "^\\[" -- *.repo'
+
+
+def drop_files(ctx, files):
+    if files:
+        ctx.run(enter(ctx, "sudo", "-n", "rm", "-f", *files), log=False)
+    ctx.undo = [f for f in ctx.undo if f not in files]
+
+
+def take_sources(ctx):
+    """Copy the sources that were added to this computer into the container. Returns [(file name, its names, its files)] of those
+    that the container did not have; the files made there are in ctx.undo."""
+    ours = list(ctx.image_sources.glob("*.repo"))  # none: nobody can tell which are the image's
+    added = [p for p in sorted(ctx.sources.glob("*.repo")) if p.name not in {f.name for f in ours} and plain_name(p.name)] if ours else []
+    if not added:
+        return []
+    found = {(n, "") for f in ours for n in re.findall(r"^\[([^]]+)\]", f.read_text(errors="replace"), re.M)}
+    ctx.run(enter(ctx, "sh", "-c", NAMES_SCRIPT), log=False)
+    found |= {(m[2], m[1]) for m in (re.match(r"([^:]+):\[([^]]+)\]", l) for l in ctx.lines) if m}
+    taken = []
+    for path in added:
+        before = list(ctx.undo)
+        try:
+            files, names, hosts = read_source(ctx, path, {n for n, file in found if file != path.name})
+            for target, text in files.items():
+                code, _ = ctx.run(enter(ctx, "sudo", "-n", "sh", "-c", PUT_SCRIPT, "sh", target), log=False, stdin_text=text)
+                if code != 0:
+                    raise Fail(TEXT["source_other"].format(name=target))
+                ctx.undo += [target] if "made" in ctx.lines else []
+            found |= {(n, path.name) for n in names}
+            if list(files)[-1] in ctx.undo:
+                print(TEXT["source_try"].format(file=path.name, host=", ".join(hosts)), flush=True)
+                taken.append((path.name, names, list(files)))
+        except Fail as why:
+            print(TEXT["source_no"].format(file=path.name, why=why), flush=True)
+            drop_files(ctx, [f for f in ctx.undo if f not in before])
+    return taken
+
+
+def keep_used_sources(ctx, taken):
+    """Take the sources away again that no installed package came from. When dnf does not say, all stay."""
+    code, _ = ctx.run(enter(ctx, "dnf", "-q", "repoquery", "--installed", "--qf", "%{from_repo}\\n"), log=False)
+    used = [t for t in taken if code != 0 or set(t[1]) & set(ctx.lines)]
+    needed = {f for _, _, files in used for f in files}
+    drop_files(ctx, [f for f in ctx.undo if f not in needed])
+    ctx.undo = []
+    for name, _, _ in used:
+        print(TEXT["source_kept"].format(file=name), flush=True)
+
+
 def package_files(ctx, package):
     """The files of the package that provides `package` (a name like `gcc` or a provide like `cc`)."""
     code, _ = ctx.run(enter(ctx, "rpm", "-q", "--whatprovides", package, "--qf", "%{NAME}\n"), log=False)
@@ -802,6 +939,23 @@ def package_files(ctx, package):
     real = found[0] if found and plain_name(found[0]) else package
     code, _ = ctx.run(enter(ctx, "rpm", "-ql", real), log=False)
     return ctx.lines if code == 0 else []
+
+
+def install_in_container(ctx, targets, options):
+    """dnf install, and once more with the sources of this computer when dnf does not know a name."""
+    ctx.say("packages", text=TEXT["add_packages"])
+    code, _ = dnf_in_container(ctx, "install", "-y", *options, *targets)
+    if code != 0 and any("No match for argument" in line for line in ctx.lines):
+        said = ctx.lines
+        if taken := take_sources(ctx):
+            code, _ = dnf_in_container(ctx, "install", "-y", *options, *targets)
+            if code == 0:
+                return keep_used_sources(ctx, taken)
+            said = ctx.lines
+        drop_files(ctx, list(ctx.undo))  # it did not help: the container stays as it was
+        ctx.lines = said
+    if code != 0:
+        raise download_failed(ctx, TEXT["add_failed"])
 
 
 def add_packages(ctx, items, options=()):
@@ -822,10 +976,7 @@ def add_packages(ctx, items, options=()):
         else:
             raise Fail(TEXT["bad_name"].format(item=item), BAD_ARGS)
     ensure_container(ctx)
-    ctx.say("packages", text=TEXT["add_packages"])
-    code, _ = dnf_in_container(ctx, "install", "-y", *options, *targets)
-    if code != 0:
-        raise download_failed(ctx, TEXT["add_failed"])
+    install_in_container(ctx, targets, options)
     for index, name in enumerate(names):
         if name is None:
             code, _ = ctx.run(enter(ctx, "rpm", "-qp", "--qf", "%{NAME}\n", targets[index]), log=False)
@@ -1616,6 +1767,12 @@ def main(argv=None):
             # runs dnf5 but is named after the link that started it, so both names are looked for.
             try:
                 subprocess.run([ctx.podman, "exec", "--user", "root", NAME, "pkill", "-INT", "-x", "dnf5?"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if ctx.undo:
+            try:
+                subprocess.run([ctx.podman, "exec", "--user", "root", NAME, "rm", "-f", *ctx.undo],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
             except (OSError, subprocess.SubprocessError):
                 pass
