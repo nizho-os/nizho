@@ -99,9 +99,12 @@ case "$*" in
   *"repoquery --installed"*) [ -n "$FAKE_FROM_FAILS" ] && exit 1; printf '%s\\n' fedora ${FAKE_FROM-foo} ;;
   "sudo -n sh -c "*) exec sh -c "$5" sh "$box$7";;
   "sudo -n rm -f "*) shift 4; for f in "$@"; do rm -f "$box$f"; done;;
-  *"dnf install -y git-core"*) ;;
+  curl*) [ -z "$FAKE_CURL_SAYS" ] || echo "$FAKE_CURL_SAYS"
+    while [ "$1" != -o ]; do shift; done; printf '\\355\\253\\356\\333' > "$2"; exit "${FAKE_CURL:-0}";;
+  *"dnf install -y git-core"*|*"dnf install -y /"*) ;;
   *"dnf install -y"*) for f in "$box"/etc/yum.repos.d/*; do [ -e "$f" ] && [ -z "$FAKE_NEVER" ] && exit 0; done
     if [ "$LC_ALL" = C.UTF-8 ]; then echo "No match for argument: foo"; else echo "Keine Übereinstimmung für Argument: foo"; fi; exit 1;;
+  *"rpm -qp "*) echo foo;;
 esac
 """
 FAKE_PKEXEC = """#!/bin/sh
@@ -704,6 +707,51 @@ class MakersSourceTest(unittest.TestCase):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.in_box(), {"foo.repo": self.CLEAN + "includepkgs=foo\n"})
+
+    # -- an address of one package
+    def test_an_address_of_a_package(self):
+        result = self.install("https://dl.foo.org/foo%20x.rpm")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        file = self.env.home / ".cache/nizho-dev/foo_20x.rpm"
+        self.assertIn(f"distrobox enter --no-tty nizho-dev -- curl -fsSL --globoff --connect-timeout 30 --proto =https --proto-redir =https -o {file} -- "
+                      "https://dl.foo.org/foo%20x.rpm", self.env.calls())
+        self.assertIn(f"distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y {file}", self.env.calls())
+        self.assertIn("foo", self.env.state()["packages"])
+        self.assertFalse(file.exists())
+
+    def test_an_address_that_can_not_be_used(self):
+        for item in ("http://dl.foo.org/foo.rpm", "ftp://a/foo.rpm", "https://dl.foo.org/foo.exe", "https:///foo.rpm", "https://a b/foo.rpm"):
+            result = self.install(item)
+            self.assertEqual((result.returncode, result.stderr.strip()), (2, f"{item} is not the https address of a .rpm file."))
+        result = self.install("https://a[b/foo.rpm")
+        self.assertEqual((result.returncode, result.stderr.strip()), (2, "https://a[b/foo.rpm is not the https address of a .rpm file."))
+        self.assertEqual(self.install("https://dl.foo.org/foo.rpm", FAKE_CURL="22").returncode, 1)
+        self.assertFalse([c for c in self.env.calls() if "dnf install -y /" in c])
+
+
+    def test_two_addresses_with_one_file_name(self):
+        self.install("https://a.org/foo.rpm", "https://b.org/foo.rpm")
+        line = next(c for c in self.env.calls() if "dnf install -y /" in c)
+        self.assertEqual(len(set(line.split()[-2:])), 2, line)
+
+    def test_nothing_is_left_in_the_cache(self):
+        (self.env.bin / "distrobox").write_text((self.env.bin / "distrobox").read_text().replace('case "$*" in\n', 'case "$*" in\n  *"dnf install -y /"*) exit 1;;\n'))
+        self.assertEqual(self.install("https://a.org/foo.rpm").returncode, 1)
+        self.assertEqual(list((self.env.home / ".cache/nizho-dev").iterdir()), [])
+
+    def test_curl_takes_the_address_as_it_is_and_its_words_are_known(self):
+        self.assertEqual(self.install("https://a.org/foo[1-9].rpm").returncode, 0)
+        self.assertIn(" --globoff ", next(c for c in self.env.calls() if " curl " in c))
+        result = self.install("https://a.org/foo.rpm", FAKE_CURL="7", FAKE_CURL_SAYS="curl: (7) Failed to connect to a.org port 443: Connection refused")
+        self.assertEqual((result.returncode, result.stderr.strip()), (5, "The download servers could not be reached. Check the internet connection."))
+
+    def test_the_person_is_told_that_the_signature_is_not_checked(self):
+        out = self.install("https://dl.foo.org/foo.rpm").stdout
+        self.assertIn("Downloading foo.rpm from dl.foo.org.\nThe signature of foo.rpm is not checked.\n", out)
+        file = self.env.home / "bar.rpm"
+        file.write_bytes(b"\xed\xab\xee\xdb")
+        self.assertIn("The signature of bar.rpm is not checked.\n", self.install(str(file)).stdout)
+        self.assertNotIn("signature", self.install("foo").stdout)
 
 
 class FileTypeTest(unittest.TestCase):

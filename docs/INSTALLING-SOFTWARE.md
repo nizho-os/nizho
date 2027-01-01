@@ -42,7 +42,7 @@ Add `--progress` to `setup`, `lang`, `add`, `remove`, `update` and `vscode` to g
 standard output. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 you said no, 4 not enough disk space, 5 the download
 servers could not be reached, 143 stopped.
 
-`add` accepts plain package names, names starting with `@` for a group, and `.rpm` files. A `.rpm` outside
+`add` accepts plain package names, names starting with `@` for a group, `.rpm` files and the `https` address of one. A `.rpm` outside
 your home folder is copied to `~/.cache/nizho-dev` first. Names with other characters are refused.
 
 ### Languages
@@ -125,6 +125,8 @@ says why.
 
 A source that an installed package came from stays in the container, also after you remove the package, and `dnf upgrade`
 asks it too. It can't replace a package that Fedora's own sources have. The other sources are taken out again.
+
+A `.rpm` file, from an address or from your folders, is installed without a check of its signature. A line says so.
 
 `apt`, `apt-get`, `pacman` and `yay` are not on Nizho. Typed in the same shell, also after `sudo`, each prints one line
 and runs nothing:

@@ -50,6 +50,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 NAME = "nizho-dev"
 IMAGE = "registry.fedoraproject.org/fedora-toolbox:"    # and the Fedora release of the system
@@ -211,6 +212,9 @@ TEXT = {
     "update_failed": "Could not update the developer container. Check the network and free disk space.",
     "bad_name": "{item} is not a plain package name or a .rpm file.",
     "bad_file": "{item} is not a .rpm file that can be read.",
+    "bad_address": "{item} is not the https address of a .rpm file.",
+    "downloading": "Downloading {file} from {host}.",
+    "unchecked": "The signature of {file} is not checked.",
     "signature": "Nothing was installed: the signature of a package could not be confirmed.",
     "source_try": "Trying the package source {file} of this computer ({host}).",
     "source_no": "Not used: {file}. {why}",
@@ -932,6 +936,22 @@ def keep_used_sources(ctx, taken):
         print(TEXT["source_kept"].format(file=name), flush=True)
 
 
+def fetch_rpm(ctx, address, others):
+    """Download a package into the cache with the container's curl. dnf takes an address too, but does not say which package it was."""
+    name = re.sub(r"[^\w.+-]", "_", urlsplit(address).path.rsplit("/", 1)[1])
+    target = ctx.home / ".cache" / NAME / name
+    while str(target) in others:
+        target = target.with_name(f"2-{target.name}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    print(TEXT["downloading"].format(file=name, host=WEB.fullmatch(address)[1]), flush=True)
+    code, _ = ctx.run(enter(ctx, "curl", "-fsSL", "--globoff", "--connect-timeout", "30", "--proto", "=https", "--proto-redir", "=https",
+                            "-o", str(target), "--", address))
+    if code != 0 or not is_rpm(target):
+        target.unlink(missing_ok=True)
+        raise download_failed(ctx, TEXT["add_failed"])
+    return target
+
+
 def package_files(ctx, package):
     """The files of the package that provides `package` (a name like `gcc` or a provide like `cc`)."""
     code, _ = ctx.run(enter(ctx, "rpm", "-q", "--whatprovides", package, "--qf", "%{NAME}\n"), log=False)
@@ -944,6 +964,9 @@ def package_files(ctx, package):
 def install_in_container(ctx, targets, options):
     """dnf install, and once more with the sources of this computer when dnf does not know a name."""
     ctx.say("packages", text=TEXT["add_packages"])
+    for target in targets:
+        if "/" in target:
+            print(TEXT["unchecked"].format(file=os.path.basename(target)), flush=True)
     code, _ = dnf_in_container(ctx, "install", "-y", *options, *targets)
     if code != 0 and any("No match for argument" in line for line in ctx.lines):
         said = ctx.lines
@@ -967,6 +990,11 @@ def add_packages(ctx, items, options=()):
         if item.startswith("@") and plain_name(item[1:]):
             targets.append(item)
             names.append(False)  # a group: installed as is, nothing to export or track
+        elif "://" in item:
+            if not WEB.fullmatch(item) or not urlsplit(item).path.lower().endswith(".rpm"):
+                raise Fail(TEXT["bad_address"].format(item=item), BAD_ARGS)
+            targets.append(item)
+            names.append(None)
         elif item.lower().endswith(".rpm") or "/" in item:
             targets.append(str(prepare_rpm(ctx, item)))
             names.append(None)
@@ -976,14 +1004,23 @@ def add_packages(ctx, items, options=()):
         else:
             raise Fail(TEXT["bad_name"].format(item=item), BAD_ARGS)
     ensure_container(ctx)
-    install_in_container(ctx, targets, options)
-    for index, name in enumerate(names):
-        if name is None:
-            code, _ = ctx.run(enter(ctx, "rpm", "-qp", "--qf", "%{NAME}\n", targets[index]), log=False)
-            found = [l.strip() for l in ctx.lines if l.strip()]
-            if code != 0 or not found or not plain_name(found[-1]):
-                raise Fail(TEXT["add_failed"])
-            names[index] = found[-1]
+    fetched = []
+    try:
+        for index, target in enumerate(targets):
+            if "://" in target:
+                fetched.append(fetch_rpm(ctx, target, targets))
+                targets[index] = str(fetched[-1])
+        install_in_container(ctx, targets, options)
+        for index, name in enumerate(names):
+            if name is None:
+                code, _ = ctx.run(enter(ctx, "rpm", "-qp", "--qf", "%{NAME}\n", targets[index]), log=False)
+                found = [l.strip() for l in ctx.lines if l.strip()]
+                if code != 0 or not found or not plain_name(found[-1]):
+                    raise Fail(TEXT["add_failed"])
+                names[index] = found[-1]
+    finally:
+        for file in fetched:
+            file.unlink(missing_ok=True)
     ctx.say("export")
     result = {}
     state = ctx.read_state()
