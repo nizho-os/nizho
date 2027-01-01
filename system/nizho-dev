@@ -34,6 +34,7 @@ NIZHO_DEV_DB_WAIT is how many seconds `database start` waits for an answer; NIZH
 for each port that answers; NIZHO_DEV_CGROUP replaces /proc/self/cgroup.
 """
 import argparse
+import base64
 import fcntl
 import json
 import os
@@ -122,6 +123,22 @@ HOST_DOCKER = """#!/bin/sh
 # made by nizho-dev: docker is answered by podman
 exec podman "$@"
 """
+
+# distrobox downloads a host-spawn of its own from GitHub, without a checksum, unless `host-spawn --version` says v1.6.0 or
+# newer. Fedora's package is new enough but says "HEAD". This goes in front of it, before distrobox looks.
+# In base64: distrobox passes the hook through two evals, so it may hold no quote, $ or backslash.
+HOST_SPAWN = """#!/bin/sh
+# made by nizho-dev: Fedora's host-spawn, with a version that distrobox understands
+[ "$1" = --version ] && exec echo v1.6.2
+exec /usr/bin/host-spawn "$@"
+"""
+HOST_SPAWN_HOOK = ("mkdir -p /usr/local/bin; echo " + base64.b64encode(HOST_SPAWN.encode()).decode()
+                   + " | base64 -d > /usr/local/bin/host-spawn; chmod 755 /usr/local/bin/host-spawn")
+
+# What every container has: git, host-spawn, and the three libraries that kitty and other programs with GLFW open themselves
+# without asking for them in their package. Without them kitty ends before it shows a window.
+BASE_PACKAGES = ["git-core", "host-spawn", "libwayland-cursor", "libwayland-egl", "libglvnd-egl"]
+BASE = 2  # raise it when HOST_SPAWN_HOOK or BASE_PACKAGES change: containers with a lower number in the state get them too
 
 # What podman and dnf say when a download fails. Only their own words decide, nothing is guessed.
 SAYS_NO_SPACE = re.compile(r"No space left on device|more space (needed )?on the ")
@@ -413,6 +430,7 @@ class Context:
         state["containers"] = data.get("containers") is True
         # Packages added to the system image itself (written by system-add, a later step).
         state["system"] = [x for x in data.get("system", []) if isinstance(x, str)]
+        state["base"] = data["base"] if isinstance(data.get("base"), int) else 1
         for key in ("commands", "packages"):
             value = data.get(key)
             if isinstance(value, dict):
@@ -436,7 +454,7 @@ class Context:
 
 
 def empty_state():
-    return {"languages": [], "vscode": False, "containers": False, "commands": {}, "packages": {}, "system": []}
+    return {"languages": [], "vscode": False, "containers": False, "commands": {}, "packages": {}, "system": [], "base": 0}
 
 
 def package_name(item):
@@ -592,8 +610,9 @@ def dnf_in_container(ctx, *args):
 
 
 def ensure_container(ctx):
-    """Make the container if it is missing. One without a state file was cut off in the middle of `setup`: finish it."""
-    if not (ctx.container_exists() and ctx.state_file.exists()):
+    """Make the container if it is missing. One without a state file was cut off in the middle of `setup`: finish it.
+    One that an earlier nizho-dev made gets what it lacks."""
+    if not (ctx.container_exists() and ctx.state_file.exists() and ctx.read_state()["base"] >= BASE):
         cmd_setup(ctx, argparse.Namespace(quiet=True))
 
 
@@ -602,7 +621,8 @@ def ensure_container(ctx):
 def cmd_setup(ctx, args):
     refuse_root_or_container(ctx)
     exists = ctx.container_exists()
-    if exists and ctx.state_file.exists():
+    older = exists and ctx.state_file.exists()
+    if older and ctx.read_state()["base"] >= BASE:
         if not getattr(args, "quiet", False):
             ctx.say("done", "already")
         return OK
@@ -614,7 +634,8 @@ def cmd_setup(ctx, args):
         if have < ctx.min_free:
             raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)), NO_SPACE)
         ctx.say("image")
-        code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", "--name", NAME, "--image", ctx.image()])
+        code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", "--name", NAME, "--image", ctx.image(),
+                           "--additional-packages", "host-spawn", "--pre-init-hooks", HOST_SPAWN_HOOK])
         if code != 0:
             raise download_failed(ctx, TEXT["create_failed"])
         ctx.say("create")
@@ -624,11 +645,16 @@ def cmd_setup(ctx, args):
         state = empty_state()
         state["system"] = system
         ctx.say("create", text=TEXT["first_start"])
+    else:
+        ctx.run(enter(ctx, "sudo", "-n", "sh", "-c", HOST_SPAWN_HOOK), log=False)
     ctx.say("packages")
-    code, _ = dnf_in_container(ctx, "install", "-y", "git-core")
+    code, _ = dnf_in_container(ctx, "install", "-y", *BASE_PACKAGES)
     if code != 0:
-        raise download_failed(ctx, TEXT["packages_failed"])
+        if older and getattr(args, "quiet", False):
+            return OK  # it works as before, and the next command tries again: removing a package must not need the internet
+        raise download_failed(ctx, TEXT["update_failed" if older else "packages_failed"])
     ctx.say("export")
+    state["base"] = BASE
     state["commands"]["base"] = ["git"] if export_bin(ctx, "git") else []
     ctx.write_state(state)
     if not getattr(args, "quiet", False):

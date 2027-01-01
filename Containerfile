@@ -1547,6 +1547,13 @@ RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwrepor
 # Fail the build if the file is there and the setting did not land.
 # Crash dumps: does systemd read our limits?
 RUN --mount=type=bind,source=system/build,target=/tmp/part sh /tmp/part/nizho-part try crash-limits -- bash /tmp/part/fedora-changes crash-limits
+# distrobox downloads host-spawn from GitHub, with no checksum, when it asks for a newer one than nizho-dev's wrapper says it is.
+# If this warns: look at what the newer one is needed for, then raise the version in HOST_SPAWN (system/nizho-dev) and BASE.
+RUN asked=$(sed -n 's/^host_spawn_version="\(.*\)"$/\1/p' /usr/bin/distrobox-host-exec) && \
+    says=$(sed -n 's/.* = --version \] && exec echo //p' /usr/bin/nizho-dev) && \
+    echo "host-spawn: distrobox asks for $asked, nizho-dev says $says" && \
+    { { [ -n "$asked" ] && [ -n "$says" ] && [ "$(printf '%s\n%s\n' "$asked" "$says" | sort -V | head -n 1)" = "$asked" ]; } || \
+      echo "::warning::distrobox may download its own host-spawn from GitHub: see HOST_SPAWN in system/nizho-dev"; }
 # DHCP without the computer's name: NetworkManager reads both values, and no file in /etc turns them back on.
 RUN NetworkManager --print-config > /tmp/nm.conf && \
     grep -qx 'ipv4.dhcp-send-hostname=0' /tmp/nm.conf && grep -qx 'ipv6.dhcp-send-hostname=0' /tmp/nm.conf && \

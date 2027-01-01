@@ -12,6 +12,7 @@ import json
 import os
 import pty
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -27,7 +28,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "system" / "nizho-dev"
 
 CREATE = ["distrobox", "create", "--yes", "--no-entry", "--name", "nizho-dev",
-          "--image", "registry.fedoraproject.org/fedora-toolbox:44"]
+          "--image", "registry.fedoraproject.org/fedora-toolbox:44", "--additional-packages", "host-spawn", "--pre-init-hooks",
+          "mkdir -p /usr/local/bin; echo "
+          "IyEvYmluL3NoCiMgbWFkZSBieSBuaXpoby1kZXY6IEZlZG9yYSdzIGhvc3Qtc3Bhd24sIHdpdGggYSB2ZXJzaW9uIHRoYXQgZGlzdHJvYm94IHVuZGVyc3Rhb"
+          "mRzClsgIiQxIiA9IC0tdmVyc2lvbiBdICYmIGV4ZWMgZWNobyB2MS42LjIKZXhlYyAvdXNyL2Jpbi9ob3N0LXNwYXduICIkQCIK"
+          " | base64 -d > /usr/local/bin/host-spawn; chmod 755 /usr/local/bin/host-spawn"]
 
 # The fakes use shell built-ins (and `sleep` for the hang test). FAKE_FAIL names the distrobox verb that should fail.
 FAKE_DISTROBOX = """#!/bin/sh
@@ -116,6 +121,9 @@ exit "${FAKE_SYSTEMCTL_EXIT:-0}"
 
 
 NO_SYSTEM = {"packages": [], "after_restart": [], "source": "record"}
+
+
+BASE = "git-core host-spawn libwayland-cursor libwayland-egl libglvnd-egl"
 
 
 class Env:
@@ -207,11 +215,11 @@ class SetupTest(unittest.TestCase):
                 env = Env(self)
                 (env.dir / "os-release").write_text(text)
                 self.assertEqual(env.run("setup").returncode, 0)
-                self.assertIn(" ".join(CREATE)[:-2] + want, env.calls())
+                self.assertIn(" ".join(CREATE).replace("fedora-toolbox:44", "fedora-toolbox:" + want), env.calls())
 
     def test_installs_git_inside_the_container_only(self):
         self.env.run("setup")
-        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y git-core", self.env.calls())
+        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y " + BASE, self.env.calls())
         # The only sudo is inside the container; nothing ran sudo on the host.
         for call in self.env.calls():
             self.assertTrue(call.startswith(("distrobox", "podman")), call)
@@ -282,6 +290,37 @@ class SetupTest(unittest.TestCase):
         self.assertIn("distrobox is missing", result.stderr)
 
 
+class HostSpawnTest(unittest.TestCase):
+    """distrobox gets its own host-spawn from GitHub unless `host-spawn --version` is new enough by `sort -V`."""
+
+    def test_the_hook_passes_both_evals_of_distrobox_and_satisfies_its_check(self):
+        hook = CREATE[-1]
+        self.assertNotRegex(hook, r"""["'$`\\\\]""")
+        with tempfile.TemporaryDirectory() as folder:
+            there = hook.replace("/usr/local/bin", folder)
+            # distrobox-create prints --pre-init-hooks "HOOK" into a command it evals; distrobox-init evals what it got.
+            subprocess.run(["sh", "-ec", """h=$1; eval "set -- \\"$h\\""; eval $1""", "sh", there], check=True)
+            script = Path(folder, "host-spawn")
+            said = subprocess.run([script, "--version"], capture_output=True, text=True).stdout
+            self.assertEqual(subprocess.run(["sort", "-V"], input=f"v1.6.0\n{said}", capture_output=True, text=True).stdout.split()[0], "v1.6.0")
+            self.assertIn('exec /usr/bin/host-spawn "$@"', script.read_text())
+
+
+    def test_the_image_build_warns_when_distrobox_asks_for_a_newer_one(self):
+        image = (ROOT / "Containerfile").read_text()
+        check = re.search(r"^RUN (asked=.*?[^\\])$", image, re.M | re.S)[1].replace("/usr/bin/nizho-dev", shlex.quote(str(SCRIPT)))
+        self.assertGreater(image.index("RUN asked="), image.index("\nCOPY --from=files / /"), "nizho-dev is not in the image before that")
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, "distrobox-host-exec")
+            for line, warns in (('host_spawn_version="v1.6.0"', False), ('host_spawn_version="v1.6.2"', False),
+                                ('host_spawn_version="v1.6.10"', True), ('host_spawn_version="v2.0.0"', True), ("something else", True)):
+                file.write_text(f"#!/bin/sh\n{line}\n")
+                with self.subTest(line):
+                    result = subprocess.run(["sh", "-c", check.replace("/usr/bin/distrobox-host-exec", str(file))], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, "no part of ours stops the build: " + result.stdout + result.stderr)
+                    self.assertEqual("::warning::" in result.stdout, warns, result.stdout)
+
+
 class ReasonTest(unittest.TestCase):
     """Exit codes and last lines that App Library shows."""
     DNF = (">>> Curl error (6): Could not resolve hostname for https://mirrors.fedoraproject.org/metalink?repo=fedora-44&arch=x86_64 "
@@ -329,6 +368,42 @@ class ReasonTest(unittest.TestCase):
                    FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y foo", FAKE_SAYS=said)
 
 
+class OlderContainerTest(unittest.TestCase):
+    """A container that an earlier nizho-dev made: distrobox put GitHub's host-spawn there, and the libraries are missing."""
+
+    def setUp(self):
+        self.env = Env(self)
+        self.env.run("setup")
+        state = self.env.state()
+        self.assertEqual(state.pop("base"), 2)
+        state["packages"] = {"foo": {"commands": [], "apps": []}}
+        self.file = self.env.home / ".local/state/nizho-dev/state.json"
+        self.file.write_text(json.dumps(state))
+        self.env.log.write_text("")
+
+    def test_the_next_command_repairs_it_once(self):
+        self.assertEqual(self.env.run("add", "bar").returncode, 0)
+        calls = self.env.calls()
+        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n sh -c " + CREATE[-1], calls)
+        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y " + BASE, calls)
+        self.assertFalse([c for c in calls if " create " in c])
+        self.assertEqual(sorted(self.env.state()["packages"]), ["bar", "foo"])
+        self.env.log.write_text("")
+        self.env.run("add", "baz")
+        self.assertFalse([c for c in self.env.calls() if "host-spawn" in c])
+
+    def test_removing_works_without_the_internet(self):
+        result = self.env.run("remove", "foo", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.env.state()["packages"], {})
+        self.assertLess(self.env.state()["base"], 2)
+
+    def test_setup_that_fails_does_not_say_that_git_is_missing(self):
+        result = self.env.run("setup", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install")
+        self.assertEqual((result.returncode, result.stderr.strip()),
+                         (1, "Could not update the developer container. Check the network and free disk space."))
+
+
 class FreshContainerTest(unittest.TestCase):
     def setUp(self):
         self.env = Env(self)
@@ -354,7 +429,7 @@ class FreshContainerTest(unittest.TestCase):
         self.assertEqual(self.env.run("setup", FAKE_FAIL="enter").returncode, 1)  # made, but no network for git
         self.assertEqual(json.loads(self.env.run("status", "--json").stdout)["container"], "present")
         self.assertEqual(self.env.run("lang", "go").returncode, 0)
-        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y git-core", self.env.calls()[-40:])
+        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y " + BASE, self.env.calls()[-40:])
         self.assertEqual(self.env.state()["commands"]["base"], ["git"])
         self.assertEqual(len([c for c in self.env.calls() if c.startswith("distrobox create")]), 1)
 

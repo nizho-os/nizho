@@ -26,7 +26,7 @@ packages you add, can read and change what your account can.
 
 | Command | What it does |
 | --- | --- |
-| `nizho-dev setup` | Makes the container if it is missing and installs `git-core` in it. |
+| `nizho-dev setup` | Makes the container if it is missing and installs `git-core`, `host-spawn` and three small graphics libraries in it. |
 | `nizho-dev status --json` | Prints whether the container is there, the languages, VS Code and the exported commands. |
 | `nizho-dev lang KEY` | Installs a language, see the table below. |
 | `nizho-dev add PKG\|FILE.rpm...` | Installs packages or `.rpm` files into the container. |
