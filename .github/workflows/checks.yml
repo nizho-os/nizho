@@ -148,6 +148,7 @@ on:
       - "desktop/nizho-crest/**"
       - "scripts/test-crest-shared.py"
       - "scripts/test-window-icons.py"
+      - "scripts/test-app-icons.py"
       - "system/nizho-crest-switch"
       - "system/nizho-crest-timer"
       - "system/systemd/nizho-crest.service"
@@ -490,6 +491,7 @@ on:
       - "desktop/nizho-crest/**"
       - "scripts/test-crest-shared.py"
       - "scripts/test-window-icons.py"
+      - "scripts/test-app-icons.py"
       - "system/nizho-crest-switch"
       - "system/nizho-crest-timer"
       - "system/systemd/nizho-crest.service"
@@ -726,6 +728,8 @@ jobs:
         run: python3 -I scripts/test-crest-cover.py
       - name: The buttons of GTK windows are a line, a square and a cross
         run: python3 -I scripts/test-window-icons.py
+      - name: Test the app icons, and that none covers others by its name
+        run: python3 -I scripts/test-app-icons.py
       - name: Test that old dock pins are renamed so one app shows one icon
         run: python3 -I scripts/test-dock-start.py
       - name: Check that the desktop's QML is compiled into the image, last
