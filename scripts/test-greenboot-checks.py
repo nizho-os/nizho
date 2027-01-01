@@ -47,7 +47,7 @@ echo 'boot_success=0'
 
 
 class GreenbootChecksTest(unittest.TestCase):
-    def run_check(self, script, states="active", cards=("card1",), connectors=None, no_systemctl=False, **settings):
+    def run_check(self, script, states="active", cards=("card1",), connectors=None, no_systemctl=False, cmdline="rw quiet", **settings):
         with tempfile.TemporaryDirectory(prefix="nizho-greenboot-test-") as tmp:
             root = Path(tmp)
             bin_dir = root / "bin"
@@ -60,7 +60,7 @@ class GreenbootChecksTest(unittest.TestCase):
                 p.write_text("#!/bin/sh\n" + body)
                 p.chmod(0o755)
             # Only these host tools are reachable, so no check can ask the host's systemctl.
-            for tool in ("sh", "bash", "sed", "wc", "grep", "timeout"):
+            for tool in ("sh", "bash", "sed", "wc", "grep", "timeout", "cat"):
                 (bin_dir / tool).symlink_to(shutil.which(tool))
             drm = root / "sys" / "class" / "drm"
             drm.mkdir(parents=True)
@@ -71,10 +71,11 @@ class GreenbootChecksTest(unittest.TestCase):
                 (drm / name / "status").write_text(status + "\n")
             (root / "states").write_text("\n".join(states.split()) + "\n")
             (root / "log").touch()
+            (root / "cmdline").write_text(cmdline + "\n")
             env = {k: v for k, v in os.environ.items() if not k.startswith(("TEST_", "NIZHO_"))}
             env.update(PATH=str(bin_dir), TEST_LOG=str(root / "log"), TEST_STATES=str(root / "states"),
                        NIZHO_GREENBOOT_HELPER=str(HELPER), NIZHO_GREENBOOT_SYSFS=str(root / "sys"),
-                       NIZHO_GREENBOOT_WAIT="6", NIZHO_GREENBOOT_STEP="1", NIZHO_GREENBOOT_SETTLE="1")
+                       NIZHO_GREENBOOT_CMDLINE=str(root / "cmdline"), NIZHO_GREENBOOT_WAIT="6", NIZHO_GREENBOOT_STEP="1", NIZHO_GREENBOOT_SETTLE="1")
             env.update({(k if k.startswith("NIZHO_") else "TEST_" + k): str(v) for k, v in settings.items()})
             r = subprocess.run([shutil.which("bash"), "-C", str(script)], env=env, capture_output=True, text=True, timeout=20)
             return r, (root / "log").read_text().splitlines()
@@ -128,6 +129,13 @@ class GreenbootChecksTest(unittest.TestCase):
         r, calls = self.run_check(LOGIN, states="failed", TARGET="multi-user.target")
         self.assertEqual(r.returncode, 0)
         self.assertNotIn("systemctl is-active sddm.service", calls)
+
+    def test_a_start_with_basic_graphics_does_not_count_against_the_version(self):
+        r, calls = self.run_check(LOGIN, states="failed", cmdline="BOOT_IMAGE=(hd0,gpt2)/k nomodeset rw quiet")
+        self.assertEqual((r.returncode, calls), (0, []))
+        self.assertIn("basic graphics", r.stdout)
+        r, _ = self.run_check(LOGIN, states="failed", cmdline="rw i915.nomodeset=1 note=nomodeset")
+        self.assertEqual(r.returncode, 1, "only the option itself")
 
     def test_headless_machine_without_a_graphics_device_is_not_checked(self):
         r, calls = self.run_check(LOGIN, states="failed", cards=())
