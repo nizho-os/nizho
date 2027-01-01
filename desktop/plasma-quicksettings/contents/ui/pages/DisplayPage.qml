@@ -89,22 +89,20 @@ Page {
     ListRow {
         objectName: "night"
         t: page.t
-        pressable: !!page.src && !page.src.nightOn
         iconName: "moon"
         title: i18n("Night light")
-        detail: !page.src ? i18n("Unavailable")
-              : !page.src.nightOn ? i18n("Not turned on. Opens Settings.")
+        detail: !page.src || !page.src.nightThere ? i18n("Unavailable")
+              : page.src.nightFailed ? i18n("Could not switch")
+              : !page.src.nightOn ? i18n("Off")
               : page.src.nightPaused ? i18n("Paused")
               : page.src.nightWarming ? i18n("Warmer colours now") : i18n("On. Starts on its schedule.")
-        onClicked: page.requested("nightlight")
         MenuSwitch {
             objectName: "nightSwitch"
             t: page.t
-            visible: !!page.src && page.src.nightOn
-            on: !!page.src && !page.src.nightPaused
+            visible: !!page.src && page.src.nightThere
+            on: !!page.src && page.src.nightOn
             label: i18n("Night light")
-            onClicked: page.src.pauseNight()
+            onClicked: page.src.switchNight()
         }
-        Icon { visible: !!page.src && !page.src.nightOn; name: "caret-right"; size: 16; color: page.t.lo }
     }
 }

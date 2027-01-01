@@ -2,7 +2,7 @@
 //
 // plasma-api: org.kde.plasma.private.brightnesscontrolplugin ScreenBrightnessControl displays setBrightness isSilent
 // plasma-api: org.kde.plasma.private.brightnesscontrolplugin KeyboardBrightnessControl isBrightnessAvailable brightness brightnessMax isSilent
-// plasma-api: org.kde.plasma.private.brightnesscontrolplugin NightLightInhibitor inhibited toggleInhibition
+// plasma-api: org.kde.plasma.private.brightnesscontrolplugin NightLightInhibitor inhibited
 // plasma-api-strings: org.kde.plasma.private.brightnesscontrolplugin displayName label isInternal brightness maxBrightness
 // plasma-api: org.kde.plasma.workspace.dbus Properties properties updateAll
 // plasma-api-lib: org.kde.plasma.workspace.dbus libKF6ConfigCore.so
@@ -12,13 +12,16 @@
 import QtQuick
 import org.kde.plasma.private.brightnesscontrolplugin
 import org.kde.plasma.workspace.dbus as DBus
+import org.nizho.widgets as Widgets
 
 QtObject {
     id: screens
 
     property QtObject control: ScreenBrightnessControl { isSilent: true }
     property QtObject keys: KeyboardBrightnessControl { isSilent: true }
-    // KWin itself knows whether Night Light is set up and whether it is warming the screen right now.
+    // The same switch as on the desktop widget and in Settings: on for good, the first time from 8 pm to 6 am.
+    property QtObject nightLight: Widgets.NightLightData {}
+    // KWin itself knows whether it is warming the screen right now.
     property QtObject night: DBus.Properties {
         busType: DBus.BusType.Session
         service: "org.kde.KWin.NightLight"; path: "/org/kde/KWin/NightLight"; iface: "org.kde.KWin.NightLight"
@@ -27,7 +30,9 @@ QtObject {
 
     readonly property var displays: control.displays
     readonly property bool hasKeyLight: keys.isBrightnessAvailable && keys.brightnessMax > 0
-    readonly property bool nightOn: String(night.properties.enabled) === "true"
+    readonly property bool nightThere: nightLight.state.available
+    readonly property bool nightOn: nightLight.state.on
+    readonly property bool nightFailed: nightLight.state.failed
     readonly property bool nightWarming: String(night.properties.running) === "true"
     readonly property bool nightPaused: NightLightInhibitor.inhibited
 
@@ -39,5 +44,5 @@ QtObject {
         if (model.maxBrightness > 0) control.setBrightness(model.displayName, Math.round(value * model.maxBrightness / 100))
     }
     function setKeyLight(value) { keys.brightness = value }
-    function pauseNight() { NightLightInhibitor.toggleInhibition() }
+    function switchNight() { nightLight.toggle() }
 }

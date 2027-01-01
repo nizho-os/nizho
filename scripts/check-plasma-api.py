@@ -27,9 +27,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BACKEND = ROOT / "desktop" / "plasma-quicksettings" / "contents" / "ui" / "backend"
-# Imports an adapter needs no list for: Qt itself, Kirigami (a public framework with a stable API), and the
-# engines the desktop runs programs and reads devices with.
-PLAIN = ("QtQuick", "QtQml", "org.kde.kirigami", "org.kde.plasma.plasma5support")
+# Imports an adapter needs no list for: Qt itself, Kirigami (a public framework with a stable API), the
+# engines the desktop runs programs and reads devices with, and our own module of the desktop widgets.
+PLAIN = ("QtQuick", "QtQml", "org.kde.kirigami", "org.kde.plasma.plasma5support", "org.nizho.widgets")
 
 
 def blocks(text, kind):

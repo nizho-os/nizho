@@ -113,7 +113,6 @@ PlasmoidItem {
         case "lock": commands.lock(); break
         case "leave": commands.leave(); break
         case "screens": commands.chooseScreens(); break
-        case "nightlight": commands.openNightLight(); break
         }
     }
 
