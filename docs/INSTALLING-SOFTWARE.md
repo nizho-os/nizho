@@ -67,7 +67,7 @@ that runs the matching command in a terminal.
 
 A command is exported to `~/.local/bin` only if the host has no command of that name. `python`,
 `python3`, `pip` and `pip3` are never exported, because Nizho's own tools run on the host's Python. Menu
-entries of added apps are exported too.
+entries of added apps are exported too. kitty and Alacritty open with this computer's shell; all other programs run in the container.
 
 ## Python and npm in a terminal
 

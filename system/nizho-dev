@@ -140,6 +140,16 @@ HOST_SPAWN_HOOK = ("mkdir -p /usr/local/bin; echo " + base64.b64encode(HOST_SPAW
 BASE_PACKAGES = ["git-core", "host-spawn", "libwayland-cursor", "libwayland-egl", "libglvnd-egl"]
 BASE = 2  # raise it when HOST_SPAWN_HOOK or BASE_PACKAGES change: containers with a lower number in the state get them too
 
+# Terminals that open this computer's shell and not the container's: their own menu entry, and what runs in place of the bare
+# command. systemd-run gives the shell a terminal with a name on the computer; without it `tty` and gpg complain.
+# Tried in the VM on 30 December 2026.
+OWN_SHELL = ("/usr/local/bin/host-spawn env SYSTEMD_ADJUST_TERMINAL_TITLE=0 systemd-run --user --quiet --collect --pty --same-dir "
+             "-E COLORTERM=truecolor /bin/bash")
+TERMINALS = {
+    "kitty": ("kitty", f'kitty --class {NAME}-kitty -o term=xterm-256color -o "shell={OWN_SHELL}"'),
+    "alacritty": ("Alacritty", f"alacritty --class {NAME}-Alacritty -e {OWN_SHELL}"),
+}
+
 # What podman and dnf say when a download fails. Only their own words decide, nothing is guessed.
 SAYS_NO_SPACE = re.compile(r"No space left on device|more space (needed )?on the ")
 SAYS_NO_NETWORK = re.compile(r"curl(?: error)?:? \((5|6|7|28)\)|Could not resolve host|dial tcp|no such host|Temporary failure in name resolution"
@@ -559,23 +569,33 @@ def export_bin(ctx, name):
     code, _ = ctx.run(enter(ctx, "distrobox-export", "--bin", f"/usr/bin/{name}", "--export-path", str(ctx.bin_dir)))
     if code != 0:
         raise Fail(TEXT["export_failed"].format(name=name))
+    start = TERMINALS.get(name, ("", ""))[1].partition(" ")[2]
+    if start:  # typed alone it opens as from the menu; with arguments they are the person's
+        file = ctx.bin_dir / name
+        file.write_text(re.sub(r"^(# name: .*\n)", lambda m: m[1] + f'[ $# -gt 0 ] || [ -n "${{CONTAINER_ID}}" ] || set -- {start}\n',
+                               file.read_text(), count=1, flags=re.M))
     return True
 
 
-def export_app(ctx, app):
+def export_app(ctx, app, start=None):
     """Export /usr/share/applications/APP.desktop to the menu.
 
     By its path: a bare name is a text that distrobox-export looks for in every menu entry it can see, the person's own
-    and Flatpak's too. For the same reason entries are taken away by delete_exports and never by its --delete."""
+    and Flatpak's too. For the same reason entries are taken away by delete_exports and never by its --delete. `start` is what the entry runs in place of the bare command (TERMINALS)."""
     file = f"/usr/share/applications/{app}.desktop"
-    code, _ = ctx.run(enter(ctx, "distrobox-export", "--app", file))
+    code, _ = ctx.run(enter(ctx, "distrobox-export", "--app", file, "--export-label", "none"))
     if code != 0:
         raise Fail(TEXT["export_failed"].format(name=app))
     entry = ctx.apps_dir / f"{NAME}-{app}.desktop"
     try:  # what was exported becomes the window's class if the entry names none, and that would be the path
         text = entry.read_text()
-        if f"StartupWMClass={file}\n" in text:
-            entry.write_text(text.replace(f"StartupWMClass={file}\n", f"StartupWMClass={app}\n"))
+        new = text.replace(f"StartupWMClass={file}\n", f"StartupWMClass={app}\n")
+        if start:
+            bare = re.escape(start.split()[0])
+            new = re.sub(rf"^(Exec=.* -n {NAME} .*--\s+){bare}\s*$", lambda m: m[1] + start, new, flags=re.M)
+            new = re.sub(r"^StartupWMClass=.*$", f"StartupWMClass={NAME}-{app}", new, flags=re.M)
+        if new != text:
+            entry.write_text(new)
     except (OSError, ValueError):
         pass
 
@@ -789,8 +809,11 @@ def add_packages(ctx, items, options=()):
         bins = sorted({m.group(1) for f in files for m in [BIN_FILE.match(f)] if m})
         apps = sorted({m.group(1) for f in files for m in [DESKTOP_FILE.match(f)] if m})
         commands = [b for b in bins if export_bin(ctx, b)]
+        # A terminal's own entry only: kitty has a second one that would take over shell scripts and ssh: links.
+        own, start = TERMINALS.get(name, (None, None))
+        apps = [own] if own in apps else apps
         for app in apps:
-            export_app(ctx, app)
+            export_app(ctx, app, start)
         state["packages"][name] = {"commands": commands, "apps": apps}
         state["commands"][name] = commands
         result[name] = commands

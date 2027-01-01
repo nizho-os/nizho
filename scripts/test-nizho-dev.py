@@ -368,6 +368,71 @@ class ReasonTest(unittest.TestCase):
                    FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y foo", FAKE_SAYS=said)
 
 
+class TerminalTest(unittest.TestCase):
+    """kitty and Alacritty open this computer's shell. The entries are the ones of Fedora's packages, as distrobox-export writes them."""
+
+    def setUp(self):
+        self.env = Env(self)
+        self.apps = self.env.home / ".local/share/applications"
+        self.apps.mkdir(parents=True)
+
+    # Tried in the VM on 30 December 2026.
+    SHELL = ["/usr/local/bin/host-spawn", "env", "SYSTEMD_ADJUST_TERMINAL_TITLE=0", "systemd-run", "--user", "--quiet", "--collect",
+             "--pty", "--same-dir", "-E", "COLORTERM=truecolor", "/bin/bash"]
+    ENTER = ["/usr/bin/distrobox-enter", "-n", "nizho-dev", "--"]
+    KITTY = ["kitty", "--class", "nizho-dev-kitty", "-o", "term=xterm-256color", "-o", "shell=" + " ".join(SHELL)]
+
+    def exported(self, name, command, more=""):
+        """What distrobox-export 1.8.2.6 makes of a menu entry."""
+        file = self.apps / f"nizho-dev-{name}.desktop"
+        file.write_text(f"[Desktop Entry]\nName={name}\nExec=/usr/bin/distrobox-enter  -n nizho-dev  --   {command} \n{more}"
+                        f"StartupWMClass=/usr/share/applications/{name}.desktop\n")
+        return file
+
+    def files(self, *names):
+        (self.env.dir / "rpmql").write_text("".join(f"/usr/share/applications/{n}.desktop\n" for n in names))
+
+    def execs(self, file):
+        return [shlex.split(l.removeprefix("Exec=")) for l in file.read_text().splitlines() if l.startswith("Exec=")]
+
+    def test_kitty(self):
+        self.files("kitty", "kitty-open")
+        entry = self.exported("kitty", "kitty")
+        self.assertEqual(self.env.run("dnf", "install", "kitty").returncode, 0)
+        self.assertEqual(self.execs(entry), [self.ENTER + self.KITTY])
+        self.assertIn("\nStartupWMClass=nizho-dev-kitty\n", entry.read_text())
+        calls = "\n".join(self.env.calls())
+        self.assertNotIn("kitty-open", calls)  # it would open shell scripts and ssh: links
+        self.assertEqual(self.env.state()["packages"]["kitty"]["apps"], ["kitty"])
+
+    def test_alacritty_and_its_second_line(self):
+        self.files("Alacritty")
+        entry = self.exported("Alacritty", "alacritty", "StartupWMClass=Alacritty\n[Desktop Action New]\n"
+                              "Exec=/usr/bin/distrobox-enter  -n nizho-dev  --   alacritty \n")
+        self.assertEqual(self.env.run("add", "alacritty").returncode, 0)
+        self.assertEqual(self.execs(entry), [self.ENTER + ["alacritty", "--class", "nizho-dev-Alacritty", "-e", *self.SHELL]] * 2)
+
+    def test_typed_alone_it_opens_as_from_the_menu(self):
+        (self.env.dir / "rpmql").write_text("/usr/bin/kitty\n/usr/bin/kitten\n")
+        self.assertEqual(self.env.run("add", "kitty").returncode, 0)
+        command = self.env.home / ".local/bin/kitty"
+        with command.open("a") as f:
+            f.write("printf '%s\\n' kitty \"$@\"\n")
+        run = lambda *args, **env: subprocess.run(["sh", command, *args], env=env, capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual(run(), self.KITTY)
+        self.assertEqual(run("+kitten", "a b"), ["kitty", "+kitten", "a b"])
+        self.assertEqual(run(CONTAINER_ID="nizho-dev"), ["kitty"])
+        self.assertNotIn("set --", (self.env.home / ".local/bin/kitten").read_text())
+
+    def test_other_apps_keep_their_line(self):
+        self.files("xterm")
+        entry = self.exported("xterm", "xterm")
+        before = entry.read_text()
+        self.assertEqual(self.env.run("add", "xterm").returncode, 0)
+        self.assertEqual(entry.read_text(), before.replace("/usr/share/applications/xterm.desktop", "xterm"))
+        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y xterm", self.env.calls())
+
+
 class OlderContainerTest(unittest.TestCase):
     """A container that an earlier nizho-dev made: distrobox put GitHub's host-spawn there, and the libraries are missing."""
 
@@ -741,7 +806,7 @@ class AddRemoveTest(Prepared):
         self.assertEqual(host.returncode, 0, host.stderr)
         calls = self.env.calls()
         self.assertIn(self.enter("sudo -n dnf install -y foo"), calls)
-        self.assertIn(self.enter("distrobox-export --app /usr/share/applications/foo.desktop"), calls)
+        self.assertIn(self.enter("distrobox-export --app /usr/share/applications/foo.desktop --export-label none"), calls)
         self.assertTrue((self.env.home / ".local/bin/foo").exists())
         self.assertFalse((self.env.home / ".local/bin/python3").exists())
         self.assertEqual(self.env.state()["packages"]["foo"], {"commands": ["foo"], "apps": ["foo"]})
@@ -812,7 +877,7 @@ class AddRemoveTest(Prepared):
         self.env.run("add", "foo")
         self.env.run("remove", "foo")
         exports = [c.split("distrobox-export ")[1] for c in self.env.calls() if "distrobox-export --app" in c]
-        self.assertEqual(exports, ["--app /usr/share/applications/foo.desktop"])
+        self.assertEqual(exports, ["--app /usr/share/applications/foo.desktop --export-label none"])
 
     def test_the_window_class_is_the_name_and_not_the_file(self):
         self.rpm_files("/usr/share/applications/foo.desktop")
@@ -1205,7 +1270,7 @@ class VscodeTest(Prepared):
         wanted = [self.enter("sudo -n tee /etc/yum.repos.d/vscode.repo"),
                   self.enter("sudo -n rpm --import https://packages.microsoft.com/keys/microsoft.asc"),
                   self.enter("sudo -n dnf install -y code"),
-                  self.enter("distrobox-export --app /usr/share/applications/code.desktop")]
+                  self.enter("distrobox-export --app /usr/share/applications/code.desktop --export-label none")]
         positions = [calls.index(w) for w in wanted]
         self.assertEqual(positions, sorted(positions))
         for call in filter(None, calls):  # rpm's --qf ends with a line break
@@ -1268,7 +1333,7 @@ class VscodeTest(Prepared):
     def test_the_entry_for_vscode_links_comes_and_goes_with_it(self):
         self.rpm_files("/usr/bin/code", "/usr/share/applications/code-url-handler.desktop", "/usr/share/applications/code.desktop")
         self.assertEqual(self.env.run("vscode").returncode, 0)
-        self.assertIn(self.enter("distrobox-export --app /usr/share/applications/code-url-handler.desktop"), self.env.calls())
+        self.assertIn(self.enter("distrobox-export --app /usr/share/applications/code-url-handler.desktop --export-label none"), self.env.calls())
         entry = self.env.home / ".local/share/applications/nizho-dev-code-url-handler.desktop"
         entry.parent.mkdir(parents=True)
         entry.write_text("[Desktop Entry]\nExec=distrobox-enter -n nizho-dev\n")
