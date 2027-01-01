@@ -122,6 +122,11 @@ RUN sh /part/nizho-part make edit-window /out/edit /build-edit/main.cpp -- sh -e
 COPY desktop/clipboard/nizho-paste.c desktop/clipboard/nizho-copied.c desktop/clipboard/build.sh /build-paste/
 RUN sh /part/nizho-part make paste-program /out/paste /build-paste/nizho-paste.c -- sh -ec '\
     mkdir -p /out/paste/usr/libexec; sh /build-paste/build.sh /out/paste/usr/libexec/nizho-paste'
+# The lock screen's wait after five wrong passwords (desktop/lockscreen/pam_nizho_lock_wait.c), a part of its lock screen.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q pam-devel
+COPY desktop/lockscreen/pam_nizho_lock_wait.c desktop/lockscreen/build.sh /build-lock/
+RUN sh /part/nizho-part make lockscreen /out/lock-wait /build-lock/pam_nizho_lock_wait.c -- sh -ec '\
+    mkdir -p /out/lock-wait/usr/lib64/security; sh /build-lock/build.sh /out/lock-wait/usr/lib64/security/pam_nizho_lock_wait.so'
 # The wallpaper at once, until Plasma's desktop has loaded (desktop/first-picture/).
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q libjpeg-turbo-devel libpng-devel
 COPY desktop/first-picture/ /build-first/
@@ -1511,10 +1516,16 @@ RUN f=/etc/xdg/mimeapps.list; [ ! -e $f ] || mv $f /tmp/mimeapps.fedora; printf 
 # Links the browser may not hand to an app: terminal connections and LibreOffice commands and server links (system/nizho-link-types).
 COPY system/nizho-link-types /tmp/nizho-link-types
 RUN python3 -I /tmp/nizho-link-types /usr/share/applications/mimeinfo.cache /etc/xdg/mimeapps.list && rm /tmp/nizho-link-types
-# Session lock screen (Meta+L): the Nizho clock placement. If Plasma's files changed, it is KDE's own lock screen.
+# Session lock screen (Meta+L): the Nizho clock placement, and the wait after five wrong passwords. The wait is in the PAM
+# service "kde", which only this lock screen asks; sign-in, sudo and the disk password do not. If Plasma's or Fedora's
+# files changed, or the wait could not be built, it is KDE's own lock screen, as a whole.
 RUN --mount=type=bind,source=desktop/lockscreen,target=/tmp/lockscreen --mount=type=bind,source=system/build,target=/tmp/part \
-    d=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen && \
-    sh /tmp/part/nizho-part try lockscreen $d -- python3 -I /tmp/lockscreen/nizho-lockscreen-patch.py $d
+    --mount=type=bind,from=wheel-builder,source=/out/lock-wait,target=/tmp/lock-wait \
+    d=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen so=/usr/lib64/security/pam_nizho_lock_wait.so && \
+    sh /tmp/part/nizho-part take /tmp/lock-wait && \
+    { sh /tmp/part/nizho-part is-out lockscreen || \
+      sh /tmp/part/nizho-part try lockscreen $d /etc/pam.d/kde $so -- sh -ec "install -m 755 /tmp/lock-wait/usr/lib64/security/pam_nizho_lock_wait.so $so; \
+        python3 -I /tmp/lockscreen/nizho-lockscreen-patch.py $d /etc/pam.d/kde /usr/libexec $so"; }
 # No music title, artist or buttons on the lock screen: anyone passing by could read them. A default for every account;
 # System Settings > Screen Locking > Configure Appearance turns them on. Appended, so a file from Fedora is kept.
 RUN printf '\n[Greeter][LnF][General]\nshowMediaControls=false\n' >> /etc/xdg/kscreenlockerrc

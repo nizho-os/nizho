@@ -1,7 +1,7 @@
 # The parts that nizho-part may leave out: ID, name, and what people have instead. Settings and `nizho-upgrade status`
 # show the last two, so: plain words, and only what is true while the part is away. Fields are separated by one tab.
 # In the order Settings shows them.
-lockscreen	Nizho's lock screen	KDE's own lock screen is used. Your password and PIN work as before.
+lockscreen	Nizho's lock screen	KDE's own lock screen is used. Your password and PIN work as before. There is no wait after five wrong passwords.
 clipboard-paste	Pasting from the clipboard history	Meta + V still shows what you copied. Picking an item only copies it again: press Ctrl + V to paste.
 paste-program	Pasting what you pick in the clipboard history or in Crest	Picking an item only copies it again: press Ctrl + V to paste.
 moving-wallpaper	The Ribbon that changes through the day	A still picture of the Ribbon is shown. When this part is back, so is your moving one.

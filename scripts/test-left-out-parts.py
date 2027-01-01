@@ -88,6 +88,10 @@ class Image(unittest.TestCase):
             to = self.root / folder
             if REAL:
                 shutil.copytree(Path(REAL) / folder, to, symlinks=True)
+                if folder == LOCK:
+                    for name in ("etc/pam.d/kde", "usr/libexec/kscreenlocker_greet"):
+                        (self.root / name).parent.mkdir(parents=True)
+                        shutil.copy2(Path(REAL) / name, self.root / name)
                 continue
             to.mkdir(parents=True)
             if folder == LOCK:
@@ -95,6 +99,9 @@ class Image(unittest.TestCase):
                 for name, edits in patch.FILES.items():
                     (to / name).write_text("\n".join([old for old, _ in edits] + patch.NEEDS.get(name, [])))
                 (to / "config.xml").write_text("<kcfg/>\n")
+                for name, text in (("etc/pam.d/kde", patch.PASSWORD), ("usr/libexec/kscreenlocker_greet", "\0kde\0")):
+                    (self.root / name).parent.mkdir(parents=True)
+                    (self.root / name).write_text(text)
             elif folder == CLIP:
                 shutil.copy(ROOT / "scripts/test-clipboard-popup.py", self.tmp / "clip.py")
                 text = (self.tmp / "clip.py").read_text()
@@ -127,7 +134,7 @@ class Image(unittest.TestCase):
                   "/tmp/patch-location.py": self.tmp / "patch-location.py", "/tmp/reveal": self.tmp / "reveal", "/tmp/nizho-ribbon.avif": self.tmp / "nizho-ribbon.avif",
                   "/tmp/emerald-waves.avif": self.tmp / "emerald-waves.avif", "/tmp/first-picture": self.tmp / "first-picture", "/tmp/make-qml-cache.sh": self.repo / "scripts/make-qml-cache.sh",
                   "/tmp/check-plasma-api.py": self.tmp / "check-plasma-api.py", "/tmp/dot": self.repo / "desktop/plasma-dot-common",
-                  "/tmp/dock": self.tmp / "dock", "/tmp/paste": self.tmp / "paste", "/tmp/kwin": self.tmp / "kwin"}
+                  "/tmp/dock": self.tmp / "dock", "/tmp/paste": self.tmp / "paste", "/tmp/lock-wait": self.tmp / "lock-wait", "/tmp/kwin": self.tmp / "kwin"}
         for name in sorted(places, key=len, reverse=True):
             text = re.sub(re.escape(name) + r"(?![\w-])", f"\0{places[name]}", text)
         text = re.sub(r"(?<![\w.}/$\0])/(usr|etc)/", lambda m: f"{self.root}/{m.group(1)}/", text).replace("\0", "")
@@ -160,6 +167,7 @@ class Image(unittest.TestCase):
                 shutil.rmtree(self.root)
                 self.root.mkdir()
                 self.fedora(folder)
+                self.path("usr/lib64/security").mkdir(parents=True, exist_ok=True)
                 if way == "changed":
                     self.change(folder)
                 before = snapshot(self.root / folder)
@@ -172,11 +180,58 @@ class Image(unittest.TestCase):
 
 
 class KdesFiles(Image):
+    WAIT = "usr/lib64/security/pam_nizho_lock_wait.so"
+
+    def lock_wait(self):
+        """As the builder stage leaves it."""
+        (self.tmp / "lock-wait" / self.WAIT).parent.mkdir(parents=True)
+        subprocess.run(["gcc", "-shared", "-fPIC", "-xc", "-o", self.tmp / "lock-wait" / self.WAIT, "-"], input="int pam_sm_authenticate(void) { return 0; }", text=True, check=True)
+
     def test_lock_screen(self):
+        self.lock_wait()
         self.fedora(LOCK)
+        (self.path(self.WAIT).parent).mkdir(parents=True)
+        text = step("nizho-lockscreen-patch.py")
+        self.assertEqual(self.run_step(text), 0, self.said)
+        self.assertEqual(self.out(), {})
+        self.assertTrue(self.path(self.WAIT).stat().st_mode & 0o005)
+        self.assertEqual(self.path("etc/pam.d/kde").read_text().count("pam_nizho_lock_wait.so"), 2)
+        shutil.rmtree(self.root)
+        self.fedora(LOCK)
+        (self.path(self.WAIT).parent).mkdir(parents=True)
+        pam = self.path("etc/pam.d/kde").read_text()
         self.fits_or_is_left_out("lockscreen", "nizho-lockscreen-patch.py", LOCK, (LOCK + "/MainBlock.qml", "nizhoPassword.onlyWakes"))
-        self.assertFalse(self.path(LOCK + "/NizhoPassword.qml").exists())
-        self.assertFalse(self.path(LOCK + "/NizhoClock.qml").exists())
+        for own in ("NizhoPassword.qml", "NizhoClock.qml", "NizhoWait.qml"):
+            self.assertFalse(self.path(LOCK + "/" + own).exists())
+        self.assertFalse(self.path(self.WAIT).exists())
+        self.assertEqual(self.path("etc/pam.d/kde").read_text(), pam)
+
+    def test_without_the_wait_or_with_another_pam_file_it_is_kdes_lock_screen(self):
+        """Never a lock screen that shows a wait nobody serves, nor PAM lines without the module."""
+        self.lock_wait()
+        for way in ("not built", "another PAM file", "stopped after the last file"):
+            with self.subTest(way=way):
+                shutil.rmtree(self.root)
+                self.fedora(LOCK)
+                (self.path(self.WAIT).parent).mkdir(parents=True)
+                if way == "not built":
+                    shutil.rmtree(self.tmp / "lock-wait/usr/lib64")
+                    note = self.tmp / "lock-wait/usr/share/nizho/left-out/lockscreen"
+                    note.parent.mkdir(parents=True)
+                    note.write_text("error: x\n")
+                else:
+                    shutil.rmtree(self.tmp / "lock-wait/usr")
+                    self.lock_wait()
+                    if way == "another PAM file":
+                        self.path("etc/pam.d/kde").write_text("auth include something-new\n")
+                    else:
+                        self.fake("python3", 'case "$*" in *nizho-lockscreen-patch.py*) /usr/bin/python3 "$@"; exit 1 ;; esac; exec /usr/bin/python3 "$@"')
+                before = snapshot(self.root)
+                self.assertEqual(self.run_step(step("nizho-lockscreen-patch.py")), 0, self.said)
+                self.assertEqual(list(self.out()), ["lockscreen"], self.said)
+                if way == "not built":
+                    self.assertEqual(self.out()["lockscreen"], "error: x", "the compiler's reason stays")
+                self.assertEqual({k: v for k, v in snapshot(self.root).items() if "left-out" not in k}, before)
 
     def test_clipboard_popup(self):
         (self.tmp / "paste").mkdir()
@@ -547,7 +602,7 @@ class BuilderStages(Image):
 
     def test_every_program_goes_through_it(self):
         for part, stage in (("dock", "dock-builder"), ("ribbon-dock", "ribbon-builder"), ("wheel", "wheel-builder"), ("edit-window", "wheel-builder"),
-                            ("paste-program", "wheel-builder"), ("crest", "wheel-builder"), ("first-picture", "wheel-builder"), ("swipes", "gestures-builder"), ("crest-edge", "gestures-builder")):
+                            ("paste-program", "wheel-builder"), ("lockscreen", "wheel-builder"), ("crest", "wheel-builder"), ("first-picture", "wheel-builder"), ("swipes", "gestures-builder"), ("crest-edge", "gestures-builder")):
             text = TEXT[TEXT.index(f" AS {stage}\n"):].split("\nFROM ")[0]
             made = steps(text, f"nizho-part make {part} ")
             self.assertEqual(len(made), 1, part)
