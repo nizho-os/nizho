@@ -1,0 +1,198 @@
+#!/usr/bin/python3
+"""nizho-picture-guard UID: when the desktop cannot show a picture, say so on a text console and offer basic graphics.
+
+On a Dell with an AMD Lucienne chip the kernel refused every picture of KWin, about 15 times a second, for as long as the
+computer ran. KWin only tries again; the person saw a black screen (30 December 2026). The text console worked.
+
+systemd starts this for three minutes whenever somebody signs in (user@.service.d/60-nizho-picture-guard.conf), the
+sign-in page included. It reads KWin's own lines in the journal and does nothing unless all of this is true:
+  - one KWin says "Modeset failed" at least FAILS times within SPAN seconds, in at least SECONDS different ones, and has
+    done so for SPAN seconds. One refusal, when a screen is plugged in or the computer wakes up, is far from that;
+  - the reason is not a missing permission, which is normal while another user or a text console is in front;
+  - exactly one screen is connected to the whole computer. With none there is nothing to show, and with two, or two
+    graphics chips, one of them may well have a picture;
+  - this start is not one with basic graphics, and the start menu has that line.
+
+Then it goes to a text console and asks, once. It never restarts the computer by itself: if this is ever wrong, the
+person presses Esc and is back at the desktop. Enter leaves a note for GRUB (nizho_next in grubenv) and restarts. GRUB
+takes the note away before it uses it (12_nizho_menu.cfg), and this program does so at every sign-in, in case GRUB could
+not write: basic graphics are for one start and never stay.
+
+Not seen: two screens, a black screen without KWin's line, a KWin that hangs or crashes, a fault that begins later.
+Tests: scripts/test-picture-guard.py.
+"""
+import fcntl
+import glob
+import json
+import os
+import select
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+FAILS, SPAN, SECONDS = 20, 10, 5
+WATCH = 180         # seconds; on a slow USB stick KWin starts about 20 s after the sign-in
+CONSOLE = 8         # no login prompt and no desktop is ever started there
+BASIC = "loader/entries/nizho-basic/basic-graphics.conf"
+VT_GETSTATE, VT_ACTIVATE = 0x5603, 0x5606
+QUESTION = """
+  The desktop could not show a picture on this screen.
+
+  Enter   Restart with basic graphics, for one start.
+          They are slower. Sleep, brightness or a second screen may not work.
+
+  Esc     Go back to the desktop.
+
+  If this began after an update, restart and choose "Previous version"
+  in the start menu.
+
+"""
+
+
+def log(text):
+    print(text, flush=True)
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def refused(message):
+    """Whether this is KWin's line for a picture the kernel refused. KWin writes EACCESS when it is not in front."""
+    return isinstance(message, str) and message.startswith("Modeset failed:") and "EACCES" not in message and "Permission denied" not in message
+
+
+def endless(times):
+    """Whether the last of these moments (seconds, in order) is part of a loop that does not end by itself."""
+    if not times or times[-1] - times[0] < SPAN:
+        return False
+    recent = [t for t in times if t > times[-1] - SPAN]
+    return len(recent) >= FAILS and len({int(t) for t in recent}) >= SECONDS
+
+
+def screens(sys_="/sys"):
+    return sum(read(f).strip() == "connected" for f in glob.glob(f"{glob.escape(sys_)}/class/drm/card*-*/status"))
+
+
+def basic_offered(boot="/boot"):
+    """The start menu has the line, and its script knows the note."""
+    return bool(read(f"{boot}/{BASIC}")) and "$nizho_next" in read(f"{boot}/grub2/grub.cfg")
+
+
+def watch(lines, start, now=time.monotonic):
+    """Reads journal entries (JSON, one a line; "" when nothing came for a moment) until KWin is in the loop. True then."""
+    seen = {}
+    for line in lines:
+        if now() > start + WATCH:
+            return False
+        try:
+            entry = json.loads(line) if line else {}
+            at = int(entry.get("__MONOTONIC_TIMESTAMP", 0)) / 1e6
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if at < start or not refused(entry.get("MESSAGE")):
+            continue
+        times = seen.setdefault(entry.get("_PID"), [])
+        times.append(at)
+        if endless(times):
+            return True
+    return False
+
+
+def journal(uid):
+    p = subprocess.Popen(["journalctl", "-b", "-f", "-n", "all", "-o", "json", "--output-fields=MESSAGE,_PID", f"_UID={uid}", "_COMM=kwin_wayland"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    kept = b""
+    try:
+        while True:
+            if not select.select([p.stdout], [], [], 5)[0]:
+                yield ""
+                continue
+            data = os.read(p.stdout.fileno(), 65536)
+            if not data:
+                return
+            *whole, kept = (kept + data).split(b"\n")
+            yield from (w.decode(errors="replace") for w in whole)
+    finally:
+        p.kill()
+        p.wait()
+
+
+def ask(console=f"/dev/tty{CONSOLE}", number=CONSOLE):
+    """Shows the question on a text console. True for Enter, False for Esc. Whoever is at the keyboard can answer: it
+    allows no more than the power button does."""
+    tty = os.open(console, os.O_RDWR | os.O_NOCTTY)
+    before = struct.unpack("HHH", fcntl.ioctl(tty, VT_GETSTATE, bytes(6)))[0]
+    old = termios.tcgetattr(tty)
+    new = termios.tcgetattr(tty)
+    new[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
+    yes = None
+    try:
+        termios.tcsetattr(tty, termios.TCSAFLUSH, new)
+        os.write(tty, b"\033[2J\033[H\033[?25l" + QUESTION.encode("ascii"))
+        fcntl.ioctl(tty, VT_ACTIVATE, number)
+        while yes is None:
+            yes = answer(os.read(tty, 16))
+    finally:
+        os.write(tty, b"\033[2J\033[H\033[?25h" + (b"\n  Restarting\n" if yes else b""))
+        termios.tcsetattr(tty, termios.TCSANOW, old)
+        if not yes:
+            fcntl.ioctl(tty, VT_ACTIVATE, before)
+        os.close(tty)
+    return yes
+
+
+def answer(keys):
+    """True for Enter, False for Esc, None for any other key. An arrow key sends Esc and more: it is no Esc."""
+    if not keys:
+        raise OSError("the console is gone")
+    return True if keys in (b"\r", b"\n") else False if keys == b"\x1b" else None
+
+
+def note(change, boot="/boot"):
+    """Changes GRUB's notes. This unit has /boot for itself (PrivateMounts), so making it writable here changes nothing
+    outside. When it fails, the line is still in the start menu, so the restart goes on."""
+    try:
+        if not os.access(f"{boot}/grub2/grubenv", os.W_OK):
+            subprocess.run(["mount", "-o", "remount,rw", boot], check=True, timeout=30)
+        subprocess.run(["grub2-editenv", f"{boot}/grub2/grubenv", *change], check=True, timeout=30)
+        subprocess.run(["sync", "-f", f"{boot}/grub2/grubenv"], check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"GRUB's notes stay as they are: {e}")
+
+
+def left(boot="/boot"):
+    """Whether a note for GRUB is still there."""
+    return any(line.startswith("nizho_next=") and line != "nizho_next=" for line in read(f"{boot}/grub2/grubenv").splitlines())
+
+
+def main(uid):
+    start = time.monotonic()
+    if left():
+        note(["unset", "nizho_next"])
+        log("took a note for one start with basic graphics away")
+    if "nomodeset" in read("/proc/cmdline").split():
+        return 0
+    if not watch(journal(uid), start):
+        return 0
+    if screens() != 1 or not basic_offered():
+        log(f"KWin cannot show a picture, but nothing is offered: {screens()} screens connected, basic graphics in the start menu: {basic_offered()}")
+        return 0
+    log("KWin cannot show a picture; asking on a text console")
+    if ask():
+        note(["set", "nizho_next=basic"])
+        log("restarting with basic graphics, for one start")
+        subprocess.run(["systemctl", "reboot"], check=True)
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or not sys.argv[1].isdigit():
+        sys.exit("usage: nizho-picture-guard UID")
+    sys.exit(main(sys.argv[1]))

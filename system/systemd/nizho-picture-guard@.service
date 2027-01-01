@@ -1,0 +1,16 @@
+# Three minutes after a sign-in at most, then it is gone. See system/nizho-picture-guard.
+[Unit]
+Description=Offer basic graphics when the desktop cannot show a picture
+RequiresMountsFor=/boot
+ConditionPathExists=/run/ostree-booted
+ConditionPathExists=/dev/tty8
+# The question goes with the session it is about.
+PartOf=user@%i.service
+
+[Service]
+# Not oneshot: the sign-in does not wait for it.
+Type=exec
+ExecStart=/usr/libexec/nizho-picture-guard %i
+# /boot can be read-only. Only this unit sees it writable.
+PrivateMounts=yes
+Nice=10

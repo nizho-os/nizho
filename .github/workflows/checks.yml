@@ -173,6 +173,10 @@ on:
       - "scripts/test-arm-boot-counter.py"
       - "system/nizho-fallback-guard"
       - "scripts/test-fallback-cuts.py"
+      - "system/nizho-picture-guard"
+      - "system/systemd/nizho-picture-guard@.service"
+      - "system/systemd/user@.service.d/**"
+      - "scripts/test-picture-guard.py"
       - "system/greenboot/**"
       - "system/systemd/greenboot-set-rollback-trigger.service.d/**"
       - "scripts/test-greenboot-checks.py"
@@ -506,6 +510,10 @@ on:
       - "scripts/test-arm-boot-counter.py"
       - "system/nizho-fallback-guard"
       - "scripts/test-fallback-cuts.py"
+      - "system/nizho-picture-guard"
+      - "system/systemd/nizho-picture-guard@.service"
+      - "system/systemd/user@.service.d/**"
+      - "scripts/test-picture-guard.py"
       - "system/greenboot/**"
       - "system/systemd/greenboot-set-rollback-trigger.service.d/**"
       - "scripts/test-greenboot-checks.py"
@@ -801,6 +809,8 @@ jobs:
         run: python3 -I scripts/test-wheel-shortcut-text.py
       - name: Test the boot counter's failure paths with fake commands
         run: sh -n system/nizho-arm-boot-counter system/nizho-fallback-guard && python3 scripts/test-arm-boot-counter.py && python3 -I scripts/test-fallback-cuts.py
+      - name: Test when basic graphics are offered, with a pretend journal and console
+        run: python3 -m py_compile system/nizho-picture-guard && python3 -I scripts/test-picture-guard.py
       - name: Test Nizho's greenboot checks with fake systemctl and a fake /sys
         run: sh -n system/greenboot/nizho-greenboot-unit-check && python3 -I scripts/test-greenboot-checks.py
       - name: Test the update image check against fake bootc status

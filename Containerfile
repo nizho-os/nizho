@@ -277,6 +277,7 @@ COPY system/NetworkManager/60-nizho-home /usr/lib/NetworkManager/dispatcher.d/no
 COPY system/NetworkManager/70-nizho-recheck /usr/lib/NetworkManager/dispatcher.d/no-wait.d/70-nizho-recheck
 COPY system/nizho-stale-trigger-check /usr/libexec/nizho-stale-trigger-check
 COPY --chmod=755 system/nizho-fallback-guard /usr/libexec/nizho-fallback-guard
+COPY --chmod=755 system/nizho-picture-guard /usr/libexec/nizho-picture-guard
 COPY system/nizho-kalendarac-if-used /usr/libexec/nizho-kalendarac-if-used
 # How the bar widgets start programs: apps in a systemd unit of their own, short commands time-limited
 # with capped output, so nothing a program prints piles up inside plasmashell (system/nizho-shell-run).
@@ -396,6 +397,9 @@ COPY system/systemd/plymouth-reboot.service.d/10-nizho-first.conf /usr/lib/syste
 COPY system/systemd/plymouth-reboot.service.d/10-nizho-first.conf /usr/lib/systemd/system/plymouth-poweroff.service.d/10-nizho-first.conf
 COPY system/systemd/sleep.conf.d/10-nizho-one-try.conf /usr/lib/systemd/sleep.conf.d/10-nizho-one-try.conf
 COPY system/systemd/user@.service.d/50-nizho-stop.conf /usr/lib/systemd/system/user@.service.d/50-nizho-stop.conf
+# When KWin cannot show a picture: offers basic graphics on a text console (system/nizho-picture-guard).
+COPY system/systemd/nizho-picture-guard@.service /usr/lib/systemd/system/nizho-picture-guard@.service
+COPY system/systemd/user@.service.d/60-nizho-picture-guard.conf /usr/lib/systemd/system/user@.service.d/60-nizho-picture-guard.conf
 COPY system/systemd/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf /usr/lib/systemd/system/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf
 COPY system/systemd/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf /usr/lib/systemd/system/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf
 COPY system/systemd/10-nizho-low-memory.preset /usr/lib/systemd/system-preset/10-nizho-low-memory.preset
