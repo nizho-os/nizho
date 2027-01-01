@@ -31,6 +31,7 @@ use std::ffi::CString;
 mod backup;
 mod battery;
 mod call;
+mod spare;
 mod idle;
 mod screen;
 mod sleepfail;
@@ -554,6 +555,9 @@ struct Daemon {
     last_active: bool,
     recorded: std::collections::BTreeSet<String>,
     idle: idle::Idle,
+    /// Who records and whether a call is on, as `watch.rs` last heard it.
+    heard: watch::Heard,
+    keeper: spare::Keeper,
     /// The time KWin is asked for, or nothing while the screen saver may not start.
     idle_wanted: tokio::sync::watch::Sender<Option<Duration>>,
 }
@@ -586,7 +590,19 @@ impl Daemon {
         self.saver.set_meeting(meeting);
         self.idle.meeting = meeting;
         self.update_idle().await;
-        self.saver.set_units(list_units(&self.app_slice));
+        let units = list_units(&self.app_slice);
+        // An app in a call, or one that records, is not limited.
+        let now = if self.heard.captures.is_empty() {
+            spare::Spare::None
+        } else {
+            let running: Vec<spare::Unit> = units
+                .iter()
+                .map(|u| spare::Unit { name: u.clone(), programs: spare::programs(&self.app_slice.join(u), Path::new("/proc")) })
+                .collect();
+            spare::spared(&self.heard.captures, &running)
+        };
+        self.saver.set_spared(self.keeper.update(now, self.heard.call));
+        self.saver.set_units(units);
         let actions = self.saver.step();
         self.record_capped();
         self.applier.apply(&self.backend, &mut self.saver, actions).await;
@@ -666,7 +682,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let system = Connection::system().await.map_err(|e| tracing::warn!("no system bus: {e}")).ok();
     let backend = Real { session: conn.clone(), system: system.clone(), profile: Mutex::new(None) };
-    tokio::spawn(watch::run(conn.clone(), system.clone(), screen_rx));
+    let (heard_tx, mut heard_rx) = mpsc::unbounded_channel();
+    tokio::spawn(watch::run(conn.clone(), system.clone(), screen_rx, heard_tx));
     tokio::spawn(backup::run(conn.clone(), system.clone(), backup::WAIT));
     if let Some(sys) = &system {
         tokio::spawn(wake::run(sys.clone()));
@@ -734,6 +751,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         last_active: false,
         recorded: Default::default(),
         idle,
+        heard: watch::Heard::default(),
+        keeper: spare::Keeper::default(),
         idle_wanted,
     };
     d.refresh().await;
@@ -788,6 +807,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 d.refresh().await;
             }
             _ = meeting_changes.next() => d.refresh().await,
+            Some(heard) = heard_rx.recv() => {
+                d.heard = heard;
+                d.refresh().await;
+            }
             msg = released_next => {
                 if let Some(Ok(m)) = msg {
                     if let Ok(cookie) = m.body().deserialize::<u32>() {

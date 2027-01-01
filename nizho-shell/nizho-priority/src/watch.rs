@@ -13,6 +13,7 @@ use tokio::time::Instant;
 use zbus::Connection;
 
 use crate::call::{use_from, Call, Use};
+use crate::spare::{captures_from, Capture};
 use crate::screen::{config_home, now_word, off_but_lowerable, parse_panel, Choice, KScreen, Record, Screen, Store};
 
 const SETTLE: Duration = Duration::from_secs(5);
@@ -21,6 +22,14 @@ const TRIES: u32 = 3;
 const OWED: Duration = Duration::from_secs(30);
 const INDICATOR: &str = "org.nizho.PrivacyIndicator";
 const INDICATOR_PATH: &str = "/org/nizho/PrivacyIndicator";
+
+/// For the battery saver (`spare.rs`): who uses the microphone, the camera or the screen, and whether a
+/// call is on.
+#[derive(Debug, Default)]
+pub struct Heard {
+    pub captures: Vec<Capture>,
+    pub call: bool,
+}
 
 pub enum Request {
     /// (there is something to lower, the choice, what is so now: `now_word`)
@@ -73,7 +82,7 @@ async fn changed(session: &Connection) {
 }
 
 /// What the privacy indicator says is in use now. No indicator, or one that cannot say, is "nothing".
-async fn in_use(session: &Connection) -> Use {
+async fn in_use(session: &Connection) -> (Use, Vec<Capture>) {
     let read = async {
         let proxy: zbus::Proxy = zbus::proxy::Builder::new(session)
             .destination(INDICATOR)?
@@ -84,7 +93,7 @@ async fn in_use(session: &Connection) -> Use {
             .await?;
         let state: String = proxy.get_property("State").await?;
         let captures: String = proxy.get_property("Captures").await?;
-        zbus::Result::Ok(use_from(&state, &captures))
+        zbus::Result::Ok((use_from(&state, &captures), captures_from(&captures)))
     };
     tokio::time::timeout(Duration::from_secs(5), read).await.ok().and_then(Result::ok).unwrap_or_default()
 }
@@ -130,7 +139,12 @@ async fn events(system: &Connection) -> zbus::Result<Events> {
     Ok(Box::pin(select_all(all)))
 }
 
-pub async fn run(session: Connection, system: Option<Connection>, mut requests: mpsc::UnboundedReceiver<Request>) {
+pub async fn run(
+    session: Connection,
+    system: Option<Connection>,
+    mut requests: mpsc::UnboundedReceiver<Request>,
+    heard: mpsc::UnboundedSender<Heard>,
+) {
     let store = Store::user();
     let mut changes: Events = match &system {
         Some(s) => events(s).await.unwrap_or_else(|e| {
@@ -144,12 +158,13 @@ pub async fn run(session: Connection, system: Option<Connection>, mut requests: 
         Box::pin(stream::pending())
     });
     let mut call = Call::default();
-    let first = in_use(&session).await;
+    let (first, mut captures) = in_use(&session).await;
     // Started again in the middle of a call (not after a restart of the computer): no rate change for that.
     if first.holds && store.choice() == Choice::Calls && matches!(store.record(), Some(Record::Lowered { boot, .. }) if boot == store.boot) {
         call.resume();
     }
     call.set(Instant::now(), first);
+    let _ = heard.send(Heard { captures: captures.clone(), call: call.active().is_some() });
     // One look at the start: the laptop may have been plugged in while nobody was signed in.
     let mut due = Some(Instant::now() + SETTLE);
     let mut tries = 0;
@@ -200,14 +215,17 @@ pub async fn run(session: Connection, system: Option<Connection>, mut requests: 
                 }
             },
             Some(()) = uses.next() => {
-                let current = in_use(&session).await;
+                let current;
+                (current, captures) = in_use(&session).await;
                 call.set(Instant::now(), current);
+                let _ = heard.send(Heard { captures: captures.clone(), call: call.active().is_some() });
             }
             _ = ripe => {
                 let power = on_battery(system.as_ref()).await;
                 if call.tick(Instant::now(), power == Some(true)) {
                     due = Some(Instant::now());
                     tries = 0;
+                    let _ = heard.send(Heard { captures: captures.clone(), call: call.active().is_some() });
                 }
             }
             Some(()) = changes.next() => {

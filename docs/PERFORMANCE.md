@@ -153,6 +153,8 @@ Checks still needed in a VM or on a laptop:
 
 The app in front gets a larger share of the processor and disk when apps compete (weight 300 against 100 for the others); background apps keep running.
 
+Battery saver (on battery at 20 % or less, or switched on in Settings › Battery) limits each background app to half of one processor. Not limited: the app in front, terminals, and an app that is in a video call or uses the microphone, the camera or the screen, as the privacy indicator reports it. When the indicator cannot say which app that is (most sound goes through a layer that gives only a name the app chose), no app is limited while it lasts. During a call this holds until the call ends, two minutes after camera, screen and microphone are free. Tested with unit tests only (the rules, the reading of the indicator's list, which programs run in an app's group); not yet tested in a VM or with a real call.
+
 ## Results
 
 ### 7 December 2026: 2 GB clean-up, in a VM

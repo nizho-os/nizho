@@ -9,7 +9,9 @@
 //!   turns on;
 //! * limits every background app unit (same unit rules and deny list as the focus marking) to 50% of one
 //!   processor through `SetUnitProperties(runtime=true)` on the user manager: `CPUQuotaPerSecUSec` 500000,
-//!   and `u64::MAX` (infinity) to lift it. The app in front and terminals are never limited;
+//!   and `u64::MAX` (infinity) to lift it. The app in front and terminals are never limited, and neither
+//!   is an app that is in a call or uses the microphone, the camera or the screen (`spare.rs`; when it
+//!   cannot be said which app that is, none is limited meanwhile);
 //! * says so once with a notification.
 //!
 //! If the user changes the power profile themselves (the power profile service reports our hold as
@@ -71,6 +73,7 @@ pub struct Saver {
     power_known: bool,
     overridden: bool,
     meeting: bool,
+    spared: crate::spare::Spare,
 }
 
 impl Saver {
@@ -108,6 +111,11 @@ impl Saver {
 
     pub fn set_meeting(&mut self, on: bool) {
         self.meeting = on;
+    }
+
+    /// The apps that are in a call or record (see `spare.rs`): they are not limited.
+    pub fn set_spared(&mut self, spared: crate::spare::Spare) {
+        self.spared = spared;
     }
 
     pub fn capped(&self) -> &BTreeSet<String> {
@@ -157,7 +165,10 @@ impl Saver {
             }
         }
         let desired: BTreeSet<&String> = if self.on && !self.overridden && !self.meeting {
-            self.units.iter().filter(|u| !is_terminal(u) && self.front.as_ref() != Some(*u)).collect()
+            self.units
+                .iter()
+                .filter(|u| !is_terminal(u) && self.front.as_ref() != Some(*u) && !self.spared.has(u))
+                .collect()
         } else {
             BTreeSet::new()
         };

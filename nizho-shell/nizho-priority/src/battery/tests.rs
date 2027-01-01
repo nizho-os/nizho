@@ -150,6 +150,36 @@ fn nothing_is_capped_in_meeting_mode_and_caps_return_after_it() {
 }
 
 #[test]
+fn an_app_in_a_call_or_recording_is_not_capped_and_is_capped_again_after_it() {
+    use crate::spare::Spare;
+    // The call runs in the background: okular is in front.
+    let mut s = saver(&[A, B]);
+    s.set_front(Some(B.into()));
+    s.set_spared(Spare::Units([A.to_string()].into()));
+    s.set_power(true, 10.0);
+    assert_eq!(s.step(), vec![Action::Notify, Action::Hold]);
+    s.set_spared(Spare::None);
+    assert_eq!(s.step(), vec![Action::Cap(A.into())]);
+    // A call starts while the saver is on: the limit is lifted at once.
+    s.set_spared(Spare::Units([A.to_string()].into()));
+    assert_eq!(s.step(), vec![Action::Uncap(A.into())]);
+    assert!(s.is_on());
+}
+
+#[test]
+fn a_recording_app_that_cannot_be_found_lifts_every_cap() {
+    use crate::spare::Spare;
+    let mut s = saver(&[A, B]);
+    s.set_power(true, 10.0);
+    s.step();
+    s.set_spared(Spare::All);
+    assert_eq!(s.step(), vec![Action::Uncap(B.into()), Action::Uncap(A.into())]);
+    assert!(s.step().is_empty());
+    s.set_spared(Spare::None);
+    assert_eq!(s.step(), vec![Action::Cap(B.into()), Action::Cap(A.into())]);
+}
+
+#[test]
 fn shutdown_undoes_everything_even_a_manual_saver() {
     let mut s = saver(&[A, B]);
     s.set_manual(true);
