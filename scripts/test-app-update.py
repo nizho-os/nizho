@@ -100,7 +100,7 @@ class AppUpdateTest(unittest.TestCase):
         if online is not None:
             (d / "online").write_text(f"{online}\n")
 
-    def run_script(self):
+    def run_script(self, today=None):
         env = {
             "PATH": f"{self.t / 'bin'}:/usr/bin:/bin",
             "T": str(self.t),
@@ -109,6 +109,9 @@ class AppUpdateTest(unittest.TestCase):
             "NIZHO_AU_PS": str(self.ps),
             "NIZHO_AU_PERMS": str(PERMS),
         }
+        # Without a day, each call is a new day: the script runs once a day (see OncePerDayTest).
+        self.days = getattr(self, "days", 0) + 1
+        env["NIZHO_AU_TODAY"] = today or f"2027-01-{self.days:02}"
         return subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True)
 
     def record(self):
@@ -471,6 +474,149 @@ class SourcesTest(AppUpdateTest):
         r = self.run_script()
         self.assertEqual(r.returncode, 0)
         self.assertEqual(self.record()["result"], "nothing")
+
+
+class OncePerDayTest(AppUpdateTest):
+    """The timer starts the script every hour; a day mark keeps it to one finished run a day (BUGS B8)."""
+
+    def asked(self):
+        log = self.t / "flatpak.log"
+        return log.read_text().count("remote-ls") if log.exists() else 0
+
+    def mark(self):
+        return dict(l.split("=", 1) for l in Path(str(self.state) + ".day").read_text().splitlines())
+
+    def test_a_finished_run_is_not_repeated_the_same_day(self):
+        self.run_script("2026-12-30")
+        self.assertEqual(self.asked(), 1)
+        self.assertEqual(self.mark(), {"day": "2026-12-30", "done": "1", "fails": "0"})
+        first = self.state.read_text()
+        r = self.run_script("2026-12-30")
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.asked(), 1)
+        self.assertEqual(self.state.read_text(), first)
+
+    def test_the_next_day_runs_again(self):
+        self.run_script("2026-12-30")
+        self.run_script("2026-12-31")
+        self.assertEqual(self.asked(), 2)
+        self.assertEqual(self.mark()["day"], "2026-12-31")
+
+    def test_a_run_skipped_on_battery_is_tried_again_the_same_day(self):
+        self.supply("AC", "Mains", 0)
+        self.supply("BAT0", "Battery")
+        self.run_script("2026-12-30")
+        self.assertEqual(self.record()["result"], "battery")
+        self.assertFalse(Path(str(self.state) + ".day").exists())
+        self.supply("AC", "Mains", 1)
+        self.run_script("2026-12-30")
+        self.assertEqual(self.asked(), 1)
+        self.assertEqual(self.record()["result"], "nothing")
+        self.assertEqual(self.mark()["done"], "1")
+
+    def test_offline_and_metered_runs_are_tried_again(self):
+        (self.t / "connectivity").write_text("none\n")
+        self.run_script("2026-12-30")
+        (self.t / "connectivity").write_text("full\n")
+        (self.t / "metered").write_text("GENERAL.METERED:yes\n")
+        self.run_script("2026-12-30")
+        self.assertEqual(self.record()["result"], "metered")
+        self.assertEqual(self.asked(), 0)
+        (self.t / "metered").write_text("GENERAL.METERED:no\n")
+        self.run_script("2026-12-30")
+        self.assertEqual(self.asked(), 1)
+
+    def test_a_failed_run_is_tried_again_but_not_all_day(self):
+        (self.t / "dead-flathub").write_text("")
+        for n in range(1, 9):
+            r = self.run_script("2026-12-30")
+            self.assertEqual(self.asked(), min(n, 6))
+            self.assertEqual(r.returncode, 1 if n <= 6 else 0)
+        self.assertEqual(self.mark(), {"day": "2026-12-30", "done": "0", "fails": "6"})
+        (self.t / "dead-flathub").unlink()
+        self.run_script("2026-12-31")
+        self.assertEqual(self.mark(), {"day": "2026-12-31", "done": "1", "fails": "0"})
+
+    def test_a_failed_run_then_a_good_one_marks_the_day_done(self):
+        (self.t / "dead-flathub").write_text("")
+        self.run_script("2026-12-30")
+        (self.t / "dead-flathub").unlink()
+        self.run_script("2026-12-30")
+        self.assertEqual(self.mark()["done"], "1")
+        self.run_script("2026-12-30")
+        self.assertEqual(self.asked(), 2)
+
+    def test_a_run_stopped_by_a_signal_is_not_counted(self):
+        """A shutdown in the middle of a run is no failure: with bash the EXIT trap counted it as one."""
+        flatpak = self.t / "bin" / "flatpak"
+        flatpak.write_text("#!/bin/sh\n[ \"$1\" = remote-ls ] && { kill -TERM $(cat \"$T/pid\"); exit 1; }\n"
+                           + flatpak.read_text())
+        script = self.t / "started"
+        script.write_text(f"echo $$ > {self.t}/pid\n" + SCRIPT.read_text())
+        env = {"PATH": f"{self.t / 'bin'}:/usr/bin:/bin", "T": str(self.t), "TMPDIR": str(self.t / "tmp"),
+               "NIZHO_AU_CONF": str(self.conf), "NIZHO_AU_STATE": str(self.state), "NIZHO_AU_PS": str(self.ps),
+               "NIZHO_AU_PERMS": str(PERMS), "NIZHO_AU_TODAY": "2026-12-30"}
+        (self.t / "tmp").mkdir()
+        r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 143, r.stderr)
+        self.assertEqual(self.mark(), {"day": "2026-12-30", "done": "0", "fails": "0"})
+        self.assertEqual(list((self.t / "tmp").iterdir()), [], "the work folder is removed")
+
+    def test_a_run_that_is_killed_counts(self):
+        """SIGKILL (no memory left, power cut) runs no trap: the run was counted before anything was asked."""
+        flatpak = self.t / "bin" / "flatpak"
+        flatpak.write_text("#!/bin/sh\n[ \"$1\" = remote-ls ] && { echo remote-ls >> \"$T/flatpak.log\"; kill -KILL $PPID; "
+                           "exit 1; }\n" + flatpak.read_text())
+        stand_in = self.t / "bin" / "timeout"       # the script itself is the parent of the fake
+        stand_in.write_text("#!/bin/sh\nshift\nexec \"$@\"\n")
+        stand_in.chmod(0o755)
+        for _ in range(8):
+            self.run_script("2026-12-30")
+        self.assertEqual(self.asked(), 6)
+
+    def test_a_download_that_fails_starts_at_most_twice_a_day(self):
+        (self.t / "update-fails").write_text("")
+        for _ in range(8):
+            self.run_script("2026-12-30")
+        log = (self.t / "flatpak.log").read_text()
+        self.assertEqual(sum(l.startswith("update ") for l in log.splitlines()), 2)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write everywhere")
+    def test_without_a_mark_nothing_is_asked(self):
+        self.state.parent.mkdir(parents=True)
+        self.state.parent.chmod(0o555)
+        r = self.run_script("2026-12-30")
+        self.state.parent.chmod(0o755)
+        self.assertEqual((r.returncode, self.asked()), (1, 0))
+        self.assertIn("nothing was asked", r.stderr)
+
+    def test_the_switch_wins_over_the_mark(self):
+        self.conf.parent.mkdir()
+        self.conf.write_text("auto=off\n")
+        self.run_script("2026-12-30")
+        self.assertFalse(Path(str(self.state) + ".day").exists())
+        self.assertEqual(self.asked(), 0)
+
+    def test_a_damaged_mark_means_run(self):
+        self.state.parent.mkdir(parents=True)
+        for text in ("", "day=2026-12-30\ndone=yes\n", "done=1\n", "day=2026-12-30; rm -rf x\ndone=1\n",
+                     "day=2026-12-30\ndone=0\nfails=$(id)\n", "\x00\xff"):
+            Path(str(self.state) + ".day").write_bytes(text.encode("latin-1"))
+            before = self.asked()
+            self.run_script("2026-12-30")
+            self.assertEqual(self.asked(), before + 1, repr(text))
+
+    def test_timer_is_hourly_and_never_wakes_the_computer(self):
+        units = SYSTEM / "systemd"
+        timer = (units / "nizho-app-update.timer").read_text()
+        lines = [l.strip() for l in timer.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        self.assertIn("OnCalendar=hourly", lines)
+        self.assertIn("Persistent=true", lines)
+        self.assertFalse(any(l.startswith("WakeSystem") for l in lines))
+        service = (units / "nizho-app-update.service").read_text()
+        self.assertIn("ConditionACPower=true", service)
+        gate = (units / "meeting-gate" / "50-nizho-meeting-user.conf").read_text()
+        self.assertIn("nizho-meeting-wait --user", gate)
 
 
 class PermsTest(unittest.TestCase):

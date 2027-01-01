@@ -11,8 +11,16 @@
 #   no_list=<sources that gave no update list>  update_failed=<sources whose update failed>  (remote names)
 # Each source (Flatpak remote) is asked and updated on its own, so one that does not answer does not stop
 # the others. result=failed only when no source could be used; the exit code is 1 when any source failed.
+# Day mark: <Record>.day   (day=<YYYY-MM-DD>  done=<0|1>  fails=<number>)
+#   The timer starts this script every hour. Once a run has asked every source and none failed, the day is
+#   marked done and the later starts of that day end here, before anything is asked. A run that was skipped
+#   (battery, metered, no network) leaves no mark, so the next hour tries again. A run that failed is tried
+#   again too, but after 6 failed runs the day is left alone. A run whose download failed counts as three, so
+#   a big download that cannot finish starts at most twice a day. If the mark cannot be written (a full disk),
+#   nothing is asked: without it every hour would start from the beginning.
 # Anything this script cannot tell (no battery, no NetworkManager) counts as "allowed".
-# Test overrides (env): NIZHO_AU_CONF, NIZHO_AU_STATE, NIZHO_AU_PS, NIZHO_AU_PERMS. nmcli and flatpak come from PATH.
+# Test overrides (env): NIZHO_AU_CONF, NIZHO_AU_STATE, NIZHO_AU_PS, NIZHO_AU_PERMS, NIZHO_AU_TODAY.
+# nmcli and flatpak come from PATH.
 conf=${NIZHO_AU_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/nizho/app-update.conf}
 state=${NIZHO_AU_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/nizho/app-update}
 PS=${NIZHO_AU_PS:-/sys/class/power_supply}
@@ -20,6 +28,24 @@ PS=${NIZHO_AU_PS:-/sys/class/power_supply}
 if [ -r "$conf" ] && grep -qx 'auto=off' "$conf"; then
     exit 0
 fi
+
+today=${NIZHO_AU_TODAY:-$(date +%F)}
+max_fails=6
+fails=0
+if [ -r "$state.day" ]; then
+    m_day=$(sed -n 's/^day=\([0-9-]*\)$/\1/p' "$state.day" | head -n 1)
+    m_done=$(sed -n 's/^done=\([01]\)$/\1/p' "$state.day" | head -n 1)
+    m_fails=$(sed -n 's/^fails=\([0-9]\{1,3\}\)$/\1/p' "$state.day" | head -n 1)
+    if [ "$m_day" = "$today" ]; then
+        [ "$m_done" = 1 ] && exit 0
+        fails=${m_fails:-0}
+        [ "$fails" -ge "$max_fails" ] && exit 0
+    fi
+fi
+mark() { # done fails
+    mkdir -p "$(dirname "$state")" 2>/dev/null || return 1
+    printf 'day=%s\ndone=%s\nfails=%s\n' "$today" "$1" "$2" > "$state.day.new" && mv -f "$state.day.new" "$state.day"
+}
 
 record() { # result count held apps held-apps no-list update-failed
     mkdir -p "$(dirname "$state")" 2>/dev/null || return 0
@@ -79,7 +105,23 @@ if no_network; then record offline 0 0 "" ""; exit 0; fi
 perms=${NIZHO_AU_PERMS:-/usr/libexec/nizho-app-update-perms}
 
 tmp=$(mktemp -d) || exit 1
-trap 'rm -rf "$tmp"' EXIT
+# From here on the sources are asked. Unless the end is reached with every source answering, the run
+# counts as failed for today's mark. (A run stopped by a signal, as at shutdown, does not count.)
+ok=no
+cost=1
+if ! mark 0 $((fails + 1)) 2>/dev/null; then
+    rm -rf "$tmp"
+    echo "nizho-app-update: could not write $state.day, so nothing was asked" >&2
+    exit 1
+fi
+# shellcheck disable=SC2317 # called by the EXIT trap
+finish() {
+    rm -rf "$tmp"
+    if [ "$ok" = yes ]; then mark 1 "$fails"; else mark 0 $((fails + cost)); fi
+}
+trap finish EXIT
+# sh is bash here, and bash runs the EXIT trap for a signal too: without this a shutdown counted as a failed run.
+trap 'trap - EXIT; rm -rf "$tmp"; mark 0 "$fails"; exit 143' HUP INT TERM
 snap() { flatpak list --user --app --columns=application,active,name 2>/dev/null; }
 clean() { tr -d '\000-\011\013-\037,=' | grep -v '^$'; }
 snap > "$tmp/before"
@@ -222,5 +264,7 @@ elif [ -n "$update_failed" ]; then result=failed
 else result=nothing
 fi
 record "$result" "$count" "$held" "$(paste -sd, "$tmp/names")" "$(paste -sd, "$tmp/held-names")" "$no_list" "$update_failed"
+[ -z "$update_failed" ] || cost=3
 [ -z "$no_list$update_failed" ] || exit 1
+ok=yes
 exit 0

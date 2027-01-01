@@ -97,7 +97,7 @@ Four smaller things belong here:
 ### Updates of your apps
 
 - **Who:** Flathub, `dl.flathub.org`. A company named Fastly delivers its files, so Fastly gets the requests too.
-- **When:** once a day. Skipped on battery, on a metered network and without internet.
+- **When:** once a day, and up to six times a day after a failed or skipped try. Skipped on battery, on a metered network and without internet.
 - **Sent:** which files are wanted. From that, the server can tell which apps are updated.
 - **Turn off:** Settings, Updates, "Update apps automatically".
 - **How we know:** `dl.flathub.org` was seen once in a test on 19 December 2026, in a virtual machine. We did not find out

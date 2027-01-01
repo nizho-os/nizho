@@ -31,11 +31,17 @@ exactly that: we haven't tried it.
 
 ### Installing, updating, rolling back
 
-- **Automatic app updates.** A daily user timer (`nizho-app-update.timer`) runs
-  `flatpak update --user` for the apps you installed and the runtimes they use, at a
-  random time within an hour of its daily slot and at the lowest CPU and disk priority.
+- **Automatic app updates.** A user timer (`nizho-app-update.timer`) runs
+  `flatpak update --user` once a day for the apps you installed and the runtimes they use,
+  at the lowest CPU and disk priority.
   It runs only on mains power and skips when NetworkManager reports a metered connection
-  or no network. An app is not updated automatically when any permission entry in its update's
+  or no network. The timer starts the job every hour (within ten minutes after the hour). Once
+  a run has asked every source and none failed, the day is marked done
+  (`~/.local/state/nizho/app-update.day`) and the later starts of that day end at once. A
+  start that was skipped (battery, metered, no network, for example right after waking)
+  leaves no mark, so the next hour tries again; a run that failed is tried again up to
+  five more times that day (one more time when a download failed). The timer does not wake the computer, and on battery the job
+  does not start. Meeting mode still holds the job back and the switch still turns it off. An app is not updated automatically when any permission entry in its update's
   metadata differs from the installed version (folders, sockets, devices, bus names, USB devices,
   portal policies, or anything unrecognised), including a change of order; only identical
   permissions update automatically; App Library's Update apps installs it, and does not list the new
@@ -60,8 +66,9 @@ exactly that: we haven't tried it.
   notifications. Apps that are open keep running the old version until they start again.
   The battery check ignores batteries that belong to a device (a wireless mouse, a game
   controller). The skip rules, the permission comparison and the record are tested in CI against fake
-  `nmcli` and `flatpak` programs, and the Settings wording with unit tests. Not yet tested
-  in a VM or on hardware.
+  `nmcli` and `flatpak` programs, and the Settings wording with unit tests. The hourly
+  timer itself (that systemd starts it after waking and skips it on battery) is not yet tested
+  in a VM or on hardware; nothing else here is either.
 - **Installer ISO with disk encryption (first version).** `scripts/make-iso.sh`
   builds an installer from the image using Fedora's installer (Anaconda), set up
   in `system/installer/config.toml`. You pick the disk, nothing is written before

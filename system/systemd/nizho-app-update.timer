@@ -2,10 +2,14 @@
 Description=Update your apps once a day
 
 [Timer]
-OnCalendar=daily
+# Every hour, so that a run that was skipped (battery, metered network, no network yet after waking) or
+# that failed is tried again the same day. The job itself ends at once when today's run is already done
+# (see the day mark in /usr/libexec/nizho-app-update). The timer does not wake the computer (no WakeSystem),
+# and the service starts only on mains power.
+OnCalendar=hourly
 Persistent=true
-# Spread over an hour; the job runs at the lowest CPU and disk priority, so a run caught up at login stays out of the way.
-RandomizedDelaySec=1h
+# Spread over ten minutes; the job runs at the lowest CPU and disk priority, so a run caught up at login stays out of the way.
+RandomizedDelaySec=10min
 
 [Install]
 WantedBy=timers.target
