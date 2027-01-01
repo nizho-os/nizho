@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../desktop/plasma-launcher/contents/ui/Match.js" as Match
+import "../../desktop/plasma-launcher/contents/ui/SettingsPages.js" as SettingsPages
 
 // The launcher's search results: a typed word must start a word of the name or the line under it.
 TestCase {
@@ -30,14 +31,11 @@ TestCase {
             { tag: "night light does not list a game", typed: "night light", name: "Knights", desc: "Chess game", want: false },
             { tag: "four letters of an everyday word", typed: "pass", name: "KRuler", desc: "Screen Ruler", want: false },
             { tag: "password", typed: "password", name: "KWalletManager", desc: "Wallet Management Tool", want: true },
-            { tag: "password of an account", typed: "password", name: "Users", desc: "Manage user accounts", want: true },
             { tag: "password does not list other accounts", typed: "password", name: "Online Accounts", desc: "Configure your internet accounts", want: false },
             { tag: "name in two words", typed: "libreoffice", name: "Libre Office", desc: "", want: true },
-            { tag: "everyday word, resolution", typed: "resolution", name: "Display Configuration", desc: "Manage and configure monitors and displays", want: true },
             { tag: "everyday word, uninstall", typed: "uninstall", name: "App Library", desc: "Find and install apps", want: true },
             { tag: "everyday word, remove", typed: "remove", name: "App Library", desc: "Find and install apps", want: true },
             { tag: "a word of the longer line that is gone, flathub", typed: "flathub", name: "App Library", desc: "Find and install apps", want: true },
-            { tag: "a word of the longer line that is gone, pair", typed: "pair", name: "Bluetooth", desc: "Connect devices", want: true },
             { tag: "pair does not list others", typed: "pair", name: "KPatience", desc: "Solitaire card game", want: false },
             { tag: "everyday word, uninstall in Discover", typed: "uninstall", name: "Discover", desc: "Software Center", want: true },
             { tag: "kind of app, file manager", typed: "file manager", name: "Files", desc: "Dolphin", want: true },
@@ -51,11 +49,7 @@ TestCase {
             { tag: "kind of app, file manager is not Ark", typed: "file manager", name: "Archives", desc: "Ark", want: false },
             { tag: "everyday word being typed", typed: "unins", name: "App Library", desc: "Find and install apps", want: true },
             { tag: "everyday word, vscode", typed: "vscode", name: "Visual Studio Code", desc: "Text Editor", want: true },
-            { tag: "everyday word, vpn", typed: "vpn", name: "Wi-Fi & Networking", desc: "", want: true },
             { tag: "everyday word, email", typed: "email", name: "KMail", desc: "Mail Client", want: true },
-            { tag: "dark mode is in Nizho Settings", typed: "dark mode", name: "Settings", desc: "Nizho system settings", want: true },
-            { tag: "light mode is in Nizho Settings", typed: "light mode", name: "Settings", desc: "Nizho system settings", want: true },
-            // KDE's page changes the windows only: the bar, the wallpaper and the icons stay.
             { tag: "dark mode is not KDE's colours", typed: "dark mode", name: "Colors", desc: "Choose color scheme", want: false },
             { tag: "other console", typed: "konsole", name: "Akonadi Console", desc: "Akonadi Management and Debugging Console", want: false },
             { tag: "hidden keyword", typed: "youtube", name: "Online Accounts", desc: "Configure your internet accounts such as Google, Live, Owncloud", want: false },
@@ -66,6 +60,37 @@ TestCase {
     }
     function test_shown(d) {
         compare(Match.shown(d.typed, d.name, d.desc), d.want)
+    }
+
+    // The first own page for what is typed: [name, 2 for a word typed in full, 1 for the beginning of one].
+    function first(typed) {
+        const fit = SettingsPages.PAGES.map(p => [p.name, SettingsPages.fits(typed, p)]).filter(p => p[1] > 0)
+        return (fit.filter(p => p[1] === 2)[0] || fit[0] || ["", 0]).join()
+    }
+    function test_pages_data() {
+        const full = {
+            "battery": "Battery", "dock": "Dock", "wallpaper": "Wallpaper", "display": "Display", "top bar": "Top bar", "widgets": "Widgets",
+            "backup": "Backup", "text size": "Fonts and text size", "touchpad": "Touchpad", "bluetooth": "Bluetooth", "update": "Updates",
+            "firewall": "Firewall", "vpn": "VPN", "wifi": "Wi-Fi", "Wi-Fi": "Wi-Fi", "sound": "Sound", "volume": "Sound", "brightness": "Display",
+            "resolution": "Display", "dark mode": "Light or dark", "night light": "Night light", "pair": "Bluetooth", "password": "Users and password",
+            "keyboard layout": "Keyboard", "printer": "Printers", "lock screen": "Screen locking", "time zone": "Date and time zone",
+            "language": "Language and region", "notifications": "Notifications", "dns": "Encrypted DNS", "storage": "Free space",
+            "ssh": "Remote login", "shortcuts": "Shortcuts", "change wallpaper": "Wallpaper", "battery settings": "Battery", "  DOCK ": "Dock",
+            "tap to click": "Touchpad", "about": "This computer", "sleep": "Sleep and lid", "screen saver": "Screen saver" }
+        const rows = Object.keys(full).map(typed => ({ tag: typed, typed, want: full[typed] + ",2" }))
+        // The names KDE gives these pages, which the search leaves out, still lead to ours.
+        for (const typed of ["Wi-Fi & Networking", "Display Configuration", "Global Theme", "Colors", "Day-Night Cycle", "Animations", "Application Permissions",
+            "Software Update", "Power Management", "Region & Language", "Date & Time", "Default Applications", "Autostart", "Screen Locking", "Login Screen", "About this System"])
+            rows.push({ tag: "KDE's name, " + typed, typed, some: true })
+        const started = { "batt": "Battery", "wallp": "Wallpaper", "blueto": "Bluetooth", "firew": "Firewall", "touch": "Touchpad", "text si": "Fonts and text size" }
+        for (const typed of Object.keys(started)) rows.push({ tag: "beginning, " + typed, typed, want: started[typed] + ",1" })
+        for (const typed of ["", " ", "settings", "the", "konsole", "xyz", "firefox", "calculator", "=12*8", "battery konsole", "தமிழ்"])
+            rows.push({ tag: "none, " + typed, typed, want: ",0" })
+        return rows
+    }
+    function test_pages(d) {
+        if (d.some) verify(first(d.typed) !== ",0")
+        else compare(first(d.typed), d.want)
     }
 
     // The letter each app is listed under in the A to Z list.

@@ -208,7 +208,11 @@ Item {
         if (!full.searching || !entry) {
             return;
         }
-        full.searchModel.trigger(entry.row, "", null);
+        if (entry.page) {
+            root.openPlace(entry.page);
+        } else {
+            full.searchModel.trigger(entry.row, "", null);
+        }
         root.expanded = false;
     }
 

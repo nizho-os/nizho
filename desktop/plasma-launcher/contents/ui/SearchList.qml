@@ -1,6 +1,6 @@
 /*
-    What the launcher shows for the words typed: the results of Plasma's search whose name or line underneath starts with
-    each typed word (Match.js).
+    What the launcher shows for the words typed: Nizho's own settings pages (SettingsPages.js), then the results of
+    Plasma's search whose name or line underneath starts with each typed word (Match.js).
 
     Plasma's search changes its rows in hundreds of small steps while it answers. They are read as a whole, once the last
     step of a turn is in, and the view gets lines that are only added and taken away at the end.
@@ -12,6 +12,7 @@ import QtQuick
 import org.kde.kitemmodels as KItemModels
 
 import "Match.js" as Match
+import "SettingsPages.js" as SettingsPages
 
 QtObject {
     id: list
@@ -20,7 +21,7 @@ QtObject {
     property var source: null
     property string typed: ""
 
-    // The results in the order they are shown: { key, display, description, decoration, favoriteId, row }.
+    // The results in the order they are shown: { key, display, description, decoration, favoriteId, page, row }.
     property var entries: []
     // One line for each entry, for the view.
     readonly property ListModel lines: ListModel {}
@@ -48,8 +49,12 @@ QtObject {
     function plainId(id) { return String(id || "").replace(/^applications:/, "").replace(/^.*\//, "").replace(/\.desktop(\?.*)?$/, "") }
 
     function found() {
+        const own = SettingsPages.PAGES.map((page, i) => ({ page, fit: SettingsPages.fits(typed, page) })).filter(p => p.fit > 0)
+            .map(p => ({ rank: p.fit === 2 ? 0 : 3, key: "page:" + p.page.name, display: p.page.name, description: SettingsPages.says(p.page),
+                decoration: p.page.icon || "nizho-settings", favoriteId: "", page: p.page, row: -1 }))
         const names = source ? source.KItemModels.KRoleNames : null
         const theirs = []
+        const typedPlain = Match.words(typed).join("")
         for (let row = 0; source && row < source.rowCount(); row++) {
             const at = source.index(row, 0)
             const said = role => source.data(at, names.role(role))
@@ -60,10 +65,15 @@ QtObject {
             }
             const favoriteId = String(said("favoriteId") || "")
             const id = plainId(favoriteId || said("url"))
-            theirs.push({ key: "app:" + (id || display + "/" + description),
-                display, description, decoration: said("decoration") || "", favoriteId, row })
+            if (SettingsPages.TWINS.indexOf(id) >= 0) {
+                continue
+            }
+            const plain = Match.words(display).join("")
+            theirs.push({ rank: plain === typedPlain ? 1 : plain.startsWith(typedPlain) ? 2 : 4, key: "app:" + (id || display + "/" + description),
+                display, description, decoration: said("decoration") || "", favoriteId, page: null, row })
         }
-        return theirs
+        // The same rank keeps the order of Plasma's search (sort is stable).
+        return own.concat(theirs).sort((a, b) => a.rank - b.rank)
     }
 
     function read() {

@@ -12,36 +12,27 @@ function words(text) {
         .split(/[^0-9a-z\u00aa-\u1fff\u2070-\uffff]+/).filter(w => w.length > 0)
 }
 
-// What people type for things whose name says it differently, and the words to look for instead:
-// "resolution" is Display Configuration, "vscode" is Visual Studio Code, and
-// "file manager" is Files, whose second line is its own name, Dolphin.
+// What people type for apps whose name says it differently, and the words to look for instead: "vscode" is Visual
+// Studio Code, and "file manager" is Files, whose second line is its own name, Dolphin. The words for a setting are in
+// SettingsPages.js.
 const KNOWN = {
     "archiving tool": ["ark"],
-    "brightness": ["display", "power"],
     "capture": ["spectacle"],
     "contact manager": ["kaddressbook"],
-    "dark mode": ["nizho settings"],
-    "dark theme": ["nizho settings"],
     "document viewer": ["okular"],
     "email": ["mail"],
     "file manager": ["dolphin"],
     "flathub": ["app library"],
     "gimp": ["image manipulation"],
     "image viewer": ["gwenview"],
-    "light mode": ["nizho settings"],
-    "light theme": ["nizho settings"],
     "mail client": ["kmail"],
     "music player": ["elisa"],
     "organizer": ["korganizer"],
-    "pair": ["bluetooth"],
-    "password": ["wallet", "user accounts"],
+    "password": ["wallet"],
     "remove": ["app library", "discover"],
-    "resolution": ["display"],
     "scientific calculator": ["kcalc"],
     "uninstall": ["app library", "discover"],
     "video player": ["dragon player"],
-    "volume": ["sound", "audio"],
-    "vpn": ["networking"],
     "vscode": ["visual studio code"]
 }
 

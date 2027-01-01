@@ -10,7 +10,9 @@
 import QtQuick
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
+import org.kde.kwindowsystem
 import org.kde.plasma.private.kicker as Kicker
 import org.kde.plasma.workspace.dbus as DBus
 
@@ -80,6 +82,21 @@ PlasmoidItem {
 
     Kicker.ProcessRunner {
         id: processRunner
+    }
+
+    // Programs start through this helper, as from every widget (system/nizho-shell-run).
+    P5Support.DataSource { id: run; engine: "executable"; onNewData: source => disconnectSource(source) }
+    readonly property string shellRun: "/usr/libexec/nizho-shell-run "
+
+    // Opens a line of SettingsPages.js.
+    function openPlace(place) {
+        if (place.opens === "desktop") {
+            KWindowSystem.showingDesktop = true
+        } else if (place.opens) {
+            run.connectSource(shellRun + "cmd kcmshell6 " + place.opens)
+        } else {
+            run.connectSource(shellRun + "cmd env 'NIZHO_SETTINGS_PAGE=" + place.page + "' nizho-settings-gtk")
+        }
     }
 
     // The mark's two grey side pieces vanish on the dark top bar, so the dark look uses a variant

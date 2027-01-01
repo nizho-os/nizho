@@ -150,7 +150,7 @@ TestCase {
         }
     }
 
-    function theirs() { return results.entries.map(e => e.display) }
+    function theirs() { return results.entries.filter(e => !e.page).map(e => e.display) }
     // Until the new answer is there, Enter must not open what was found for the old words.
     function test_old_results_are_gone_with_the_letter() {
         for (const app of ["Sound Editor", "Software"]) raw.append({ fit: 1, display: app, description: "", favoriteId: app, url: "", decoration: "" })
