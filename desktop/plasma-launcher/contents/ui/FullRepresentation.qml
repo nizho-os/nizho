@@ -199,6 +199,7 @@ Item {
                 listScroller.contentItem.contentY = 0;
                 searchField.forceActiveFocus();
                 acc.refresh();
+                clearRecent.sure = false;
             }
         }
     }
@@ -651,11 +652,12 @@ Item {
                         }
                         PC3.ToolButton {
                             visible: recentView.count > 0
-                            text: i18nc("@action:button forget the recent apps", "Clear")
+                            text: clearRecent.sure ? i18nc("@action:button asks once more", "Clear recent apps?") : i18nc("@action:button forget the recent apps", "Clear")
                             PC3.ToolTip.text: i18nc("@info:tooltip", "Forget which apps you opened recently")
                             PC3.ToolTip.visible: hovered
                             PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
-                            onClicked: root.recentModel.trigger(0, "_kicker_forgetAll", null)
+                            onClicked: clearRecent.press()
+                            AskOnce { id: clearRecent; onAgreed: root.recentModel.trigger(0, "_kicker_forgetAll", null) }
                         }
                     }
                     GridView {

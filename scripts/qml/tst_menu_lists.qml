@@ -113,7 +113,17 @@ TestCase {
         mouseClick(all(page, "settingsLink")[0])
         compare(spy.signalArguments[0][0], "address:Clipboard")
 
-        mouseClick(all(page, "clearAll")[0])
+        // It asks once; a double click is not an answer, and going on with something else takes the question away.
+        var clear = all(page, "clearAll")[0]
+        mouseClick(clear)
+        mouseClick(clear)
+        compare(all(page, "clip").length, 3)
+        compare(clear.text, "Clear all copies?")
+        mouseClick(all(page, "clip")[1], 100, 20)
+        compare(clear.text, "Clear all")
+        mouseClick(clear)
+        wait(600)
+        mouseClick(clear)
         compare(all(page, "clip").length, 0)
         verify(words(page).indexOf("The clipboard history is empty.") >= 0)
     }

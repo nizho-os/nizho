@@ -14,12 +14,19 @@ Page {
     settingsLabel: i18n("Clipboard settings")
     address: "Clipboard"
 
+    // What is cleared cannot be brought back, so it asks once, as Forget does on the Wi-Fi page.
     tail: Button {
+        id: clearAll
         objectName: "clearAll"
+        property bool sure: false
         t: page.t
         visible: list.count > 0
-        text: i18n("Clear all")
-        onClicked: page.clips.clear()
+        text: sure ? i18n("Clear all copies?") : i18n("Clear all")
+        // The question takes the button's place: a double click must not answer it.
+        Timer { id: read; interval: 500 }
+        onSureChanged: if (sure) read.restart()
+        onVisibleChanged: sure = false
+        onClicked: if (!sure) sure = true; else if (!read.running) { sure = false; page.clips.clear() }
     }
 
     Label {
@@ -50,7 +57,7 @@ Page {
             pressable: true
             checked: held
             button.Accessible.description: held ? i18n("On the clipboard now") : ""
-            onClicked: page.clips.use(page.clips.id(model))
+            onClicked: { clearAll.sure = false; page.clips.use(page.clips.id(model)) }
             Icon { objectName: "mark"; visible: held; anchors.verticalCenter: parent.verticalCenter; name: "check"; size: 18; color: page.t.hi }
         }
     }
