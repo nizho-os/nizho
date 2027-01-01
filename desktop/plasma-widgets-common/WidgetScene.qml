@@ -18,8 +18,29 @@ Item {
     property QtObject desktop
     readonly property int desktopId: desktop && desktop.id !== undefined ? desktop.id : -1
     readonly property string wallpaperColour: DesktopState.wallpaperColours[desktopId] || ""
-    function look() { if (shown && desktop) DesktopState.lookAt(desktopId, desktop.wallpaperGraphicsObject, Date.now()) }
+    readonly property QtObject wallpaper: desktop?.wallpaperGraphicsObject ?? null
+    function look(gap) { if (shown && desktop) DesktopState.lookAt(desktopId, wallpaper, Date.now(), gap) }
     onBehindAppChanged: if (behindApp) look()
+    onShownChanged: if (shown && behindApp) look()
+
+    // Another wallpaper, or Light and Dark, which bring their own: the old colour is wrong from now on. Looked at when
+    // the new picture has faded in, and once more for a large one that loads slowly.
+    function renewed() {
+        if (!desktop)
+            return
+        DesktopState.forget(desktopId)
+        fadedIn.restart()
+        loaded.restart()
+    }
+    onWallpaperChanged: renewed()
+    onDarkChanged: renewed()
+    Connections {
+        target: scene.wallpaper?.configuration ?? null
+        ignoreUnknownSignals: true
+        function onValueChanged() { scene.renewed() }
+    }
+    Timer { id: fadedIn; interval: 900; onTriggered: scene.look(500) }
+    Timer { id: loaded; interval: 3000; onTriggered: scene.look(500) }
     // The first look, once the wallpaper has had time to load.
     Timer { interval: 3000; running: scene.desktop !== null; onTriggered: scene.look() }
 

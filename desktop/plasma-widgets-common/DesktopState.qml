@@ -45,13 +45,14 @@ QtObject {
     onDesktopFocusedChanged: recount()
 
     // The wallpaper's main colour, "#rrggbb", by desktop (containment id): the receded cards take its hue. The
-    // picture is looked at once for all widgets of a desktop, at 128 x 128, and again when they recede later on:
-    // the wallpaper may have changed with the time of day, or by hand.
+    // picture is looked at once for all widgets of a desktop, at 128 x 128, again when they recede later on (the
+    // wallpaper changes with the time of day), and soon after another one is chosen: WidgetScene.qml sees that.
     property var wallpaperColours: ({})
     property var lookedAt: ({})
     readonly property int lookAgainAfter: 60000
-    function lookAt(containment, item, now) {
-        if (!item || now - (lookedAt[containment] || -Infinity) < lookAgainAfter)
+    function forget(containment) { delete lookedAt[containment] }
+    function lookAt(containment, item, now, gap) {
+        if (!item || now - (lookedAt[containment] ?? -Infinity) < (gap ?? lookAgainAfter))
             return false
         lookedAt[containment] = now
         looker.createObject(state, { containment: containment, source: item })

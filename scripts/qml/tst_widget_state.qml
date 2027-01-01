@@ -6,6 +6,7 @@ import "titles-hidden-cases.js" as Hidden
 // What the desktop widgets share: whether an app is in front, whether a widget can be seen, and whether a title
 // may be named. Plasma's modules are stand-ins (scripts/qml/fakes).
 TestCase {
+    id: stage
     name: "WidgetState"
 
     Component { id: sourceC; CaptureSource {} }
@@ -163,6 +164,36 @@ TestCase {
         verify(DesktopState.lookAt(8, item, 1500), "another desktop")
         tryVerify(function () { return DesktopState.wallpaperColours[7] === "#c04020" }, 5000)
         verify(DesktopState.lookAt(7, item, 1000 + DesktopState.lookAgainAfter))
+    }
+
+    // Another wallpaper, or another look: the tint follows within seconds, not at the next look a minute later.
+    Component { id: sceneC; WidgetScene {} }
+    Component {
+        id: deskC
+        QtObject {
+            id: desk
+            property int id: 21
+            property QtObject config: QtObject { signal valueChanged(string key, var value) }
+            property Rectangle wallpaperGraphicsObject: Rectangle { parent: stage; width: 40; height: 40; color: "#c04020"; property QtObject configuration: desk.config }
+        }
+    }
+    function test_a_new_wallpaper_is_seen_soon() {
+        const desk = createTemporaryObject(deskC, this), scene = createTemporaryObject(sceneC, this, { desktop: desk })
+        tryCompare(scene, "wallpaperColour", "#c04020", 5000)
+        desk.wallpaperGraphicsObject.color = "#2040c0"
+        desk.config.valueChanged("Image", "file:///new.jpg")
+        tryCompare(scene, "wallpaperColour", "#2040c0", 5000, "another picture")
+        desk.wallpaperGraphicsObject = createTemporaryQmlObject("import QtQuick; Rectangle { width: 40; height: 40; color: '#20a040' }", this)
+        tryCompare(scene, "wallpaperColour", "#20a040", 5000, "another kind of wallpaper")
+        desk.wallpaperGraphicsObject.color = "#a0a020"
+        scene.renewed()
+        // Nobody sees the widget: it looks when it is seen again.
+        DesktopState.locked = true
+        wait(1200)
+        compare(scene.wallpaperColour, "#20a040")
+        DesktopState.locked = false
+        DesktopState.tasks.append(win(5000, true))
+        tryCompare(scene, "wallpaperColour", "#a0a020", 5000)
     }
 
     // The name of a home network can lead to the home, so it follows the rule for titles.
