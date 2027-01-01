@@ -78,16 +78,13 @@ Item {
         return root.rootModel.count > 1 ? root.rootModel.modelForRow(1) : null;
     }
     readonly property var searchModel: root.runnerModel.count ? root.runnerModel.modelForRow(0) : null
-    // What the search list shows: the results whose name or the line under it starts with each typed
-    // word (Match.js). Plasma's own matching also finds spelling slips and hidden keywords.
-    KItemModels.KSortFilterProxyModel {
-        id: searchShown
-        sourceModel: full.searchModel
-        filterRowCallback: (row, parent) => {
-            const m = full.searchModel;
-            const i = m.index(row, 0, parent);
-            return Match.shown(searchField.text, m.data(i, Qt.DisplayRole), m.data(i, Qt.UserRole + 1));
-        }
+    SearchList {
+        id: results
+        source: full.searchModel
+        typed: searchField.text.startsWith("=") ? "" : searchField.text
+        // The row the keyboard is on stays the same row while more results come in.
+        chosen: searchView.activeFocus ? searchView.currentIndex : -1
+        onMoved: to => searchView.currentIndex = to
     }
 
     // The launcher's own colours, by day and by night (Look.js).
@@ -201,14 +198,17 @@ Item {
         if (!model || index < 0) {
             return;
         }
-        if (model === searchShown) {
-            model = full.searchModel;
-            index = searchShown.mapToSource(searchShown.index(index, 0)).row;
-            if (!model || index < 0) {
-                return;
-            }
-        }
         model.trigger(index, "", null);
+        root.expanded = false;
+    }
+
+    // Opens a line of the search.
+    function openResult(n) {
+        const entry = results.entries[n];
+        if (!full.searching || !entry) {
+            return;
+        }
+        full.searchModel.trigger(entry.row, "", null);
         root.expanded = false;
     }
 
@@ -341,22 +341,15 @@ Item {
                 // A sum is not sent to the search: only "=" text is worked out, here.
                 onTextChanged: {
                     root.runnerModel.query = text.startsWith("=") ? "" : text;
-                    searchShown.invalidateFilter();
-                }
-
-                function openResult(n) {
-                    if (full.searching && n < searchView.count) {
-                        full.launch(searchShown, n);
-                    }
                 }
 
                 Keys.onDownPressed: full.searching ? full.focusFirst(searchView) : full.focusFirst(pinnedView)
-                Keys.onReturnPressed: openResult(0)
-                Keys.onEnterPressed: openResult(0)
+                Keys.onReturnPressed: full.openResult(0)
+                Keys.onEnterPressed: full.openResult(0)
                 // Ctrl+1 .. Ctrl+9 open that result (plain digits are part of what you type).
                 Keys.onPressed: event => {
                     if ((event.modifiers & Qt.ControlModifier) && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
-                        openResult(event.key - Qt.Key_1);
+                        full.openResult(event.key - Qt.Key_1);
                         event.accepted = true;
                     }
                 }
@@ -444,13 +437,13 @@ Item {
                 rightMargin: searchBar.visible ? searchBar.width + Kirigami.Units.smallSpacing : Kirigami.Units.largeSpacing
                 boundsBehavior: Flickable.StopAtBounds
                 activeFocusOnTab: true
-                model: searchShown
+                model: results.lines
                 Accessible.name: i18nc("@label", "Results")
                 Accessible.role: Accessible.List
                 PC3.ScrollBar.vertical: PC3.ScrollBar { id: searchBar }
 
-                Keys.onReturnPressed: full.launch(model, currentIndex)
-                Keys.onEnterPressed: full.launch(model, currentIndex)
+                Keys.onReturnPressed: full.openResult(currentIndex)
+                Keys.onEnterPressed: full.openResult(currentIndex)
                 Keys.onUpPressed: event => {
                     if (currentIndex <= 0) {
                         searchField.forceActiveFocus();
@@ -459,15 +452,29 @@ Item {
                     }
                 }
 
-                delegate: AppRow {
-                    view: searchView
-                    // Enter in the search field opens the first result, so it is marked while typing.
-                    lead: index === 0
-                    marked: lead && searchField.activeFocus
+                // The first row is taller than the others and stands partly over this space (ResultSlot.qml).
+                header: Item { height: searchView.leadHeight - searchView.rowHeight }
+                onCurrentIndexChanged: if (currentIndex === 0) positionViewAtBeginning()
+
+                delegate: ResultSlot {
+                    id: slot
                     width: searchView.width - searchView.leftMargin - searchView.rightMargin
-                    height: lead ? searchView.leadHeight : searchView.rowHeight
-                    keyHint: lead ? i18nc("@info pressing Enter opens this app", "Enter opens")
-                        : index < 9 ? i18nc("@info keyboard shortcut, %1 is a digit", "Ctrl+%1", index + 1) : ""
+                    leadHeight: searchView.leadHeight
+                    rowHeight: searchView.rowHeight
+
+                    AppRow {
+                        index: slot.index
+                        model: slot.model
+                        view: searchView
+                        entry: results.entries[index] ?? ({})
+                        // Enter in the search field opens the first result, so it is marked while typing.
+                        lead: slot.lead
+                        marked: lead && searchField.activeFocus
+                        width: slot.width
+                        height: parent.height
+                        keyHint: lead ? i18nc("@info pressing Enter opens this app", "Enter opens")
+                            : index < 9 ? i18nc("@info keyboard shortcut, %1 is a digit", "Ctrl+%1", index + 1) : ""
+                    }
                 }
 
                 PlasmaExtras.PlaceholderMessage {
@@ -1038,6 +1045,8 @@ Item {
         required property int index
         required property var model
         property Flickable view
+        // What the row shows: the model's own row, or a result of the search (SearchList.qml).
+        property var entry: model
         property bool marked: false
         property string keyHint: ""
         // The first result while typing: larger, because Enter opens it.
@@ -1046,21 +1055,21 @@ Item {
         property bool inList: false
         property string letter: ""
 
-        readonly property string details: model.description ?? ""
+        readonly property string details: entry.description ?? ""
 
         hoverEnabled: true
         focusPolicy: Qt.NoFocus
-        text: model.display
+        text: entry.display ?? ""
         Accessible.role: Accessible.ListItem
-        Accessible.description: details !== model.display ? details : ""
+        Accessible.description: details !== entry.display ? details : ""
         Accessible.selected: view.activeFocus && view.currentIndex === index
 
-        onClicked: full.launch(view.model, index)
+        onClicked: inList ? full.launch(view.model, index) : full.openResult(index)
 
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.RightButton
-            onClicked: mouse => full.openPinMenu(row, mouse.x, mouse.y, row.model.favoriteId, -1, false)
+            onClicked: mouse => full.openPinMenu(row, mouse.x, mouse.y, row.entry.favoriteId, -1, false)
         }
 
         background: CutRect {
@@ -1090,14 +1099,14 @@ Item {
                 Layout.rightMargin: side
                 Layout.preferredWidth: size
                 Layout.preferredHeight: size
-                source: row.model.decoration
+                source: row.entry.decoration ?? ""
             }
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 0
                 PC3.Label {
                     Layout.fillWidth: true
-                    text: row.model.display
+                    text: row.entry.display ?? ""
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font.weight: row.lead ? Font.DemiBold : Font.Medium
@@ -1105,7 +1114,7 @@ Item {
                 }
                 PC3.Label {
                     Layout.fillWidth: true
-                    visible: text !== "" && text !== row.model.display
+                    visible: text !== "" && text !== row.entry.display
                     text: row.details
                     textFormat: Text.PlainText
                     elide: Text.ElideRight

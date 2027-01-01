@@ -1052,7 +1052,7 @@ jobs:
           dnf install -y -q ffmpeg-free python3-pillow poppler-utils ghostscript bubblewrap mat2 \
             tesseract tesseract-langpack-eng cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel \
             qt6-qtdeclarative-devel qt6-qtmultimedia-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel \
-            layer-shell-qt-devel dbus-daemon kf6-kirigami qt6-qtsvg qt6-qtsvg-devel binutils rsms-inter-fonts \
+            layer-shell-qt-devel dbus-daemon kf6-kirigami kf6-kitemmodels qt6-qtsvg qt6-qtsvg-devel binutils rsms-inter-fonts \
             rust cargo python3-cryptography nodejs-npm iproute procps-ng util-linux git-core pam-devel
       - name: Allow user namespaces on the runner
         # Ubuntu 24.04 runners set this to 1, which strips the capabilities of every user namespace made by a
@@ -1091,6 +1091,7 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_calc.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_match.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_look.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_results.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_captures.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_reveal_state.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_reveal_overlay.qml
