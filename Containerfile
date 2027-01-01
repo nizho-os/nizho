@@ -479,14 +479,12 @@ COPY system/systemd/meeting-gate/50-nizho-meeting-user.conf /usr/lib/systemd/use
 COPY system/systemd/meeting-gate/50-nizho-meeting-user.conf /usr/lib/systemd/user/nizho-app-update.service.d/50-nizho-meeting.conf
 COPY import/nizho-import /usr/bin/nizho-import
 COPY hardware/nizho-hwreport /usr/bin/nizho-hwreport
-COPY convert/nizho-convert-image.desktop /usr/share/kio/servicemenus/nizho-convert-image.desktop
+COPY convert/menus/ /usr/share/kio/servicemenus/
 COPY convert/nizho-convert-pdf.desktop /usr/share/kio/servicemenus/nizho-convert-pdf.desktop
 COPY convert/nizho-convert-office.desktop /usr/share/kio/servicemenus/nizho-convert-office.desktop
 COPY convert/nizho-convert-text.desktop /usr/share/kio/servicemenus/nizho-convert-text.desktop
 COPY convert/nizho-smaller.desktop /usr/share/kio/servicemenus/nizho-smaller.desktop
 COPY convert/nizho-zip.desktop /usr/share/kio/servicemenus/nizho-zip.desktop
-COPY convert/nizho-convert-audio.desktop /usr/share/kio/servicemenus/nizho-convert-audio.desktop
-COPY convert/nizho-convert-video.desktop /usr/share/kio/servicemenus/nizho-convert-video.desktop
 COPY convert/nizho-wheel-servicemenu.desktop /usr/share/kio/servicemenus/nizho-wheel.desktop
 COPY convert/nizho-wheel-edit-servicemenu.desktop /usr/share/kio/servicemenus/nizho-wheel-edit.desktop
 COPY convert/nizho-clean.desktop /usr/share/kio/servicemenus/nizho-clean.desktop

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/avif;
+Actions=text;
+X-KDE-Submenu=Convert to
+X-KDE-Priority=TopLevel
+
+[Desktop Action text]
+Name=Text (read by OCR)
+Exec=nizho-convert text %F
+Icon=text-plain

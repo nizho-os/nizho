@@ -1,0 +1,13 @@
+# An Opus file is a kind of audio/ogg, so it has to be left out by name.
+[Desktop Entry]
+Type=Service
+MimeType=audio/mpeg;audio/x-wav;audio/wav;audio/flac;audio/x-flac;audio/ogg;audio/mp4;audio/x-m4a;audio/aac;
+ExcludeServiceTypes=audio/x-opus+ogg
+Actions=opus;
+X-KDE-Submenu=Convert to
+X-KDE-Priority=TopLevel
+
+[Desktop Action opus]
+Name=Opus
+Exec=nizho-convert opus %F
+Icon=audio-x-generic

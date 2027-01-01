@@ -1,0 +1,13 @@
+# Where WebM counts as a kind of Matroska it has to be left out by name.
+[Desktop Entry]
+Type=Service
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/x-msvideo;video/ogg;
+ExcludeServiceTypes=video/webm
+Actions=webm;
+X-KDE-Submenu=Convert to
+X-KDE-Priority=TopLevel
+
+[Desktop Action webm]
+Name=WebM
+Exec=nizho-convert webm %F
+Icon=video-x-generic

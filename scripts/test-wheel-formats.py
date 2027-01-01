@@ -198,6 +198,83 @@ class NotConvertedTest(unittest.TestCase):
         self.assertLessEqual(kinds, set(NOT_CONVERTED))
 
 
+def convert_menus():
+    """Every entry of "Convert to" in the right-click menu: (its format, the types it is for, the types left out)."""
+    entries = []
+    for path in sorted((ROOT / "convert").rglob("*.desktop")):
+        text = path.read_text()
+        if "\nX-KDE-Submenu=Convert to\n" in text:
+            name = path.relative_to(ROOT / "convert")
+            entries += [(action, menu_types(name), excluded_types(name)) for action in menu_actions(name)]
+    return entries
+
+
+class OwnFormatTest(unittest.TestCase):
+    """ "Convert to" never offers a format that a selected file already has: nizho-convert refuses it.
+
+    The menu goes by the type of the file, nizho-convert by its ending. KIO shows an entry when every selected file
+    is, or is a kind of, a type in MimeType and of none in ExcludeServiceTypes."""
+
+    DATABASE = Path("/usr/share/mime/packages/freedesktop.org.xml")
+    # One type stands for both endings here, and it is the same format: the menu leaves it out, the wheel offers it.
+    SAME_TYPE = {("m4v", "mp4"), ("oga", "ogg")}
+
+    def setUp(self):
+        if not self.DATABASE.is_file():
+            self.skipTest("no shared MIME database here")
+        import xml.etree.ElementTree as ET
+        ns = "{http://www.freedesktop.org/standards/shared-mime-info}"
+        self.alias, self.parents, self.endings = {}, {}, {}
+        for t in ET.parse(self.DATABASE).getroot():
+            name = t.get("type")
+            self.alias.update({a.get("type"): name for a in t.findall(ns + "alias")})
+            self.parents[name] = [s.get("type") for s in t.findall(ns + "sub-class-of")]
+            for glob in t.findall(ns + "glob"):
+                self.endings.setdefault(glob.get("pattern"), []).append(name)
+
+    def is_a(self, mime, wanted):
+        mime, wanted = self.alias.get(mime, mime), self.alias.get(wanted, wanted)
+        return mime == wanted or any(self.is_a(p, wanted) for p in self.parents.get(mime, []))
+
+    def offered(self, *mimes):
+        return {action for action, types, left_out in convert_menus()
+                if all(any(self.is_a(m, t) for t in types) and not any(self.is_a(m, t) for t in left_out) for m in mimes)}
+
+    def types(self, kind, ext):
+        """The types a file with this ending can have. (.ogg is also an ending of video, and the first bytes of an .opus
+        file and of an animated .png tell them from their relatives.)"""
+        start = {"image": "image/", "audio": "audio/", "video": "video/"}.get(kind, "")
+        found = [m for m in self.endings.get(f"*.{ext}", []) if m.startswith(start) and m != "image/apng"]
+        return [m for m in found if m != "audio/ogg" or ext != "opus"]
+
+    def test_each_format_offered_is_one_the_file_can_become(self):
+        for kind, exts in [(k, cpp_list(k)) for k in ("image", "audio", "video", "office", "text")] + [("pdf", ["pdf"])]:
+            for ext in exts:
+                accepted = set(targets(f"file.{ext}"))
+                for mime in self.types(kind, ext):
+                    with self.subTest(ext=ext, mime=mime):
+                        self.assertLessEqual(self.offered(mime), accepted)
+
+    def test_no_other_format_got_lost(self):
+        ours = {action for action, _, _ in convert_menus()}
+        for kind in ("image", "audio", "video"):
+            for ext in cpp_list(kind):
+                mime = self.types(kind, ext)[0]
+                missing = (set(targets(f"file.{ext}")) & ours) - self.offered(mime)
+                with self.subTest(ext=ext, mime=mime):
+                    self.assertLessEqual({(ext, f) for f in missing}, self.SAME_TYPE)
+
+    def test_several_files_get_what_all_of_them_can_become(self):
+        self.assertEqual(self.offered("image/png", "image/jpeg"), {"webp", "avif", "pdf", "tiff", "bmp", "text"})
+        self.assertEqual(self.offered("audio/mpeg", "audio/x-opus+ogg"), {"flac", "wav", "ogg", "m4a"})
+        self.assertEqual(self.offered("video/mp4", "video/webm"), {"mkv", "mp3"})
+        self.assertEqual(self.offered("image/png", "audio/mpeg"), set())
+
+    def test_the_image_and_the_rpm_install_every_entry(self):
+        self.assertIn("\nCOPY convert/menus/ /usr/share/kio/servicemenus/\n", (ROOT / "Containerfile").read_text())
+        self.assertIn(" convert/menus/*.desktop;", (ROOT / "convert/packaging/nizho-convert.spec").read_text())
+
+
 class RichTextTest(unittest.TestCase):
     """.rtf is a kind of plain text to the desktop; it is an office document to nizho-convert."""
 

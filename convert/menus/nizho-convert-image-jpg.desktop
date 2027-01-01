@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=image/png;image/webp;image/gif;image/bmp;image/tiff;image/avif;
+Actions=jpg;
+X-KDE-Submenu=Convert to
+X-KDE-Priority=TopLevel
+
+[Desktop Action jpg]
+Name=JPEG
+Exec=nizho-convert jpg %F
+Icon=image-x-generic

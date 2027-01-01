@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=audio/mpeg;audio/x-wav;audio/wav;audio/ogg;audio/opus;audio/mp4;audio/x-m4a;audio/aac;
+Actions=flac;
+X-KDE-Submenu=Convert to
+X-KDE-Priority=TopLevel
+
+[Desktop Action flac]
+Name=FLAC
+Exec=nizho-convert flac %F
+Icon=audio-x-generic

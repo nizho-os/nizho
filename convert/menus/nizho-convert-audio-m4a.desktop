@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=audio/mpeg;audio/x-wav;audio/wav;audio/flac;audio/x-flac;audio/ogg;audio/opus;audio/aac;
+Actions=m4a;
+X-KDE-Submenu=Convert to
+X-KDE-Priority=TopLevel
+
+[Desktop Action m4a]
+Name=AAC (m4a)
+Exec=nizho-convert m4a %F
+Icon=audio-x-generic

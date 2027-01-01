@@ -48,8 +48,8 @@ and trim.
 %install
 %cmake_install
 install -Dm755 convert/nizho-convert %{buildroot}%{_bindir}/nizho-convert
-for f in image pdf audio video; do
-  install -Dm644 convert/nizho-convert-$f.desktop %{buildroot}%{_datadir}/kio/servicemenus/nizho-convert-$f.desktop
+for f in convert/nizho-convert-pdf.desktop convert/menus/*.desktop; do
+  install -Dm644 "$f" %{buildroot}%{_datadir}/kio/servicemenus/"${f##*/}"
 done
 install -Dm644 convert/nizho-wheel-servicemenu.desktop %{buildroot}%{_datadir}/kio/servicemenus/nizho-wheel.desktop
 install -Dm644 convert/nizho-wheel-edit-servicemenu.desktop %{buildroot}%{_datadir}/kio/servicemenus/nizho-wheel-edit.desktop

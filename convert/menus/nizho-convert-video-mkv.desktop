@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=video/mp4;video/webm;video/quicktime;video/x-msvideo;video/ogg;
+Actions=mkv;
+X-KDE-Submenu=Convert to
+X-KDE-Priority=TopLevel
+
+[Desktop Action mkv]
+Name=MKV
+Exec=nizho-convert mkv %F
+Icon=video-x-generic

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=audio/mpeg;audio/x-wav;audio/wav;audio/flac;audio/x-flac;audio/x-opus+ogg;audio/opus;audio/mp4;audio/x-m4a;audio/aac;
+Actions=ogg;
+X-KDE-Submenu=Convert to
+X-KDE-Priority=TopLevel
+
+[Desktop Action ogg]
+Name=Ogg Vorbis
+Exec=nizho-convert ogg %F
+Icon=audio-x-generic

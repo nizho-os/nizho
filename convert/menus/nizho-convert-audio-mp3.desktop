@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=audio/x-wav;audio/wav;audio/flac;audio/x-flac;audio/ogg;audio/opus;audio/mp4;audio/x-m4a;audio/aac;
+Actions=mp3;
+X-KDE-Submenu=Convert to
+X-KDE-Priority=TopLevel
+
+[Desktop Action mp3]
+Name=MP3
+Exec=nizho-convert mp3 %F
+Icon=audio-x-generic
