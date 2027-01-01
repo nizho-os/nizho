@@ -1,6 +1,7 @@
 mod install;
 mod archon;
 mod packages;
+mod pending;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -279,13 +280,15 @@ fn build_apps_tab(
             button.set_label("Updating…");
             let (button, note) = (button.clone(), note.clone());
             glib::MainContext::default().spawn_local(async move {
-                let result = run_in_terminal(install::UPDATE_SCRIPT, "").await;
-                note.set_text(&match (result, pending_updates()) {
-                    (Err(e), _) => e,
-                    (Ok(()), Some(0)) => "Your apps are up to date.".to_string(),
-                    (Ok(()), Some(n)) => format!("{n} app{} still have updates waiting. Open Update apps again to see why.", if n == 1 { " does" } else { "s" }),
-                    (Ok(()), None) => "Could not check whether the updates worked.".to_string(),
-                });
+                match run_in_terminal(install::UPDATE_SCRIPT, "").await {
+                    Err(e) => note.set_text(&e),
+                    Ok(()) => {
+                        // Flatpak asks the network: off this thread and with a time limit, so the window stays usable.
+                        note.set_text(pending::CHECKING);
+                        let found = pending::check(pending::flatpak(), pending::LIMIT).await;
+                        note.set_text(&pending::words(found));
+                    }
+                }
                 button.set_label("Update apps");
                 button.set_sensitive(true);
             });
@@ -854,15 +857,6 @@ async fn install_app(id: &str) -> Result<(), String> {
 async fn remove_app(id: &str) -> Result<(), String> {
     run_in_terminal(install::REMOVE_SCRIPT, id).await?;
     if is_installed(id).await? { Err("Nothing was removed (cancelled or failed). Try again to see the details.".into()) } else { Ok(()) }
-}
-
-/// How many of the user's apps have a newer version on Flathub. None if Flatpak could not say.
-fn pending_updates() -> Option<usize> {
-    let out = std::process::Command::new("flatpak")
-        .args(["remote-ls", "--user", "--updates", "--app", "--columns=application"])
-        .output().ok()?;
-    if !out.status.success() { return None; }
-    Some(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().is_empty()).count())
 }
 
 fn flatpak_installed() -> Vec<String> {

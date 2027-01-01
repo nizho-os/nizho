@@ -471,6 +471,13 @@ exactly that: we haven't tried it.
   marked as metered, and they are not part of Nizho's image. The lead picture comes
   with the app. Rendered in a headless preview only; not yet tested on a Nizho
   image, in a VM or on hardware.
+- **App Library, Update apps.** After the update ran, App Library asks Flatpak which
+  apps still have a newer version waiting. It asks on another thread, so the window
+  stays usable, and shows "Checking what is left to update…" meanwhile. If Flatpak
+  has not answered after one minute it is stopped and the note says that the check
+  took more than a minute. Tested with unit tests against stand-in programs (a slow
+  one, a failing one, a long list, a main loop that must keep running); not yet
+  tested in a VM or on a real slow network.
 - **Keyboard shortcuts page.** Meta+/ opens a list of the Nizho shortcuts and
   KDE's window, split-screen and desktop shortcuts. Each key on it was checked
   against KDE's shortcut settings or is set by an Nizho component. In a VM
