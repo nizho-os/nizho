@@ -44,7 +44,7 @@ Page {
     footIcon: others ? "plus" : "sliders-horizontal"
     footOut: others
     rowHeight: others ? 40 : 0
-    address: "Wi-Fi"
+    address: others ? "Wi-Fi/hidden" : "Wi-Fi"
 
     // The control that opened a page, for the keyboard to come back to.
     function opener(name) { return hotspotRow.button }
@@ -385,7 +385,7 @@ Page {
                             onSureChanged: if (sure) read.restart()
                             onClicked: if (!sure) page.sureName = details.name; else if (!read.running) { page.sureName = ""; page.src.forget(details.model) }
                         }
-                        Button { objectName: "edit"; t: page.t; text: i18n("Edit"); onClicked: page.requested("address:" + page.address) }
+                        Button { objectName: "edit"; t: page.t; text: i18n("Edit"); onClicked: page.requested("edit:" + page.src.uuid(details.model)) }
                     }
                 }
             }

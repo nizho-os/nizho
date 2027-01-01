@@ -104,7 +104,7 @@ TestCase {
         compare(one(page, "settingsLink").label, "Hidden network")
         var asked = createTemporaryObject(spyC, test, { target: menu, signalName: "requested" })
         mouseClick(one(page, "settingsLink"))
-        compare(asked.signalArguments[0][0], "address:Wi-Fi")
+        compare(asked.signalArguments[0][0], "address:Wi-Fi/hidden")
         page.backButton.clicked()
         compare(menu.page, "wifi")
         compare(page.title, "Wi-Fi")
@@ -460,6 +460,15 @@ TestCase {
         first(page, "Kurinji-Office").clicked()
         compare(asked.signalArguments[0][0], "address:Wi-Fi")
         compare(page.openName, "")
+    }
+
+    function test_edit_opens_this_network() {
+        var menu = open(), page = menu.pageItem
+        var asked = createTemporaryObject(spyC, test, { target: menu, signalName: "requested" })
+        mouseClick(one(page, "expand"))
+        waitForRendering(menu)
+        mouseClick(one(page, "edit"))
+        compare(asked.signalArguments[0][0], "edit:0f1e2d3c-4b5a-6978-8796-a5b4c3d2e101")
     }
 
     function test_the_details_and_two_speeds() {

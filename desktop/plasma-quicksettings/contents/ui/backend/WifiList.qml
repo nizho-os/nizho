@@ -7,7 +7,7 @@
 // plasma-api: org.kde.plasma.networkmanagement Configuration airplaneModeEnabled
 // plasma-api: org.kde.plasma.networkmanagement Enums Activating Activated Vpn Wired Wireless UnknownSecurity NoneSecurity OWE StaticWep WpaPsk Wpa2Psk SAE WpaEap Wpa2Eap Wpa3SuiteB192 DynamicWep Leap
 // plasma-api: org.kde.plasma.networkmanagement NetworkModelItem UnavailableConnection
-// plasma-api-roles: org.kde.plasma.networkmanagement NetworkModel ItemUniqueName Ssid Type ItemType ConnectionState SecurityType Signal ConnectionPath DevicePath SpecificPath RxBytes TxBytes ConnectionDetailsModel
+// plasma-api-roles: org.kde.plasma.networkmanagement NetworkModel ItemUniqueName Ssid Type ItemType ConnectionState SecurityType Signal ConnectionPath DevicePath SpecificPath Uuid RxBytes TxBytes ConnectionDetailsModel
 // plasma-api-roles: org.kde.plasma.networkmanagement ConnectionDetailsModel detailLabel detailValue
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -41,9 +41,10 @@ QtObject {
     // --- what one row is ---
     // A network that goes takes its values with it a moment before its row on the page: then it is `none`.
     readonly property var none: ({ ItemUniqueName: "", Type: -1, ItemType: -1, ConnectionState: 0, SecurityType: 0, Signal: 0,
-                                   ConnectionPath: "", DevicePath: "", SpecificPath: "", ConnectionDetailsModel: null })
+                                   ConnectionPath: "", DevicePath: "", SpecificPath: "", Uuid: "", ConnectionDetailsModel: null })
     function name(model) { return (model || none).ItemUniqueName }
     function strength(model) { return (model || none).Signal }
+    function uuid(model) { return (model || none).Uuid || "" }
     function card(model) { return (model || none).DevicePath }
     // Which one it is, beside its name: a name can be taken by anyone. The access point is kept apart, because
     // KDE moves a network from one of its own to a stronger one while it stays in the list.

@@ -45,6 +45,8 @@ Item {
     function openAddress(address) {
         switch (address) {
         case "Wi-Fi": openWifi(); break
+        // Joining by name is a row of the Wi-Fi page. Settings opens the page for every address below it.
+        case "Wi-Fi/hidden": run("cmd env NIZHO_SETTINGS_PAGE=Wi-Fi/hidden nizho-settings-gtk"); break
         case "Bluetooth": openBluetooth(); break
         case "Sound": openSound(); break
         case "Devices/phone": openPhone(); break
@@ -62,7 +64,13 @@ Item {
     function openBattery() { run("cmd env NIZHO_SETTINGS_PAGE=Battery nizho-settings-gtk") }
     function openWifi() { run("app org.nizho.wifi") }
     function openBluetooth() { run("app org.nizho.bluetooth") }
-    function pairDevice() { run("app org.kde.bluedevilwizard") }
+    // Settings looks for new devices as soon as its Bluetooth page shows.
+    function pairDevice() { openBluetooth() }
+    // One saved connection, by NetworkManager's own number for it, in the window Settings opens for the same.
+    function editConnection(uuid) {
+        if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(uuid)) run("cmd kcmshell6 kcm_networkmanagement --args Uuid=" + uuid)
+        else openWifi()
+    }
     // ubi is BlueZ's own object path, checked against its form before it gets here; checked again here.
     function sendFile(ubi) {
         if (/^\/org\/bluez\/hci[0-9]+\/dev_[0-9A-F_]+$/.test(ubi)) run("cmd bluedevil-sendfile -u " + ubi)

@@ -21,7 +21,8 @@ ListModel {
         var row = function (name, state, type, item, security, signal, path) {
             list.append({ ItemUniqueName: name, Ssid: name, ConnectionState: state, Type: type, ItemType: item,
                           SecurityType: security, Signal: signal, ConnectionPath: path, DevicePath: "/dev/0",
-                          SpecificPath: "/ap/" + name, RxBytes: 0, TxBytes: 0,
+                          SpecificPath: "/ap/" + name,
+                          Uuid: path === "" ? "" : "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e10" + path.slice(-1), RxBytes: 0, TxBytes: 0,
                           ConnectionDetailsModel: list.details(type) })
         }
         row("Home-5G", 2, 14, 1, 7, 82, "/c/1")

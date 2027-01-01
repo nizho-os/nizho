@@ -154,6 +154,22 @@ TestCase {
         verify(asked[0].indexOf("NIZHO_SETTINGS_PAGE=Devices/phone nizho-settings-gtk") >= 0, asked[0])
     }
 
+    // Each of these goes to the place where it is done, not only to the program.
+    function test_pair_edit_and_hidden_network() {
+        function asks(what) {
+            var c = createTemporaryObject(commandsC, this)
+            what(c)
+            compare(Object.keys(c.pending).length, 1)
+            return Object.keys(c.pending)[0].split(" # ")[0].replace(c.shellRun, "")
+        }
+        var id = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e10f"
+        compare(asks(c => c.pairDevice()), "app org.nizho.bluetooth")
+        compare(asks(c => c.openAddress("Wi-Fi/hidden")), "cmd env NIZHO_SETTINGS_PAGE=Wi-Fi/hidden nizho-settings-gtk")
+        compare(asks(c => c.editConnection(id)), "cmd kcmshell6 kcm_networkmanagement --args Uuid=" + id)
+        for (var bad of ["", id + ";id", "$(id)", id.toUpperCase() + "\n", "x" + id, id + "\nid"])
+            compare(asks(c => c.editConnection(bad)), "app org.nizho.wifi", bad)
+    }
+
     function test_network() {
         var n = createTemporaryObject(networkC, this)
         compare(n.hasWifi, true)

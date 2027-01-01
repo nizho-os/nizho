@@ -97,6 +97,10 @@ PlasmoidItem {
             commands.openAddress(what.slice(8))
             return
         }
+        if (what.indexOf("edit:") === 0) {
+            commands.editConnection(what.slice(5))
+            return
+        }
         if (what.indexOf("send:") === 0) {
             commands.sendFile(what.slice(5))
             return

@@ -25,7 +25,7 @@ Item {
     function choose() {
         page.changed = null
         if (page.src.saved(model)) page.src.activate(model)
-        else if (page.src.needsMore(model)) page.requested("address:" + page.address)
+        else if (page.src.needsMore(model)) page.requested("address:Wi-Fi")
         else if (page.src.asks(model)) page.ask(asking ? "" : name, model)
         else { page.src.join(model, ""); page.closeOthers() }
     }
