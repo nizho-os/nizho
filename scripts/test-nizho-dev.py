@@ -37,6 +37,7 @@ if [ -n "$FAKE_HANG" ] && { [ "$FAKE_HANG" = "$1" ] || [ "$FAKE_HANG" = any ]; }
   echo $! > "$FAKE_DIR/grandchild"
   wait
 fi
+if [ -n "$FAKE_SAYS" ] && [ "$FAKE_FAIL" != "" ]; then case "$FAKE_FAIL $*" in "$1 "*|"dnf "*"dnf $FAKE_FAIL_DNF"*) printf '%s\\n' "$FAKE_SAYS";; esac; fi
 case "$FAKE_FAIL" in
   "$1") echo "fake: $1 failed" >&2; exit 1;;
   "dnf") case "$*" in *"dnf $FAKE_FAIL_DNF"*) echo "fake: dnf failed" >&2; exit 1;; esac;;
@@ -270,8 +271,8 @@ class SetupTest(unittest.TestCase):
 
     def test_not_enough_space_stops_before_creating(self):
         result = self.env.run("setup", NIZHO_DEV_FREE_BYTES=str(1024 ** 3))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Not enough disk space", result.stderr)
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("Not enough disk space for the developer container: 4.0 GB needed, 1.0 GB free.", result.stderr)
         self.assertFalse([c for c in self.env.calls() if c.startswith("distrobox")])
 
     def test_missing_distrobox_is_explained(self):
@@ -279,6 +280,53 @@ class SetupTest(unittest.TestCase):
         result = self.env.run("setup")
         self.assertEqual(result.returncode, 1)
         self.assertIn("distrobox is missing", result.stderr)
+
+
+class ReasonTest(unittest.TestCase):
+    """Exit codes and last lines that App Library shows."""
+    DNF = (">>> Curl error (6): Could not resolve hostname for https://mirrors.fedoraproject.org/metalink?repo=fedora-44&arch=x86_64 "
+           "[Could not resolve host: mirrors.fedoraproject.org]")
+    PODMAN = 'Get "https://registry.fedoraproject.org/v2/": dial tcp: lookup registry.fedoraproject.org: no such host'
+    FULL = ">>> Zchunk error: Error writing data: No space left on device"
+
+    def setUp(self):
+        self.env = Env(self)
+
+    def check(self, code, line, *command, **more):
+        result = self.env.run(*command, NIZHO_DEV_FREE_BYTES=str(5 * 1024 ** 3), **more)
+        self.assertEqual((result.returncode, result.stderr.strip().splitlines()[-1]), (code, line), result.stdout)
+
+    NO_NET = "The download servers could not be reached. Check the internet connection."
+    NO_ROOM = "Not enough disk space: 5.0 GB free."
+
+    def test_no_internet_for_the_container(self):
+        self.check(5, self.NO_NET, "add", "foo", FAKE_FAIL="create", FAKE_SAYS=self.PODMAN)
+
+    def test_no_internet_and_no_space_for_a_package(self):
+        self.env.run("setup")
+        for command in (["add", "foo"], ["dnf", "install", "foo"]):
+            fail = {"FAKE_FAIL": "dnf", "FAKE_FAIL_DNF": "install -y foo"}
+            self.check(5, self.NO_NET, *command, FAKE_SAYS=self.DNF, **fail)
+            self.check(4, self.NO_ROOM, *command, FAKE_SAYS=self.FULL, **fail)
+            self.check(4, self.NO_ROOM, *command, FAKE_SAYS="  - At least 21MB more space needed on the / filesystem.", **fail)
+            self.check(4, self.NO_ROOM, *command, FAKE_SAYS="  - installing package a needs 21MB more space on the / filesystem", **fail)
+        self.check(5, self.NO_NET, "update", FAKE_FAIL="dnf", FAKE_FAIL_DNF="upgrade", FAKE_SAYS=self.DNF)
+        self.check(5, self.NO_NET, "lang", "go", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install", FAKE_SAYS=self.DNF)
+
+    def test_a_slow_mirror_before_another_fault_is_not_the_fault(self):
+        self.env.run("setup")
+        mirror = ">>> Curl error (28): Timeout was reached for https://a.org/x"
+        for said, line in ((f"{mirror}\nFailed to resolve the transaction:\nProblem: conflicting requests",
+                            "Could not add the packages. Check the names, the network and free disk space."),
+                           (f"{mirror}\nTransaction failed: Signature verification failed.",
+                            "Nothing was installed: the signature of a package could not be confirmed.")):
+            self.check(1, line, "add", "foo", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y foo", FAKE_SAYS=said)
+
+    def test_a_wrong_name_is_not_called_a_network_fault(self):
+        self.env.run("setup")
+        said = "Curl error (6): x\nNo match for argument: foo"
+        self.check(1, "Could not add the packages. Check the names, the network and free disk space.", "add", "foo",
+                   FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y foo", FAKE_SAYS=said)
 
 
 class FreshContainerTest(unittest.TestCase):

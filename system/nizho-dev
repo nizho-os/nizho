@@ -20,7 +20,8 @@ and inside a container.
 Output: with --progress, lines on stdout of the form `progress: STAGE TEXT`, where STAGE is one of image, create,
 packages, export, done. Any other stdout is a log. The last line on stderr is a plain-words reason when
 something failed.
-Exit codes: 0 done, 1 failed, 2 bad arguments, 3 the user said no, 143 stopped by SIGTERM, Ctrl+C or a closed terminal.
+Exit codes: 0 done, 1 failed, 2 bad arguments, 3 the user said no, 4 not enough disk space, 5 the download servers could not
+be reached, 143 stopped by SIGTERM, Ctrl+C or a closed terminal. App Library reads them.
 
 State lives in ~/.local/state/nizho-dev/state.json. It is written only after a step worked, and it is ignored
 when the container is gone.
@@ -52,7 +53,7 @@ MIN_FREE_BYTES = 4 * 1024 ** 3
 CONTAINER_MARKS = ("/run/.containerenv", "/run/.toolboxenv")
 STAGES = ("image", "create", "packages", "export", "done")
 
-OK, FAILED, BAD_ARGS, DECLINED, TERMINATED = 0, 1, 2, 3, 143
+OK, FAILED, BAD_ARGS, DECLINED, NO_SPACE, NO_NETWORK, TERMINATED = 0, 1, 2, 3, 4, 5, 143
 
 # \Z, not $: $ also matches before a newline at the end.
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
@@ -122,6 +123,14 @@ HOST_DOCKER = """#!/bin/sh
 exec podman "$@"
 """
 
+# What podman and dnf say when a download fails. Only their own words decide, nothing is guessed.
+SAYS_NO_SPACE = re.compile(r"No space left on device|more space (needed )?on the ")
+SAYS_NO_NETWORK = re.compile(r"curl(?: error)?:? \((5|6|7|28)\)|Could not resolve host|dial tcp|no such host|Temporary failure in name resolution"
+                             r"|Network is unreachable", re.I)
+# dnf got as far as this, so a mirror that did not answer before it was not the reason.
+SAYS_OTHER = re.compile(r"No match for argument|Failed to resolve the transaction|Transaction failed")
+SAYS_SIGNATURE = "Signature verification failed"
+
 ADD_VERBS = frozenset({"install", "in", "reinstall", "localinstall"})
 GROUP_VERBS = frozenset({"group"})
 REMOVE_VERBS = frozenset({"remove", "rm", "erase"})
@@ -154,6 +163,8 @@ TEXT = {
     "inside": "nizho-dev runs on the host, not inside a container.",
     "no_distrobox": "distrobox is missing, so the developer container can't be made.",
     "space": "Not enough disk space for the developer container: {need} needed, {have} free.",
+    "no_space": "Not enough disk space: {have} free.",
+    "no_network": "The download servers could not be reached. Check the internet connection.",
     "create_failed": "Could not make the developer container. Check the network and free disk space.",
     "packages_failed": "Developer container made, but installing git failed. Run: nizho-dev setup",
     "export_failed": "{name} is installed, but adding its command or menu entry failed. Try again.",
@@ -168,6 +179,7 @@ TEXT = {
     "update_failed": "Could not update the developer container. Check the network and free disk space.",
     "bad_name": "{item} is not a plain package name or a .rpm file.",
     "bad_file": "{item} is not a .rpm file that can be read.",
+    "signature": "Nothing was installed: the signature of a package could not be confirmed.",
     "dnf_option": "{option} does not work here. Nothing was changed.",
     "dnf_usage": "Say what dnf should do, for example: nizho-dev dnf install PACKAGE",
     "no_container": "There is no developer container yet. dnf install makes it.",
@@ -305,7 +317,7 @@ class Context:
             print(f"progress: {stage} {text or TEXT[key or stage]}", flush=True)
 
     # -- running programs
-    def run(self, argv, log=True, stdin_text=None):
+    def run(self, argv, log=True, stdin_text=None, env=None):
         """Run argv (a list, never a shell) in its own process group, so a stop reaches every process it started.
 
         Its output goes to stdout as log (unless log is False) and is kept in self.lines.
@@ -314,7 +326,7 @@ class Context:
         try:
             self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                          errors="replace", start_new_session=True)
+                                          errors="replace", start_new_session=True, env=env)
             if stdin_text is not None:
                 try:
                     self.child.stdin.write(stdin_text)
@@ -480,6 +492,18 @@ def human(size):
     return f"{size / 1024 ** 3:.1f} GB"
 
 
+def download_failed(ctx, reason):
+    """The Fail for a download or an install that did not work: `reason`, unless the program just run named a better one."""
+    said = "\n".join(ctx.lines)
+    if SAYS_NO_SPACE.search(said):
+        return Fail(TEXT["no_space"].format(have=human(ctx.free_bytes())), NO_SPACE)
+    if SAYS_SIGNATURE in said:
+        return Fail(TEXT["signature"])
+    if SAYS_NO_NETWORK.search(said) and not SAYS_OTHER.search(said):
+        return Fail(TEXT["no_network"], NO_NETWORK)
+    return Fail(reason)
+
+
 def refuse_root_or_container(ctx):
     if ctx.euid == 0:
         raise Fail(TEXT["root"])
@@ -563,7 +587,8 @@ def state_exports(state):
 
 
 def dnf_in_container(ctx, *args):
-    return ctx.run(enter(ctx, "sudo", "-n", "dnf", *args))
+    """In English, whatever this computer speaks: what went wrong is read from dnf's words. distrobox and sudo pass LC_ALL on."""
+    return ctx.run(enter(ctx, "sudo", "-n", "dnf", *args), env={**os.environ, "LC_ALL": "C.UTF-8"})
 
 
 def ensure_container(ctx):
@@ -587,11 +612,11 @@ def cmd_setup(ctx, args):
     if not exists:
         have = ctx.free_bytes()
         if have < ctx.min_free:
-            raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)))
+            raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)), NO_SPACE)
         ctx.say("image")
         code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", "--name", NAME, "--image", ctx.image()])
         if code != 0:
-            raise Fail(TEXT["create_failed"])
+            raise download_failed(ctx, TEXT["create_failed"])
         ctx.say("create")
         # A new container starts empty: whatever the old state listed is gone with the old container.
         delete_exports(ctx, *state_exports(state))
@@ -602,7 +627,7 @@ def cmd_setup(ctx, args):
     ctx.say("packages")
     code, _ = dnf_in_container(ctx, "install", "-y", "git-core")
     if code != 0:
-        raise Fail(TEXT["packages_failed"])
+        raise download_failed(ctx, TEXT["packages_failed"])
     ctx.say("export")
     state["commands"]["base"] = ["git"] if export_bin(ctx, "git") else []
     ctx.write_state(state)
@@ -640,7 +665,7 @@ def cmd_lang(ctx, args):
     ensure_container(ctx)
     ctx.say("packages", text=f"Installing {lang['label']}")
     if not install_first_that_works(ctx, lang["tries"]):
-        raise Fail(TEXT["lang_failed"].format(label=lang["label"]))
+        raise download_failed(ctx, TEXT["lang_failed"].format(label=lang["label"]))
     if args.key == "dotnet":
         # Microsoft's tools send usage data unless this is set; we turn it off for every login in the container.
         code, _ = ctx.run(enter(ctx, "sudo", "-n", "sh", "-c",
@@ -721,7 +746,7 @@ def add_packages(ctx, items, options=()):
     ctx.say("packages", text=TEXT["add_packages"])
     code, _ = dnf_in_container(ctx, "install", "-y", *options, *targets)
     if code != 0:
-        raise Fail(TEXT["add_failed"])
+        raise download_failed(ctx, TEXT["add_failed"])
     for index, name in enumerate(names):
         if name is None:
             code, _ = ctx.run(enter(ctx, "rpm", "-qp", "--qf", "%{NAME}\n", targets[index]), log=False)
@@ -889,7 +914,7 @@ def cmd_vscode(ctx, args):
     for argv, text in steps:
         code, _ = ctx.run(argv, stdin_text=text)
         if code != 0:
-            raise Fail(TEXT["vscode_failed"])
+            raise download_failed(ctx, TEXT["vscode_failed"])
         if text is not None and not in_container(ctx, "test", "-s", "/etc/yum.repos.d/vscode.repo"):
             raise Fail(TEXT["vscode_failed"])
     ctx.say("export")
@@ -1270,7 +1295,7 @@ def update_container(ctx, more=()):
     ctx.say("packages", text=TEXT["updating"])
     code, _ = dnf_in_container(ctx, "upgrade", "-y", "--refresh", *more)
     if code != 0:
-        raise Fail(TEXT["update_failed"])
+        raise download_failed(ctx, TEXT["update_failed"])
     ctx.say("done")
 
 
@@ -1363,7 +1388,7 @@ def cmd_dnf(ctx, args):
             ensure_container(ctx)
             code = dnf_raw_in_container(ctx, rest)
             if code != 0:
-                raise Fail(TEXT["add_failed"])
+                raise download_failed(ctx, TEXT["add_failed"])
             print(TEXT["group_added"])
             return OK
         if not names:

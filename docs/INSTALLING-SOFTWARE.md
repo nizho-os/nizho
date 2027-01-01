@@ -39,7 +39,8 @@ packages you add, can read and change what your account can.
 | `nizho-dev dnf ...` | Runs a dnf command mapped onto the container, see below. |
 
 Add `--progress` to `setup`, `lang`, `add`, `remove`, `update` and `vscode` to get `progress:` lines on
-standard output. Exit codes: 0 done, 1 failed, 2 bad arguments, 143 stopped.
+standard output. Exit codes: 0 done, 1 failed, 2 bad arguments, 3 you said no, 4 not enough disk space, 5 the download
+servers could not be reached, 143 stopped.
 
 `add` accepts plain package names, names starting with `@` for a group, and `.rpm` files. A `.rpm` outside
 your home folder is copied to `~/.cache/nizho-dev` first. Names with other characters are refused.
