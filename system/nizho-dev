@@ -577,6 +577,37 @@ def export_bin(ctx, name):
     return True
 
 
+def quiet_types(ctx, own, text):
+    """Take the file types and links out of a menu entry that something on this computer opens already: an app that was just
+    added must not take them over. A type with a chosen app stays, that choice wins and the new one is only offered."""
+    env = os.environ.get
+    data = [ctx.apps_dir, *(Path(d) / "applications" for d in (env("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if d)]
+    config = [ctx.home / ".config", *(Path(d) for d in (env("XDG_CONFIG_DIRS") or "/etc/xdg").split(":") if d)]
+    there = {p.name for d in data for p in d.glob("*.desktop")} - {own}
+    opened, chosen = set(), set()
+    # "x-sh x-shellscript": another name of a type, and "x-shellscript text/plain": what it is a kind of.
+    alias, parents = ([l.split() for d in data for f in [d.parent / "mime" / name] if f.is_file()
+                       for l in f.read_text(errors="replace").splitlines() if len(l.split()) == 2] for name in ("aliases", "subclasses"))
+    alias = dict(alias)
+    for file in [f for d in [*config, *data] for f in d.glob("*mimeapps.list")] + [d / "mimeinfo.cache" for d in data]:
+        section = ""
+        for line in file.read_text(errors="replace").splitlines() if file.is_file() else []:
+            kind, _, apps = line.partition("=")
+            section = line if line.startswith("[") else section
+            if own in apps.split(";") and section in ("[Default Applications]", "[Added Associations]"):
+                chosen.add(alias.get(kind, kind))  # the person picked this app, before it was removed or added again
+            if there & set(apps.split(";")) and "Removed" not in section:
+                (chosen if "Default" in section else opened).add(alias.get(kind, kind))
+
+    def stays(kind):
+        kind = alias.get(kind, kind)
+        script = kind.startswith("text/") or [kind, "text/plain"] in parents  # a text editor opens it, without naming it
+        return kind in chosen or not (kind in opened or "*" in kind or script and "text/plain" in opened | chosen)
+
+    return re.sub(r"^MimeType=(.*)$", lambda m: "MimeType=" + "".join(k + ";" for k in m[1].strip().split(";") if k and stays(k)),
+                  text, flags=re.M)
+
+
 def export_app(ctx, app, start=None):
     """Export /usr/share/applications/APP.desktop to the menu.
 
@@ -594,8 +625,10 @@ def export_app(ctx, app, start=None):
             bare = re.escape(start.split()[0])
             new = re.sub(rf"^(Exec=.* -n {NAME} .*--\s+){bare}\s*$", lambda m: m[1] + start, new, flags=re.M)
             new = re.sub(r"^StartupWMClass=.*$", f"StartupWMClass={NAME}-{app}", new, flags=re.M)
+        new = quiet_types(ctx, entry.name, new)
         if new != text:
             entry.write_text(new)
+            ctx.run(["update-desktop-database", str(ctx.apps_dir)], log=False)  # distrobox-export has listed the old types
     except (OSError, ValueError):
         pass
 

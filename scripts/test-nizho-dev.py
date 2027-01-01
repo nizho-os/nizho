@@ -156,6 +156,7 @@ class Env:
                "FAKE_DIR": str(self.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
                "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file"),
                "NIZHO_DEV_OS_RELEASE": str(self.dir / "os-release"),
+               "XDG_DATA_DIRS": str(self.dir / "share"), "XDG_CONFIG_DIRS": str(self.dir / "xdg"),
                # Stands for the root helper being there; it is only looked at.
                "NIZHO_DEV_SYSTEM_HELPER": "/bin/sh"}
         env.update(self.extra)
@@ -431,6 +432,65 @@ class TerminalTest(unittest.TestCase):
         self.assertEqual(self.env.run("add", "xterm").returncode, 0)
         self.assertEqual(entry.read_text(), before.replace("/usr/share/applications/xterm.desktop", "xterm"))
         self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y xterm", self.env.calls())
+
+
+class FileTypeTest(unittest.TestCase):
+    """An added app must not become the one that opens a file type which something else opens already."""
+
+    def setUp(self):
+        self.env = Env(self)
+        self.mine = self.env.home / ".local/share/applications"
+        self.host = self.env.dir / "share/applications"
+        for folder in (self.mine, self.host, self.env.dir / "share/mime", self.env.home / ".config"):
+            folder.mkdir(parents=True)
+        for name in ("editor", "telnet", "files"):
+            (self.host / f"{name}.desktop").write_text("[Desktop Entry]\n")
+        (self.host / "mimeinfo.cache").write_text("[MIME Cache]\ntext/plain=editor.desktop;\nx-scheme-handler/ssh=telnet.desktop;\n"
+                                                  "image/gone=not-there.desktop;\n")
+        (self.host / "kde-mimeapps.list").write_text("[Default Applications]\ninode/directory=files.desktop;\n")
+        (self.env.dir / "share/mime/subclasses").write_text("application/x-shellscript text/plain\napplication/x-doc application/zip\n")
+        (self.env.dir / "share/mime/aliases").write_text("application/x-sh application/x-shellscript\n")
+
+    def types(self, kinds, name="foo"):
+        (self.env.dir / "rpmql").write_text(f"/usr/share/applications/{name}.desktop\n")
+        entry = self.mine / f"nizho-dev-{name}.desktop"
+        entry.write_text(f"[Desktop Entry]\nExec=x\nMimeType={kinds}\nStartupWMClass=x\n")
+        # distrobox-export has already listed the new entry
+        (self.mine / "mimeinfo.cache").write_text("[MIME Cache]\n" + "".join(f"{k}={entry.name};\n" for k in kinds.split(";") if k))
+        self.assertEqual(self.env.run("add", name).returncode, 0)
+        return re.search("^MimeType=(.*)$", entry.read_text(), re.M)[1]
+
+    def test_what_is_opened_already_is_taken_out(self):
+        self.assertEqual(self.types("application/x-shellscript;application/x-sh;text/plain;text/x-new;x-scheme-handler/ssh;image/*;"), "")
+
+    def test_what_nothing_opens_stays(self):
+        kinds = "application/x-doc;application/x-foo;image/gone;x-scheme-handler/foo;"
+        self.assertEqual(self.types(kinds), kinds)
+
+    def test_the_persons_own_choice_stays_when_the_app_is_added_again(self):
+        entry = "nizho-dev-foo.desktop"
+        for section in ("Default Applications", "Added Associations"):
+            with self.subTest(section):
+                (self.env.home / ".config/mimeapps.list").write_text(f"[{section}]\ntext/plain={entry};\n")
+                self.assertEqual(self.types("text/plain;x-scheme-handler/ssh;"), "text/plain;")
+                self.assertEqual(self.env.run("remove", "foo").returncode, 0)
+                self.assertEqual(self.types("text/plain;x-scheme-handler/ssh;"), "text/plain;")
+        (self.env.home / ".config/mimeapps.list").write_text(f"[Removed Associations]\ntext/plain={entry};\n")
+        self.assertEqual(self.types("text/plain;"), "")
+
+    def test_a_type_with_a_chosen_app_is_still_offered(self):
+        self.assertEqual(self.types("inode/directory;text/plain;"), "inode/directory;")
+        (self.env.home / ".config/mimeapps.list").write_text("[Default Applications]\ntext/plain=editor.desktop\n"
+                                                             "[Removed Associations]\napplication/x-foo=editor.desktop;\n")
+        self.assertEqual(self.types("inode/directory;text/plain;application/x-foo"), "inode/directory;text/plain;application/x-foo;")
+        (self.env.home / ".config/mimeapps.list").write_text("[Default Applications]\nx-scheme-handler/ssh=not-there.desktop\n")
+        self.assertEqual(self.types("x-scheme-handler/ssh;"), "")
+
+    def test_the_list_of_types_is_made_again(self):
+        (self.env.bin / "update-desktop-database").write_text('#!/bin/sh\necho "udd $*" >> "$FAKE_LOG"\n')
+        (self.env.bin / "update-desktop-database").chmod(0o755)
+        self.types("text/plain;")
+        self.assertIn(f"udd {self.mine}", self.env.calls())
 
 
 class OlderContainerTest(unittest.TestCase):
