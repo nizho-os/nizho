@@ -118,6 +118,7 @@ on:
       - "system/tmpfiles/nizho-state.conf"
       - "scripts/test-unit-folders.py"
       - "scripts/test-lockscreen-patch.py"
+      - "scripts/test-lock-wait.py"
       - "system/nizho-sleep-again"
       - "system/nizho-firefox"
       - "system/nizho-link-types"
@@ -455,6 +456,7 @@ on:
       - "system/tmpfiles/nizho-state.conf"
       - "scripts/test-unit-folders.py"
       - "scripts/test-lockscreen-patch.py"
+      - "scripts/test-lock-wait.py"
       - "system/nizho-sleep-again"
       - "system/nizho-firefox"
       - "system/nizho-link-types"
@@ -800,7 +802,7 @@ jobs:
       - name: Test that a braille display starts brltty and a developer's board does not
         run: python3 -I scripts/test-braille-start.py
       - name: Lock screen patch
-        run: python3 scripts/test-lockscreen-patch.py
+        run: shellcheck desktop/lockscreen/build.sh && python3 scripts/test-lockscreen-patch.py
       - name: Test USB source preflight without devices
         run: python3 scripts/test-flash-preflight.py
       - name: Test that the format wheel offers only what nizho-convert accepts
@@ -1041,7 +1043,7 @@ jobs:
             tesseract tesseract-langpack-eng cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel \
             qt6-qtdeclarative-devel qt6-qtmultimedia-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel \
             layer-shell-qt-devel dbus-daemon kf6-kirigami qt6-qtsvg qt6-qtsvg-devel binutils rsms-inter-fonts \
-            rust cargo python3-cryptography nodejs-npm iproute procps-ng util-linux git-core
+            rust cargo python3-cryptography nodejs-npm iproute procps-ng util-linux git-core pam-devel
       - name: Allow user namespaces on the runner
         # Ubuntu 24.04 runners set this to 1, which strips the capabilities of every user namespace made by a
         # process without CAP_SYS_ADMIN on the host. mat2 reads pictures through glycin, which starts its own
@@ -1064,6 +1066,8 @@ jobs:
         run: python3 scripts/test-nizho-convert.py
       - name: Test the wheel's slots against nizho-convert
         run: python3 scripts/test-wheel-formats.py
+      - name: Test the lock screen's wait after five wrong passwords, through the real libpam with its own configuration
+        run: python3 -I scripts/test-lock-wait.py
       - name: Test that the top bar menu and the pop-ups of the Plasma style cut the same corners
         run: python3 -I scripts/test-menu-corners.py
       - name: Test the wheel's QML and the launcher's calculator
@@ -1082,6 +1086,7 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_reveal_overlay.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_lock_password.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_lock_keys.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_lock_wait.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_lock_clock.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_anchor.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_spaces.qml -import scripts/qml/fakes

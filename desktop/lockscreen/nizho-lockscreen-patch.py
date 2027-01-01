@@ -11,15 +11,19 @@ change here test sleep with the field showing, a wrong password and two screens.
 
 It also keeps a password that was typed before the check was ready (NizhoPassword.qml, copied beside it),
 and with only the clock on screen a key shows the password field before the field takes the key: Space only
-shows it, a character shows it and is typed. For that MainBlock.qml is edited too. Both files are checked
-before either is written.
+shows it, a character shows it and is typed. For that MainBlock.qml is edited too.
+
+After five wrong passwords in a row there is a wait. pam_nizho_lock_wait.c counts and waits; the two lines that
+call it go into /etc/pam.d/kde, the PAM service that only the lock screen asks (sign-in, sudo and the disk password
+do not), and NizhoWait.qml shows the time left. All files are checked before any is written.
+
+    nizho-lockscreen-patch.py LOCKSCREEN_FOLDER /etc/pam.d/kde /usr/libexec PAM_NIZHO_LOCK_WAIT.SO
 """
+import ctypes
 import os
 import re
 import shutil
 import sys
-
-DIR = "/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen"
 
 EDITS = [
     ("""    property string pendingPassword
@@ -28,7 +32,31 @@ EDITS = [
     NizhoPassword {
         id: nizhoPassword
         check: authenticator
+        paused: nizhoWait.waiting
         onWake: lockScreenRoot.uiVisible = true
+    }
+
+    // Nizho: the wait after five wrong passwords in a row. The check itself waits; this shows how long.
+    NizhoWait {
+        id: nizhoWait
+        onStarted: words => {
+            nizhoPassword.forget();
+            root.clearPassword();
+            steady(mainBlock);
+            lockScreenUi.say(words);
+        }
+        onOver: words => lockScreenUi.say(words)
+        onLost: {
+            nizhoPassword.stopped();
+            authenticator.stopAuthenticating(); // the timer below starts it again
+        }
+    }
+
+    // For a screen reader. Each screen has a lock window, only the one with the keyboard speaks.
+    function say(words) {
+        if (Window.active) {
+            mainBlock.mainPasswordBox.Accessible.announce(words);
+        }
     }
 
 """),
@@ -41,8 +69,17 @@ EDITS = [
     ("""        function onPromptForSecretChanged() {
             mainBlock.showPassword = false;
 """, """        function onPromptForSecretChanged() {
+            if (authenticator.promptForSecret) {
+                nizhoWait.end();
+            }
             nizhoPassword.secretPrompt();
             mainBlock.showPassword = false;
+"""),
+    ("""            lockScreenUi.handleMessage(authenticator.infoMessage);
+""", """            if (nizhoWait.heard(authenticator.infoMessage)) {
+                return;
+            }
+            lockScreenUi.handleMessage(authenticator.infoMessage);
 """),
     ("""        function onAboutToSuspend() {
             root.clearPassword();
@@ -53,14 +90,14 @@ EDITS = [
     ("""            } else {
                 authenticator.stopAuthenticating();
             }
-""", """            } else {
+""", """            } else if (!nizhoWait.waiting) { // Nizho: a wait goes on, and ends, while only the clock shows
                 nizhoPassword.stopped();
                 authenticator.stopAuthenticating();
             }
 """),
     ("""            interval: 1000
             running: !authenticator.unlocked && parent.uiVisible
-""", """            interval: nizhoPassword.asked ? 1000 : 200 // Nizho: sooner while nothing has asked yet
+""", """            interval: nizhoPassword.asked || nizhoWait.waiting ? 1000 : 200 // Nizho: sooner while nothing has asked yet
             running: !authenticator.unlocked && parent.uiVisible
 """),
     ("""        Connections {
@@ -84,6 +121,20 @@ EDITS = [
                     }
                 }
 """, """                onPasswordResult: password => nizhoPassword.submit(password)
+"""),
+    ("""        Keys.onPressed: event => {
+            uiVisible = true;
+""", """        Keys.onPressed: event => {
+            if (nizhoWait.waiting) {
+                nizhoPassword.tooEarly(event);
+            }
+            uiVisible = true;
+"""),
+    ("""                notificationMessage: {
+""", """                notificationMessage: {
+                    if (nizhoWait.waiting) {
+                        return nizhoWait.line; // Nizho: alone, so that it stays on one line
+                    }
 """),
     ("""            Component.onCompleted: source = wallpaper
         }
@@ -135,22 +186,44 @@ MAIN_BLOCK_EDITS = [
                 }
                 if (event.key === Qt.Key_Left && !text) {
 """),
+    # Off while the wait lasts: only the field and the button beside it.
+    ("""            focus: true
+
+""", """            focus: true
+            enabled: !nizhoWait.waiting
+            // Its own colours from the start. When it was off as it was first shown, it kept the light words of the screen.
+            Kirigami.Theme.inherit: false
+            Kirigami.Theme.colorSet: Kirigami.Theme.View
+
+"""),
+    ("""            cursorVisible: visible
+""", """            cursorVisible: visible && enabled
+"""),
+    ("""            id: loginButton
+""", """            id: loginButton
+            enabled: !nizhoWait.waiting
+"""),
 ]
+
+PASSWORD = "auth        substack      password-auth\n"
+WAIT = ("auth        optional      pam_nizho_lock_wait.so\n" + PASSWORD
+        + "auth        optional      pam_nizho_lock_wait.so typed\n")
 
 FILES = {"LockScreenUi.qml": EDITS, "MainBlock.qml": MAIN_BLOCK_EDITS}
 # Our own parts, copied beside Plasma's files.
-HELPERS = ["NizhoClock.qml", "NizhoPassword.qml"]
+HELPERS = ["NizhoClock.qml", "NizhoPassword.qml", "NizhoWait.qml"]
 
 # Names of Plasma's that the new code above uses and that are in none of the blocks. QML would not report a
 # renamed one: "lockScreenUiVisible" would only be undefined, and no key would reach the password check.
 NEEDS = {
-    "LockScreenUi.qml": ["id: lockScreenRoot", "property bool uiVisible", "lockScreenUiVisible: lockScreenRoot.uiVisible",
+    "LockScreenUi.qml": ["id: lockScreenUi", "id: lockScreenRoot", "id: mainBlock", "property bool uiVisible", "lockScreenUiVisible: lockScreenRoot.uiVisible",
                          "initialItem: MainBlock", "import org.kde.kirigami as Kirigami"],
-    "MainBlock.qml": ["id: sessionManager", "property bool lockScreenUiVisible", "signal passwordResult(string password)"],
+    "MainBlock.qml": ["id: sessionManager", "property bool lockScreenUiVisible", "signal passwordResult(string password)",
+                      "import org.kde.kirigami as Kirigami"],
 }
 
 
-def main(folder=DIR):
+def main(folder, pam, programs, module):
     texts = {}
     for name, edits in FILES.items():
         path = os.path.join(folder, name)
@@ -166,12 +239,27 @@ def main(folder=DIR):
                 sys.exit(f"nizho-lockscreen-patch: expected block not found exactly once in {path}; Plasma changed it")
             text = text.replace(old, new)
         texts[name] = text
+    # With another PAM service, or a module that does not load, nothing would be counted and nobody would hear of it.
+    try:
+        rules = open(pam, encoding="utf-8").read()
+        greeter = open(os.path.join(programs, "kscreenlocker_greet"), "rb").read()
+    except OSError as error:
+        sys.exit(f"nizho-lockscreen-patch: {error.filename}: {error.strerror}")
+    if len(re.findall("^" + re.escape(PASSWORD), rules, re.M)) != 1 or "pam_nizho_lock_wait" in rules:
+        sys.exit(f"nizho-lockscreen-patch: expected line not found exactly once in {pam}; Fedora changed it")
+    if b"\0kde\0" not in greeter:
+        sys.exit("nizho-lockscreen-patch: kscreenlocker checks the password in another way; Plasma changed it")
+    try:
+        ctypes.CDLL(module).pam_sm_authenticate
+    except (OSError, AttributeError) as error:
+        sys.exit(f"nizho-lockscreen-patch: the wait does not load: {error}")
     for own in HELPERS:
         helper = os.path.join(folder, own)
         shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), own), helper)
         os.chmod(helper, 0o644)
     for name, text in texts.items():
         open(os.path.join(folder, name), "w", encoding="utf-8").write(text)
+    open(pam, "w", encoding="utf-8").write(rules.replace(PASSWORD, WAIT))
     print("nizho-lockscreen-patch: applied")
 
 

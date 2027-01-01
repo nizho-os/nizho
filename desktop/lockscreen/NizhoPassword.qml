@@ -16,6 +16,10 @@ QtObject {
     property bool checking: false       // an answer was given and is being checked
     property string waiting: ""
     property int wokeWith: 0            // the key that only woke the view, while it is held down
+    property bool paused: false         // too many wrong passwords: nothing is taken until the wait is over
+
+    // Somebody goes on typing while the wait ends. The rest of that password would be one more wrong one.
+    property Timer early: Timer { interval: 800 }
 
     signal wake()                       // show the password field
 
@@ -48,6 +52,8 @@ QtObject {
     }
 
     function submit(password) {
+        if (paused)
+            return;
         if (asked && questionOpen()) {
             waiting = "";
             asked = false;
@@ -78,6 +84,10 @@ QtObject {
         // The waking key is still held down: its repeats would type spaces, or check an empty password.
         if (event.isAutoRepeat && event.key === wokeWith)
             return true;
+        if (early.running) {
+            tooEarly(event);
+            return true;
+        }
         wokeWith = 0;
         if (shown !== false)            // not known (Plasma renamed it): the key goes to the field, as in Plasma
             return false;
@@ -88,6 +98,14 @@ QtObject {
             return false;
         wokeWith = event.key;
         return true;
+    }
+
+    // A key during the wait. The field is off and did not get it.
+    function tooEarly(event) {
+        if (event.isAutoRepeat)
+            return;
+        wokeWith = event.key;
+        early.restart();
     }
 
     // The computer goes to sleep. The question stays open and is not asked again, so only the password goes.
