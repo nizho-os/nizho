@@ -96,6 +96,9 @@ TestCase {
 
     // Which programs the launcher keeps out, whatever way their name is written.
     function test_hidden() {
+        for (const id of ["org.kde.ktnef.desktop", "applications:org.kde.ktnef.desktop", "file:///usr/share/applications/org.kde.ktnef.desktop"]) {
+            verify(!HiddenApps.inList(id) && HiddenApps.inSearch(id), id)
+        }
         verify(!HiddenApps.inList("applications:systemsettings.desktop") && !HiddenApps.inSearch("applications:systemsettings.desktop"))
         for (const id of ["org.kde.kmouth.desktop", "org.kde.discover.desktop", "org.nizho.settings.desktop", "", "applications:toString.desktop"]) {
             verify(HiddenApps.inList(id) && HiddenApps.inSearch(id), id)

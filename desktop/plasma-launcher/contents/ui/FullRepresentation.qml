@@ -88,7 +88,7 @@ Item {
         onMoved: to => searchView.currentIndex = to
     }
 
-    // Apps without a second "Settings" (HiddenApps.js).
+    // All apps without the technical ones, and no second "Settings" (HiddenApps.js).
     component Shown: KItemModels.KSortFilterProxyModel {
         property var keeps: HiddenApps.inList
         filterRowCallback: (row, parent) => keeps(sourceModel.data(sourceModel.index(row, 0, parent), sourceModel.KItemModels.KRoleNames.role("favoriteId")))

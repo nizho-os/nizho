@@ -60,6 +60,7 @@ class Lists(unittest.TestCase):
 
     def test_what_stays_in_the_list(self):
         hidden = re.findall(r'^    "([\w.-]+)": "', HIDDEN, re.M)
+        self.assertIn("org.kde.ktnef", hidden)
         self.assertIn("systemsettings", hidden)
         self.assertEqual(len(hidden), len(set(hidden)))
         for app in hidden:
