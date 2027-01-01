@@ -45,7 +45,7 @@ async fn property(name: &str, value: Option<glib::Variant>) -> Result<glib::Vari
     const SERVICE: &str = "org.nizho.Priority";
     let bus = gio::bus_get_future(gio::BusType::Session).await?;
     let (method, args) = match value {
-        Some(v) => ("Set", (SERVICE, name, glib::Variant::from_variant(&v)).to_variant()),
+        Some(v) => ("Set", crate::battery_saver::set_args(SERVICE, name, v)),
         None => ("Get", (SERVICE, name).to_variant()),
     };
     bus.call_future(Some(SERVICE), "/org/nizho/Priority", "org.freedesktop.DBus.Properties", method, Some(&args), None, gio::DBusCallFlags::NONE, 10_000).await
@@ -206,6 +206,7 @@ impl Ui {
                 ui.last.set(Outcome::Failed(Failed::Partly));
             }
             let done = property(name, Some(value)).await;
+            if let Err(e) = &done { eprintln!("nizho-settings: {name} was not changed: {}", e.message()); }
             // Show what the service reports, not what was asked for.
             ui.show(done.err().map(|_| FAILED));
         });
