@@ -5,6 +5,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import org.nizho.edit
 import org.nizho.motion
+import "shades.js" as Shades
 
 Window {
     id: win
@@ -34,11 +35,18 @@ Window {
     readonly property color edge: dark ? "#6B7380" : "#737B87"
     // The edge of a secondary button: stronger than a divider, so a dim button still reads as a button.
     readonly property color btnEdge: edge
-    readonly property color accent: "#4DB491"
-    readonly property color accentInk: "#06281B"
+    // The accent the person chose, and the words on it. Nizho's green keeps the shades it was drawn with; of any other
+    // accent each shade is moved only as far as its place asks: 4.5:1 for words, 3:1 for marks (shades.js).
+    readonly property bool ourGreen: Shades.isOurs(edit.accent)
+    readonly property color accent: Shades.patch(panel, edit.accent, dark)
+    readonly property color accentInk: ourGreen ? "#06281B" : Shades.ink(accent)
+    // What words and marks in the accent stand on: the page and the panel, also with the pointer on them.
+    readonly property var faces: [bg, panel, Qt.tint(bg, line), Qt.tint(panel, line)]
     // The green as text, and as a ring that marks focus or a choice: on the light look the brand green is
     // too pale for that (2.3:1), so a deeper green carries it (4.7:1 and 3.6:1 against the page).
-    readonly property color accentText: dark ? accent : "#1F7A5C"
+    readonly property color accentText: ourGreen ? (dark ? accent : "#1F7A5C") : Shades.on(faces, accent, 4.5, dark)
+    // The words of a quiet button.
+    readonly property color flatText: ourGreen ? (dark ? "#6FCBA8" : "#17624A") : accentText
     // Trim and split copy the file's hidden details into the new files (checked with mat2); every other
     // tool leaves them out. Said in amber where they are kept, since that is the case to notice.
     readonly property bool copyKeeps: edit.tool === "trim" || edit.tool === "split"
@@ -46,7 +54,10 @@ Window {
     property bool moreFacts: false
     // What a trim cuts away: faded toward the page, not greyed (grey over the waveform looked muddy).
     readonly property color cutAway: dark ? Qt.rgba(0.02, 0.025, 0.03, 0.30) : Qt.rgba(0.35, 0.38, 0.42, 0.12)
-    readonly property color accentEdge: dark ? accent : "#2A8564"
+    readonly property color barFill: dark ? "#16191E" : "#E7EAEE"   // the timeline's
+    readonly property color accentEdge: ourGreen ? (dark ? accent : "#2A8564") : Shades.on(faces.concat([barFill]), accent, 3, dark)
+    // The edge of a black box, on the black.
+    readonly property color accentOnBlack: ourGreen ? accent : Shades.on([Qt.color("#000000")], accent, 3, true)
 
     readonly property bool timeTool: edit.tool === "trim" || edit.tool === "split" || edit.tool === "bleep"
     readonly property bool isImage: !timeTool
@@ -279,9 +290,9 @@ Window {
         property bool primary: false      // the main action: a neutral dark button, as in Nizho's own apps
         property bool selected: false     // a chosen option (tool, size, shape): the accent
         property bool option: false       // one of a group where exactly one is chosen
-        property bool tinted: false       // the panel's one suggested action: a light green wash, green words
+        property bool tinted: false       // the panel's one suggested action: a light wash of the accent, words in it
         property real dot: 0              // instead of words: a dot this wide (the pen sizes)
-        property bool flat: false         // a quiet text button: no edge, green words
+        property bool flat: false         // a quiet text button: no edge, words in the accent
         readonly property bool hovered: btnMouse.containsMouse
         property bool enabledState: true
         signal clicked
@@ -322,7 +333,7 @@ Window {
             anchors.horizontalCenterOffset: btn.showsIcon ? 12 : 0
             text: btn.text
             color: btn.primary ? (btn.enabledState ? win.bg : win.muted) : btn.selected ? win.accentInk
-                 : btn.tinted || btn.flat ? (win.dark ? "#6FCBA8" : "#17624A") : win.ink
+                 : btn.tinted || btn.flat ? win.flatText : win.ink
             font.pixelSize: 13
             font.weight: Font.DemiBold
         }
@@ -400,7 +411,7 @@ Window {
         Text { id: toggleLabel; textFormat: Text.PlainText
                anchors { left: parent.left; leftMargin: 34; verticalCenter: parent.verticalCenter }
                text: edit.inspectorOpen ? "Hide details" : "Details"   // says what a click does
-               color: edit.inspectorOpen ? win.accentText : win.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
+               color: !edit.inspectorOpen ? win.muted : toggleMouse.containsMouse ? win.flatText : win.accentText; font.pixelSize: 12; font.weight: Font.DemiBold }
         MouseArea { id: toggleMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                     onClicked: { inspectorToggle.justClicked = true; edit.inspectorOpen = !edit.inspectorOpen }
                     onExited: inspectorToggle.justClicked = false }
@@ -905,7 +916,7 @@ Window {
                     x: stage.ox + bx * stage.sc; y: stage.oy + by * stage.sc
                     width: bw * stage.sc; height: bh * stage.sc
                     color: "black"
-                    border.color: win.accent; border.width: 2
+                    border.color: win.accentOnBlack; border.width: 2
                 }
             }
             Rectangle {
@@ -914,7 +925,7 @@ Window {
                 y: win.drawing ? stage.oy + win.drawing.y * stage.sc : 0
                 width: win.drawing ? win.drawing.w * stage.sc : 0
                 height: win.drawing ? win.drawing.h * stage.sc : 0
-                color: "#99000000"; border.color: win.accent; border.width: 2
+                color: "#99000000"; border.color: win.accentOnBlack; border.width: 2
             }
             MouseArea {
                 anchors.fill: parent
@@ -1035,7 +1046,7 @@ Window {
                 font.weight: Font.Bold
                 color: win.inkColor
                 placeholderText: "Type, then Enter"
-                background: Rectangle { color: Qt.rgba(0, 0, 0, 0.35); radius: 4; border.color: win.accent }
+                background: Rectangle { color: Qt.rgba(0, 0, 0, 0.35); radius: 4; border.color: win.accentOnBlack }
                 Accessible.name: "Words to add"
                 function finish(keep) {
                     if (keep && text.trim().length)
@@ -1189,7 +1200,7 @@ Window {
                 // (when the side panel is hidden) and the video preview, when there is one.
                 width: parent.width; radius: 10
                 height: Math.max(96, trimStage.height - 92 - (edit.inspectorOpen ? 0 : 34) - (edit.isVideo ? videoBox.height + 12 : 0))
-                color: win.dark ? "#16191E" : "#E7EAEE"
+                color: win.barFill
                 border.width: activeFocus ? 2 : 1
                 // The focus ring is for the keyboard: after a drag with the mouse it read as a selection.
                 property bool byMouse: false
@@ -1246,7 +1257,7 @@ Window {
                             color: win.cutAway }
                 Rectangle { visible: edit.tool === "trim" && win.trimOk && bar.live; x: bar.xAt(Math.min(win.tEnd, bar.span))
                             width: parent.width - x; height: parent.height; color: win.cutAway }
-                Rectangle {   // what is kept: a light green wash
+                Rectangle {   // what is kept: a light wash of the accent
                     visible: edit.tool === "trim" && win.trimOk && bar.live
                     x: bar.xAt(win.tStart); width: bar.xAt(Math.min(win.tEnd, bar.span)) - x; height: parent.height
                     color: Qt.rgba(win.accent.r, win.accent.g, win.accent.b, win.dark ? 0.10 : 0.12)
@@ -1279,7 +1290,7 @@ Window {
                 // split: the cut
                 Rectangle {
                     visible: edit.tool === "split" && win.splitOk && bar.live
-                    x: bar.xAt(win.tSplit) - 1.5; width: 3; height: parent.height; color: win.accent
+                    x: bar.xAt(win.tSplit) - 1.5; width: 3; height: parent.height; color: win.accentEdge
                     Rectangle {   // a grip, so the cut looks like something to drag
                         anchors.centerIn: parent; width: 16; height: 48; radius: 4; color: win.accent
                         border.color: win.accentInk; border.width: 1

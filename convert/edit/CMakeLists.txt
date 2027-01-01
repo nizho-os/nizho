@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 6.6 REQUIRED COMPONENTS Gui Multimedia Quick QuickControls2)
 
 qt_add_executable(nizho-edit main.cpp Player.cpp)
-qt_add_resources(nizho-edit "qml" PREFIX "/" FILES Edit.qml)
+qt_add_resources(nizho-edit "qml" PREFIX "/" FILES Edit.qml accent.js shades.js)
 # The shared spring (desktop/nizho-motion), compiled in as the QML module org.nizho.motion. The image build
 # copies that folder next to this one and passes its place in NIZHO_MOTION_DIR.
 set(NIZHO_MOTION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../desktop/nizho-motion" CACHE PATH "desktop/nizho-motion")

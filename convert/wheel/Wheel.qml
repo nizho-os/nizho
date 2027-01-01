@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Shapes
 import org.nizho.motion
+import "shades.js" as Shades
 
 Window {
     id: win
@@ -35,11 +36,17 @@ Window {
     property bool dark: true
 
     // The Nizho look, as on the wallpaper: a flat field, hairlines, no gloss or glow.
-    // Green appears once, as a short line on the slot you are on.
+    // The accent the person chose appears once, on the slot you are on.
     readonly property color surface: dark ? Qt.rgba(20 / 255, 22 / 255, 28 / 255, 0.97) : Qt.rgba(221 / 255, 225 / 255, 230 / 255, 0.97)
     readonly property color slotFill: dark ? "#1C1F26" : "#F7F8F9"
-    // The slot you are on: a green tint as well as the green edge, so the choice does not rest on line weight.
-    readonly property color slotOnFill: dark ? "#2A5A4C" : "#BFE0D1"
+    // The slot you are on: a tint of the accent as well as its edge, so the choice does not rest on line weight.
+    readonly property color slotOnFill: {
+        if (Shades.isOurs(accent)) return dark ? "#2A5A4C" : "#BFE0D1"
+        const patch = Shades.patch(slotFill, accent, dark)
+        let share = 0.35, tint = Shades.mix(patch, slotFill, share)
+        while (share > 0 && Shades.contrast(ink, tint) < 4.5) tint = Shades.mix(patch, slotFill, share -= 0.05)
+        return tint
+    }
     readonly property color idleInk: dark ? "#D2D6DD" : "#2A313C"   // a slot not under the pointer: still clearly live
     readonly property color slotEdge: dark ? Qt.rgba(1, 1, 1, 0.32) : Qt.rgba(20 / 255, 24 / 255, 31 / 255, 0.46)
     readonly property color hubFill: dark ? Qt.rgba(20 / 255, 22 / 255, 27 / 255, 1) : Qt.rgba(241 / 255, 243 / 255, 245 / 255, 1)
@@ -47,10 +54,11 @@ Window {
     readonly property color rim: dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.52)
     readonly property color ink: dark ? "#ECEFF3" : "#14181F"
     readonly property color muted: dark ? "#A3ABB6" : "#5B6472"
-    readonly property color accent: "#4DB491"     // Nizho's own colour, not the desktop accent
+    property color accent: "#4DB491"     // the accent the person chose; read when the ring opens
     // The ring around the slot you are on: on the light look the brand green is too pale for a mark that
-    // must be seen (2.3:1), so a deeper green draws it (3.6:1).
-    readonly property color accentEdge: dark ? accent : "#1F7A5C"
+    // must be seen (2.3:1), so a deeper green draws it (3.6:1). Any other accent is moved only as far as 3:1 asks.
+    readonly property color accentEdge: Shades.isOurs(accent) ? (dark ? accent : "#1F7A5C")
+                                                              : Shades.on([slotOnFill, slotFill, surface], accent, 3, dark)
     readonly property color accentInk: "#06281B"
 
     // Sentence case everywhere; format names stay as they are written (PNG, MP3).
@@ -210,6 +218,7 @@ Window {
         pop.reduced = reduceMotion
         if (!again) pop.snapTo(0)
         dark = wheel.dark()
+        accent = typeof wheel.accent === "function" ? wheel.accent() : "#4DB491"
         edit = editMode
         levelMode = false
         clickMode = urls.length > 0
@@ -565,7 +574,7 @@ Window {
             }
         }
 
-        // The middle: the file, and a green tick on its edge pointing at the slot you are on.
+        // The middle: the file, and a tick on its edge pointing at the slot you are on.
         Shape {
             anchors.fill: parent
             visible: win.formats.length > 0

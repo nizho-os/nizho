@@ -10,7 +10,7 @@ find_package(KF6WindowSystem REQUIRED)
 find_package(LayerShellQt REQUIRED)
 
 qt_add_executable(nizho-wheel main.cpp)
-qt_add_resources(nizho-wheel "qml" PREFIX "/" FILES Wheel.qml)
+qt_add_resources(nizho-wheel "qml" PREFIX "/" FILES Wheel.qml accent.js shades.js)
 # The shared spring (desktop/nizho-motion), compiled in as the QML module org.nizho.motion. The image build
 # copies that folder next to this one and passes its place in NIZHO_MOTION_DIR.
 set(NIZHO_MOTION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../desktop/nizho-motion" CACHE PATH "desktop/nizho-motion")

@@ -9,6 +9,7 @@
 #include "Boxed.h"
 #include "Player.h"
 
+#include <QColor>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -101,6 +102,7 @@ class Edit : public QObject
     Q_OBJECT
     Q_PROPERTY(bool dark READ dark NOTIFY darkChanged)   // follows a switch while the window is open
     Q_PROPERTY(QString tool MEMBER m_tool CONSTANT)
+    Q_PROPERTY(QColor accent READ accent NOTIFY darkChanged)   // the same
     Q_PROPERTY(QString fileName READ fileName CONSTANT)
     Q_PROPERTY(QString filePath MEMBER m_file CONSTANT)
     Q_PROPERTY(qreal duration READ duration CONSTANT)
@@ -341,6 +343,27 @@ public:
     }
 
     // The picture's size after its rotation tag is applied: the size the tools work in.
+    // The accent chosen in Settings, as Nizho's other apps read it: AccentColor, else the colour scheme's selection
+    // colour, else Nizho's green. A value that is no colour counts as missing.
+    QColor accent() const
+    {
+        const QSettings kde(QDir::homePath() + QStringLiteral("/.config/kdeglobals"), QSettings::IniFormat);
+        // (QSettings keeps the keys of [General] without a group.)
+        for (const char *key : {"AccentColor", "Colors:Selection/BackgroundNormal"}) {
+            const QStringList rgb = kde.value(QLatin1String(key)).toStringList();
+            QColor colour(rgb.value(0).trimmed());   // "#rrggbb"
+            if (rgb.size() >= 3) {
+                bool r = false, g = false, b = false;
+                colour = QColor(rgb[0].toInt(&r), rgb[1].toInt(&g), rgb[2].toInt(&b));
+                if (!r || !g || !b)
+                    continue;
+            }
+            if (colour.isValid())
+                return colour;
+        }
+        return QColor(0x4D, 0xB4, 0x91);
+    }
+
     Q_INVOKABLE QSize imageSize() const { return m_picture.original; }
 
     // Hand the choice to nizho-convert and close. args are plain strings, never a shell line.

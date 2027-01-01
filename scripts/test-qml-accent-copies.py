@@ -37,6 +37,15 @@ check(p.is_file(), f"missing {p}")
 if p.is_file():
     check(p.read_bytes() == (ROOT / DIRS[0] / "contents/ui/accent.js").read_bytes(), "Crest accent.js differs from the Plasma copies")
 
+# The format wheel and the edit window: the same JS, their shades of the accent, and how they read it.
+for f in ("accent.js", "shades.js"):
+    copies = [ROOT / "convert" / d / f for d in ("wheel", "edit")]
+    check(all(c.is_file() for c in copies) and len({c.read_bytes() for c in copies}) == 1, f"{f} of the wheel and the edit window differ")
+p = ROOT / "convert/wheel/accent.js"
+check(p.is_file() and p.read_bytes() == (ROOT / DIRS[0] / "contents/ui/accent.js").read_bytes(), "the wheel's accent.js differs from the Plasma copies")
+readers = [re.search(r"QColor accent\(\) const\n    \{\n.*?\n    \}\n", (ROOT / "convert" / d / "main.cpp").read_text(), re.S) for d in ("wheel", "edit")]
+check(all(readers) and len({r.group(0) for r in readers}) == 1, "the wheel and the edit window read the accent differently")
+
 # 1a. Accent.qml must not start processes or poll
 for d in DIRS:
     p = ROOT / d / "contents/ui/Accent.qml"

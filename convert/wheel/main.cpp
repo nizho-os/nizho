@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <QAction>
 #include <QCollator>
+#include <QColor>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
@@ -23,7 +24,6 @@
 #include <QIcon>
 #include <QSettings>
 #include <QLocale>
-#include <QPalette>
 #include <QPainter>
 #include <QProcess>
 #include <QQmlApplicationEngine>
@@ -180,12 +180,9 @@ class Wheel : public QObject
 {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.nizho.Wheel")
-    Q_PROPERTY(QColor accent READ accent CONSTANT)
 
 public:
     QWindow *window = nullptr;
-
-    QColor accent() const { return QGuiApplication::palette().color(QPalette::Highlight); }
 
     Q_INVOKABLE bool hasIcons() const { return true; }   // the "icon" image provider is registered
     // Whether the icon theme has this icon: a slot whose icon is missing shows only its words.
@@ -203,6 +200,27 @@ public:
         if (f.open(QIODevice::ReadOnly))
             return f.readAll().trimmed() != "light";
         return true;
+    }
+
+    // The accent chosen in Settings, as Nizho's other apps read it: AccentColor, else the colour scheme's selection
+    // colour, else Nizho's green. A value that is no colour counts as missing.
+    Q_INVOKABLE QColor accent() const
+    {
+        const QSettings kde(QDir::homePath() + QStringLiteral("/.config/kdeglobals"), QSettings::IniFormat);
+        // (QSettings keeps the keys of [General] without a group.)
+        for (const char *key : {"AccentColor", "Colors:Selection/BackgroundNormal"}) {
+            const QStringList rgb = kde.value(QLatin1String(key)).toStringList();
+            QColor colour(rgb.value(0).trimmed());   // "#rrggbb"
+            if (rgb.size() >= 3) {
+                bool r = false, g = false, b = false;
+                colour = QColor(rgb[0].toInt(&r), rgb[1].toInt(&g), rgb[2].toInt(&b));
+                if (!r || !g || !b)
+                    continue;
+            }
+            if (colour.isValid())
+                return colour;
+        }
+        return QColor(0x4D, 0xB4, 0x91);
     }
 
     // Settings > Reduce motion writes AnimationDurationFactor = 0: the ring then only fades.

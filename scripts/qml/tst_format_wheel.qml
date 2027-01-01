@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../convert/wheel" as FormatWheel
+import "../../convert/wheel/shades.js" as Shades
 
 TestCase {
     name: "FormatWheel"
@@ -15,7 +16,10 @@ TestCase {
         property string operation: ""
         property string chosen: ""
         property var chosenUrls: []
-        function dark() { return true }
+        property bool darkLook: true
+        property color accentNow: "#4DB491"
+        function dark() { return darkLook }
+        function accent() { return accentNow }
         function sizeText(urls) { return urls.length ? "1.2 MiB" : "" }
         function totalBytes(urls) { return String(urls[0]).indexOf("big") >= 0 ? 30000000 : 1200000 }
         function clearBlur() {}
@@ -64,6 +68,33 @@ TestCase {
         }
     }
 
+    function test_the_accent_is_followed_and_can_be_seen_data() {
+        const rows = []
+        for (const look of ["dark", "light"])
+            for (const c of ["#4db491", "#05a7a7", "#5497d9", "#8489da", "#ae7bc5", "#cb7196", "#d2736c", "#ca7d44",   // accents.list
+                             "#f05a24", "#ffeb00", "#0a145a", "#ffffff", "#000000", "#777777"])   // the Dot style's, and the ends
+                rows.push({ tag: look + " " + c, look: look, colour: c })
+        return rows
+    }
+    function test_the_accent_is_followed_and_can_be_seen(row) {
+        backend.darkLook = row.look === "dark"
+        backend.accentNow = row.colour
+        picker.open(["file:///tmp/example.png"], false)       // read each time the ring opens
+        compare(String(picker.accent), row.colour)
+        // The words of the slot you are on, and its ring against the slot, its neighbours and the ring's own face.
+        verify(Shades.contrast(picker.ink, picker.slotOnFill) >= 4.5, "words")
+        verify(Shades.contrast(picker.slotOnFill, picker.slotFill) > 1.05, "the slot looks like its neighbours")
+        const faces = [picker.slotOnFill, picker.slotFill, picker.surface]
+        for (const f of faces) verify(Shades.contrast(picker.accentEdge, f) >= 3, "ring " + picker.accentEdge + " on " + f)
+        if (row.colour === "#4db491") {                       // Nizho's green stays as it was drawn
+            compare(String(picker.slotOnFill), row.look === "dark" ? "#2a5a4c" : "#bfe0d1")
+            compare(String(picker.accentEdge), row.look === "dark" ? "#4db491" : "#1f7a5c")
+        } else {
+            verify(String(picker.accentEdge) !== "#4db491" && String(picker.accentEdge) !== "#1f7a5c")
+        }
+        backend.darkLook = true
+        backend.accentNow = "#4db491"
+    }
     function test_double_pick_launches_once() {
         picker.pick(0, picker.files)
         picker.pick(0, picker.files)
