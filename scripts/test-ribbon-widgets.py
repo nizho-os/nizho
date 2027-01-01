@@ -105,6 +105,11 @@ class RibbonWidgetPackages(unittest.TestCase):
             for line in f.read_text().splitlines():
                 self.assertNotRegex(line, r'^[^/]*Qt\.format(Date|Time)\([^"]*"[^"]*(ddd|MMM|AP|ap)', f)
 
+    def test_the_timers_offer_the_same_lengths(self):
+        lengths = [re.findall(r"\[(\d+(?:, \d+){3})\]", (ROOT / f).read_text())
+                   for f in ("desktop/plasma-ribbon-common/TimerView.qml", "desktop/nizho-crest/qml/looks/nizho/TimerPage.qml")]
+        self.assertEqual(lengths, [["5, 15, 25, 50"]] * 2)
+
     def test_colours_are_solid_tokens(self):
         for path in sources():
             if path.suffix == ".qml":

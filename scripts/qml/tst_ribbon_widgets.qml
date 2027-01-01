@@ -306,8 +306,8 @@ TestCase {
         }
         var idle = make(sample("timer-M-idle"), false).card
         var chosen = createTemporaryObject(spyC, this, { target: idle, signalName: "lengthChosen" })
-        mouseClick(find(idle, "preset-45"))
-        compare(chosen.signalArguments[0][0], 45)
+        mouseClick(find(idle, "preset-50"))
+        compare(chosen.signalArguments[0][0], 50)
     }
 
     function test_media_loads_only_a_cover_on_this_computer() {

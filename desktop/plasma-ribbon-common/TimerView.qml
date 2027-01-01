@@ -79,7 +79,7 @@ Card {
         Label { host: card; kind: "caption"; x: card.px(168); y: card.px(52); width: 152; elide: Text.ElideRight; text: card.line }
 
         Repeater {
-            model: card.phase === "idle" ? [5, 15, 25, 45] : []
+            model: card.phase === "idle" ? [5, 15, 25, 50] : []
             Item {
                 id: preset
                 required property int modelData
