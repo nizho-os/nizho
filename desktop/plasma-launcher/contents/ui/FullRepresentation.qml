@@ -880,40 +880,19 @@ Item {
         }
     }
 
-    // Nizho's line: under the words typed, down to the app that Enter opens. Drawn only when it is
-    // true: there is a first result and the search field has the keyboard.
-    Shape {
+    // Nizho's line. Drawn only when it is true: there is a first result and the search field has the keyboard.
+    SearchLine {
         id: line
-
-        readonly property bool wanted: full.searching && searchField.activeFocus && searchView.visible && searchView.count > 0
-            && !sumRow.visible && searchView.contentY <= searchView.originY && !full.LayoutMirroring.enabled && searchField.effectiveHorizontalAlignment !== TextInput.AlignRight
-        readonly property real edge: Kirigami.Units.largeSpacing + 1
-        readonly property real under: Math.round(searchBox.y + searchBox.height * 0.5 + searchField.contentHeight / 2) + 2
-        readonly property real from: searchBox.x + searchField.leftPadding
-        readonly property real to: Math.min(from + searchField.contentWidth, searchBox.x + searchBox.width - searchField.rightPadding)
-        readonly property real resultTop: searchView.mapToItem(full, 0, 0).y + (full.wantedHeight, searchView.y, 0)
-        readonly property real bend: Math.min(from - edge, full.unit * 1.6)
-
-        // Drawn in screen pixels: the straight parts fill whole rows and columns.
-        PixelGrid { id: grid; item: full; active: line.wanted }
-        readonly property int thick: grid.thick(2)
-        function on(place) { return Math.round(place * grid.ratio) + (thick % 2) / 2 }
-
         anchors.fill: parent
-        visible: wanted
-        transform: [Scale { xScale: 1 / grid.ratio; yScale: 1 / grid.ratio }, Translate { x: grid.x; y: grid.y }]
-        preferredRendererType: Shape.CurveRenderer
-        ShapePath {
-            strokeColor: root.look === "dark" ? acc.accent : acc.accentText
-            strokeWidth: line.thick
-            fillColor: "transparent"
-            capStyle: ShapePath.RoundCap
-            startX: line.on(line.to)
-            startY: line.on(line.under)
-            PathLine { x: line.on(line.edge + line.bend); y: line.on(line.under) }
-            PathQuad { x: line.on(line.edge); y: line.on(line.under + line.bend); controlX: line.on(line.edge); controlY: line.on(line.under) }
-            PathLine { x: line.on(line.edge); y: line.on(line.resultTop + searchView.leadHeight) }
-        }
+        wanted: full.searching && searchField.activeFocus && searchView.visible && searchView.count > 0
+            && !sumRow.visible && searchView.contentY <= searchView.originY && !full.LayoutMirroring.enabled && searchField.effectiveHorizontalAlignment !== TextInput.AlignRight
+        box: searchBox
+        from: searchBox.x + searchField.leftPadding
+        to: Math.min(from + searchField.contentWidth, searchBox.x + searchBox.width - searchField.rightPadding)
+        edge: Kirigami.Units.largeSpacing + 1
+        cut: full.cut
+        end: searchView.mapToItem(full, 0, 0).y + (full.wantedHeight, searchView.y, 0) + searchView.leadHeight
+        color: root.look === "dark" ? acc.accent : acc.accentText
     }
 
     // A dividing line in the launcher's own grey.
