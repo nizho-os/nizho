@@ -847,6 +847,8 @@ def add_packages(ctx, items, options=()):
         apps = [own] if own in apps else apps
         for app in apps:
             export_app(ctx, app, start)
+        before = state["packages"].get(name, {"apps": []})["apps"]
+        delete_exports(ctx, [], [a for a in before if a not in apps])
         state["packages"][name] = {"commands": commands, "apps": apps}
         state["commands"][name] = commands
         result[name] = commands
@@ -867,11 +869,13 @@ def remove_package(ctx, name, options=()):
     if info is None:
         raise Fail(TEXT["not_added"].format(name=name))
     ctx.say("packages", text=TEXT["remove_packages"])
+    # Not only what the state lists: an entry that is left behind would stay in the menu and open nothing.
+    apps = {m.group(1) for f in package_files(ctx, name) for m in [DESKTOP_FILE.match(f)] if m} | set(info["apps"])
     code, _ = dnf_in_container(ctx, "remove", "-y", *options, name)
     if code != 0:
         raise Fail(TEXT["remove_failed"].format(name=name))
     ctx.say("export")
-    delete_exports(ctx, info["commands"], info["apps"])
+    delete_exports(ctx, info["commands"], sorted(apps))
     del state["packages"][name]
     if name == "code":
         state["vscode"] = False

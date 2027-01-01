@@ -433,6 +433,33 @@ class TerminalTest(unittest.TestCase):
         self.assertEqual(entry.read_text(), before.replace("/usr/share/applications/xterm.desktop", "xterm"))
         self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y xterm", self.env.calls())
 
+    def test_an_entry_that_the_state_misses_goes_too(self):
+        # The VM: kitty-open was left in the menu once after `remove kitty`, on 30 December 2026.
+        self.files("foo", "foo-open")
+        self.env.run("add", "foo")
+        files = [self.exported(n, n) for n in ("foo", "foo-open")]
+        file = self.env.home / ".local/state/nizho-dev/state.json"
+        state = json.loads(file.read_text())
+        state["packages"]["foo"]["apps"] = ["foo"]
+        file.write_text(json.dumps(state))
+        self.assertEqual(self.env.run("remove", "foo").returncode, 0)
+        self.assertFalse([f for f in files if f.exists()])
+
+    def test_an_entry_that_is_no_longer_exported_goes(self):
+        self.files("foo", "foo-open")
+        self.env.run("add", "foo")
+        files = [self.exported(n, n) for n in ("foo", "foo-open")]
+        self.files("foo")
+        self.env.run("add", "foo")
+        self.assertEqual([f.exists() for f in files], [True, False])
+
+    def test_remove_takes_every_entry_away(self):
+        self.files("foo", "foo-open")
+        files = [self.exported(n, n + " %U") for n in ("foo", "foo-open")]
+        self.env.run("add", "foo")
+        self.assertEqual(self.env.run("remove", "foo").returncode, 0)
+        self.assertFalse([f for f in files if f.exists()])
+
 
 class FileTypeTest(unittest.TestCase):
     """An added app must not become the one that opens a file type which something else opens already."""
