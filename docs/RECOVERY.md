@@ -77,8 +77,9 @@ unclear:
 - They fail only while an update is on trial, which means greenboot has recorded a version to go
   back to. On an ordinary start a failure could not lead to a rollback. greenboot would restart the
   computer three times and then stop. So the checks only report in that case.
-- The login screen check is skipped during first-time setup and on a computer with no graphics
-  device. A virtual machine with no screen attached still passes.
+- The login screen check is skipped during first-time setup, in a start with basic graphics and on a computer with no graphics
+  device. A virtual machine with no screen attached still passes. So a version that only shows a picture with basic
+  graphics can pass as healthy: go back by hand if you don't want to keep it.
 - A service that is slow and was never restarted passes with a warning.
 
 A bad update that does fail these checks costs time before the rollback: up to about 3 minutes of
@@ -94,7 +95,7 @@ those starts asks for it.
 | Kernel panic, or a stop before the login screen can start | Yes, by GRUB's boot counter and the boot options `panic=10 rd.shell=0 rd.emergency=reboot` | VM, before the rename. Not on Nizho, not on hardware. |
 | A required greenboot check fails | Yes, after 3 starts | VM, before the rename, with a test check that always fails. |
 | Login screen service failed or restarting in a loop | Yes, since this change | Script logic only. Before this change it was not detected. |
-| Black screen while every service looks healthy | No | The checks ask systemd, and cannot see the screen. |
+| Black screen while every service looks healthy | It does not go back by itself: the checks ask systemd, and cannot see the screen. If the graphics driver refuses every picture of the desktop, Nizho asks on a text console whether to restart with basic graphics (`nizho-picture-guard`). Only with one screen connected, and only within three minutes after signing in. | Its rule was tried on the log of a Dell laptop where this happened. The question itself has not been seen on a computer yet. |
 | Bad graphics driver | Only if it makes `sddm.service` fail. A wrong or frozen picture is not detected. The check is skipped when no graphics device appears. | Script logic only. |
 | Privacy daemon cannot start | Yes, since this change | Script logic only. |
 | Download interrupted | bootc is designed to leave the running version untouched until a download is complete. Closing Updates does not stop a download, a restart does. | Closing Updates: with a stand-in for bootc. The rest is not tested by Nizho. |
@@ -137,6 +138,10 @@ Updates these two ask for no password when you are signed in at the computer.
 disk PIN" (or password) the desktop opens without the login screen, so a missing login screen
 alone is no fault.
 
+If this began without an update, or the previous version is black too, choose "Basic graphics" in the start menu
+instead of "Previous version". [What basic graphics are](#basic-graphics) is below. If a text page says "The desktop could
+not show a picture on this screen", press Enter: that does the same.
+
 1. Hold the power button until the computer turns off. Turn it on again.
 2. When the start menu appears, pick "Previous version" with the arrow keys and press Enter. It is the second
    line, which can also say "Another version" or, in a plain text menu, have a longer name.
@@ -163,6 +168,7 @@ What the lines of the start menu mean:
 | Newer version | After going back: the version you came from. |
 | Another version | Another version on the disk, when Nizho can't tell which is older, or while one of them does not have this start menu yet. When there are more, their names on the right tell them apart. |
 | Windows | Windows Boot Manager, if Windows is on this computer. |
+| Basic graphics | The version in the first line, once, with basic graphics: for a screen that stays black. In a plain text menu it is called "Start with basic graphics (if the screen stays black)". |
 | Firmware settings | The computer's own settings (BIOS). |
 
 The exact name of the chosen line is on its right. A plain text menu works the same way. You see it at the
@@ -170,6 +176,12 @@ first start after installing, when the power went off while an update was put in
 pictures are missing. After a power cut the names can be out of date once. The first line is still the one that
 starts by itself, and the menu puts itself right at that start if there is
 room in /boot. The start menu was tried in a virtual machine, not on real computers yet.
+
+<a id="basic-graphics"></a>**Basic graphics.** This line starts Nizho without a driver for the graphics chip (the kernel option `nomodeset`). The picture
+stays as the computer's firmware set it up, and the processor draws everything. It is slower. Sleep, brightness, a second
+screen or another resolution may not work. It is for one start: the next one is as always, unless you choose the line
+again. Choosing it does not count as a failed start of an update. The line is there from the second start after
+installing. It is new: it has not been tried on an installed Nizho yet.
 
 **The computer's own start list.** The installer adds "Nizho" there. A Nizho USB stick, or a computer that lost its
 list, gets "Nizho OS" from the start files themselves, and "Fedora" from a stick or a system made with an older Nizho.

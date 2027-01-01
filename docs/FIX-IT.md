@@ -84,6 +84,8 @@ Words used here:
 3. In the start menu, choose "Previous version" (or "Another version") with the arrow keys and press Enter.
 4. If that one works, go on with [Something is worse since the update](#something-is-worse-since-the-update).
    Leave the computer on for a minute or two, so that this version also starts the next time.
+5. If it stays black too, or there is no such line, restart and choose "Basic graphics" in the start menu. It is slower, but
+   the picture may come up. The next start is as always, so choose it again if you still need it.
 
 **If that does not help:** more steps are in [RECOVERY.md](RECOVERY.md#what-to-do).
 
