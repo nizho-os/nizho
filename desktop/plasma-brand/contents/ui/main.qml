@@ -29,8 +29,8 @@ PlasmoidItem {
         Layout.preferredWidth: rowWidth
         Layout.fillHeight: true
         implicitHeight: row.implicitHeight
-        Accessible.role: Accessible.Button
-        Accessible.name: "Nizho" + (Plasmoid.configuration.showTagline ? ", " + Plasmoid.configuration.tagline : "")
+        // The mark beside it is the button that the keyboard and a screen reader reach; the name is the same one, wider.
+        Accessible.ignored: true
 
         // The bar is on the screen: the dock waits for this at sign-in (nizho-dock-switch), so that they come together.
         readonly property bool shown: !!Window.window && Window.window.visible
@@ -56,10 +56,8 @@ PlasmoidItem {
                 elide: Text.ElideRight
             }
         }
-        // Covers the whole widget, so a click anywhere on the name opens the launcher.
-        MouseArea {
+        NameButton {
             anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
             onClicked: run.connectSource(root.shellRun + "read 5 dbus-send --session --type=method_call --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.activateLauncherMenu")
         }
     }
