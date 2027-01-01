@@ -5,8 +5,7 @@
 //! charger is plugged in, and is kept in `$XDG_RUNTIME_DIR/nizho-priority/battery-saver`, so it survives a
 //! restart of the service but not a reboot. While on it
 //! * holds the `power-saver` profile with the power profile service (tuned-ppd) and lets go of it when it
-//!   turns off; if somebody else releases that hold it is not taken again until the next time the saver
-//!   turns on;
+//!   turns off;
 //! * limits every background app unit (same unit rules and deny list as the focus marking) to 50% of one
 //!   processor through `SetUnitProperties(runtime=true)` on the user manager: `CPUQuotaPerSecUSec` 500000,
 //!   and `u64::MAX` (infinity) to lift it. The app in front and terminals are never limited, and neither
@@ -14,9 +13,16 @@
 //!   cannot be said which app that is, none is limited meanwhile);
 //! * says so once with a notification.
 //!
-//! If the user changes the power profile themselves (the power profile service reports our hold as
-//! released), the limits are lifted and stay off until the saver turns on again. No app is limited while
-//! meeting mode is on. A new app is limited at the next look at `app.slice` (every 30 seconds while the saver
+//! The profile is asked for first. By hand, the saver turns on only when it was taken; on low battery the
+//! apps are limited without it, and it is asked for again every 30 seconds.
+//!
+//! tuned-ppd drops our hold in two cases that look the same on the bus. The person chose another profile:
+//! then the profile in force is not `power-saver`, and the saver is off until it is switched on by hand or
+//! the charger was in between. Or the kernel reported tuned's own change of the ACPI platform profile late
+//! (tuned-ppd 2.27 to 2.29, `check_platform_profile`): then the profile in force is still `power-saver`, but
+//! tuned-ppd has saved it as the person's choice. The hold is taken again, and when the saver turns off the
+//! profile from before is given back. That profile is kept in `~/.local/state/nizho/profile-before-saver`,
+//! so it also comes back after the battery ran empty. No app is limited while meeting mode is on. A new app is limited at the next look at `app.slice` (every 30 seconds while the saver
 //! is on), not the moment it starts.
 //!
 //! The units limited are written to `$XDG_RUNTIME_DIR/nizho-priority/capped`; after a crash only those units are
@@ -31,6 +37,7 @@ use std::path::Path;
 pub const THRESHOLD_PERCENT: f64 = 20.0;
 pub const QUOTA_CAPPED: u64 = 500_000; // microseconds of processor per second = 50%
 pub const QUOTA_NONE: u64 = u64::MAX;
+pub const POWER_SAVER: &str = "power-saver";
 pub const NOTIFY_SUMMARY: &str = "Battery saver is on";
 pub const NOTIFY_BODY: &str = "Background apps get less processor time until you plug in.";
 
@@ -60,6 +67,27 @@ pub enum Action {
     Uncap(String),
 }
 
+/// What Settings has to say besides On and Off.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Note {
+    #[default]
+    Nothing,
+    /// Off, because another power profile was chosen.
+    OtherProfile,
+    /// The power saver profile could not be turned on.
+    NoProfile,
+}
+
+impl Note {
+    pub fn word(self) -> &'static str {
+        match self {
+            Note::Nothing => "",
+            Note::OtherProfile => "other-profile",
+            Note::NoProfile => "no-profile",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Saver {
     on_battery: bool,
@@ -67,6 +95,10 @@ pub struct Saver {
     manual: bool,
     on: bool,
     holding: bool,
+    /// The profile has to be asked for (again).
+    hold_due: bool,
+    notify_due: bool,
+    note: Note,
     front: Option<String>,
     units: Vec<String>,
     capped: BTreeSet<String>,
@@ -88,6 +120,7 @@ impl Saver {
         self.percent = percent;
         if !on_battery {
             self.manual = false;
+            self.note = Note::Nothing;
         }
     }
 
@@ -102,11 +135,28 @@ impl Saver {
             return false;
         }
         self.manual = manual;
+        if manual {
+            self.note = Note::Nothing;
+            if self.overridden {
+                // Another profile had ended it: this is a new turn-on.
+                self.overridden = false;
+                self.on = false;
+            }
+        }
         true
     }
 
     pub fn manual(&self) -> bool {
         self.manual
+    }
+
+    /// Whether the profile is held, as far as is known.
+    pub fn holding(&self) -> bool {
+        self.holding
+    }
+
+    pub fn note(&self) -> Note {
+        self.note
     }
 
     pub fn set_meeting(&mut self, on: bool) {
@@ -131,40 +181,67 @@ impl Saver {
         self.units = units;
     }
 
-    /// Our power-saver hold was released by somebody else, which means the user chose another profile: lift
-    /// every limit and take nothing again until the next turn-on.
-    pub fn profile_released(&mut self) {
-        self.holding = false;
-        self.overridden = true;
+    /// Another profile was chosen while the saver was on: it is off, and takes nothing again until it is
+    /// switched on by hand or the charger was in between.
+    pub fn profile_changed(&mut self) {
+        if self.on {
+            self.holding = false;
+            self.hold_due = false;
+            self.overridden = true;
+            self.manual = false;
+            self.note = Note::OtherProfile;
+        }
     }
 
+    /// Our hold is gone, but nobody chose another profile: ask again.
+    pub fn hold_lost(&mut self) {
+        self.holding = false;
+        self.hold_due = self.is_on();
+    }
+
+    /// Nothing to do while the hold is there.
+    pub fn retry_hold(&mut self) {
+        self.hold_due = self.is_on() && !self.holding;
+    }
+
+    /// On, and doing what it says.
     pub fn is_on(&self) -> bool {
-        self.on
+        self.on && !self.overridden
     }
 
     fn wanted(&self) -> bool {
         self.manual || (self.on_battery && self.percent <= THRESHOLD_PERCENT)
     }
 
-    /// Works out what has to change, after one or more events.
+    /// What has to change after one or more events. A `Hold` comes alone: call it again when that was tried,
+    /// because the rest depends on whether it was taken.
     pub fn step(&mut self) -> Vec<Action> {
         let mut out = Vec::new();
         let wanted = self.wanted();
         if wanted && !self.on {
             self.on = true;
             self.overridden = false;
-            self.holding = true;
-            out.push(Action::Notify);
-            out.push(Action::Hold);
+            self.hold_due = true;
+            self.notify_due = true;
         } else if !wanted && self.on {
-            self.on = false;
-            self.overridden = false;
-            if self.holding {
-                self.holding = false;
+            // Another profile chosen by the person stays, and there is nothing left to let go of.
+            if !self.overridden {
                 out.push(Action::Release);
             }
+            self.on = false;
+            self.overridden = false;
+            self.holding = false;
+            self.hold_due = false;
+            self.notify_due = false;
         }
-        let desired: BTreeSet<&String> = if self.on && !self.overridden && !self.meeting {
+        if self.hold_due {
+            self.hold_due = false;
+            return vec![Action::Hold];
+        }
+        if std::mem::take(&mut self.notify_due) && self.is_on() {
+            out.push(Action::Notify);
+        }
+        let desired: BTreeSet<&String> = if self.is_on() && !self.meeting {
             self.units
                 .iter()
                 .filter(|u| !is_terminal(u) && self.front.as_ref() != Some(*u) && !self.spared.has(u))
@@ -190,9 +267,17 @@ impl Saver {
         self.capped.remove(unit);
     }
 
-    /// A hold that could not be taken.
+    pub fn hold_taken(&mut self) {
+        self.holding = true;
+        self.note = Note::Nothing;
+    }
+
+    /// The profile could not be turned on. By hand that means the saver is not on; on low battery the apps
+    /// are limited without it.
     pub fn hold_failed(&mut self) {
         self.holding = false;
+        self.manual = false;
+        self.note = Note::NoProfile;
     }
 
     /// Everything that has to be undone when the service stops.
@@ -208,30 +293,117 @@ impl Saver {
 #[allow(async_fn_in_trait)]
 pub trait Backend {
     async fn set_quota(&self, unit: &str, quota_usec_per_sec: u64) -> Result<(), String>;
+    /// The profile in force now.
+    async fn profile(&self) -> Result<String, String>;
     async fn hold(&self) -> Result<u32, String>;
     async fn release(&self, cookie: u32) -> Result<(), String>;
+    /// Makes `profile` the person's profile again when power-saver is still in force. False: another program
+    /// or person holds one, so not yet.
+    async fn give_back(&self, profile: &str) -> Result<bool, String>;
     async fn notify(&self, summary: &str, body: &str) -> Result<(), String>;
+}
+
+/// What became of our hold.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Still there, or none of ours was meant.
+    Kept,
+    /// Another profile is in force.
+    OtherProfile,
+    /// Gone, with power-saver still in force: look again in a moment, tuned may be in the middle of a change.
+    Gone,
 }
 
 #[derive(Default)]
 pub struct Applier {
     cookie: Option<u32>,
+    /// The profile from before the saver.
+    before: Option<String>,
+    /// tuned-ppd took power-saver for the person's choice: `before` has to be given back, now or later.
+    owed: bool,
+    before_path: Option<std::path::PathBuf>,
+    /// The hold failed last time: the next failure is not news.
+    failed: bool,
 }
 
 impl Applier {
+    /// A profile still owed from a run that ended without giving it back is in `path`.
+    pub fn new(path: std::path::PathBuf) -> Self {
+        let before = std::fs::read_to_string(&path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        Applier { owed: before.is_some(), before, before_path: Some(path), ..Default::default() }
+    }
+
     #[cfg(test)]
     pub fn cookie(&self) -> Option<u32> {
         self.cookie
     }
 
-    /// The power profile service says `cookie` was released. Returns true when it was ours.
-    pub fn released(&mut self, cookie: u32, saver: &mut Saver) -> bool {
-        if self.cookie == Some(cookie) {
-            self.cookie = None;
-            saver.profile_released();
-            true
-        } else {
-            false
+    /// The power profile service says that `cookie` was released. True when it was ours.
+    pub fn released(&mut self, cookie: u32) -> bool {
+        if self.cookie != Some(cookie) {
+            return false;
+        }
+        self.cookie = None;
+        true
+    }
+
+    /// The power profile service started anew: it knows nothing of our hold.
+    pub fn forget(&mut self) {
+        self.cookie = None;
+    }
+
+    /// What is in force decides, not the signal: the same signal comes when the person chose another
+    /// profile and when the kernel reported tuned's own change late.
+    pub async fn look<B: Backend>(&mut self, b: &B) -> Hold {
+        match b.profile().await {
+            Ok(p) if p != POWER_SAVER => Hold::OtherProfile,
+            _ if self.cookie.is_some() => Hold::Kept,
+            _ => Hold::Gone,
+        }
+    }
+
+    /// The hold is gone and nobody chose another profile: from now on the earlier one is owed.
+    pub fn owe(&mut self) {
+        if let (Some(before), false) = (&self.before, self.owed) {
+            self.owed = true;
+            if let Some(path) = &self.before_path {
+                let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, format!("{before}\n")));
+                if let Err(e) = written {
+                    tracing::warn!("could not note the power profile from before the battery saver: {e}");
+                }
+            }
+        }
+    }
+
+    /// Whether the earlier profile still has to be given back.
+    pub fn owes(&self) -> bool {
+        self.owed
+    }
+
+    /// Lets go of the profile. `chosen`: the person has picked another one, which stays.
+    pub async fn let_go<B: Backend>(&mut self, b: &B, chosen: bool) {
+        if let Some(c) = self.cookie.take() {
+            if let Err(e) = b.release(c).await {
+                // Dropped by tuned-ppd a moment ago: that is looked after below.
+                tracing::info!("the hold on the power saver profile was gone already: {e}");
+            }
+        }
+        // Asked every time: tuned-ppd may have taken power-saver for the person's choice without our knowing yet.
+        if let (false, Some(before)) = (chosen, self.before.clone()) {
+            match b.give_back(&before).await {
+                Ok(true) => {}
+                Ok(false) => return self.owe(),
+                Err(e) => {
+                    tracing::warn!("could not put the power profile back to {before}: {e}");
+                    return self.owe();
+                }
+            }
+        }
+        self.before = None;
+        if std::mem::take(&mut self.owed) {
+            if let Some(path) = &self.before_path {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 
@@ -243,20 +415,26 @@ impl Applier {
                         tracing::warn!("notification failed: {e}");
                     }
                 }
-                Action::Hold => match b.hold().await {
-                    Ok(c) => self.cookie = Some(c),
-                    Err(e) => {
-                        tracing::warn!("could not hold power-saver: {e}");
-                        saver.hold_failed();
+                Action::Hold => {
+                    if self.before.is_none() {
+                        // Already on power-saver: that is the person's own choice, and nothing is owed.
+                        self.before = b.profile().await.ok().filter(|p| p != POWER_SAVER);
                     }
-                },
-                Action::Release => {
-                    if let Some(c) = self.cookie.take() {
-                        if let Err(e) = b.release(c).await {
-                            tracing::debug!("release {c}: {e}");
+                    match b.hold().await {
+                        Ok(c) => {
+                            self.cookie = Some(c);
+                            self.failed = false;
+                            saver.hold_taken();
+                        }
+                        Err(e) => {
+                            if !std::mem::replace(&mut self.failed, true) {
+                                tracing::warn!("the power saver profile could not be turned on: {e}");
+                            }
+                            saver.hold_failed();
                         }
                     }
                 }
+                Action::Release => self.let_go(b, false).await,
                 Action::Cap(u) => {
                     if let Err(e) = b.set_quota(&u, QUOTA_CAPPED).await {
                         tracing::debug!("cap {u}: {e}");
@@ -309,6 +487,10 @@ pub fn manual_path() -> std::path::PathBuf {
 
 pub fn capped_path() -> std::path::PathBuf {
     runtime_dir().join("capped")
+}
+
+pub fn before_path() -> std::path::PathBuf {
+    crate::screen::base("XDG_STATE_HOME", ".local/state").join("nizho/profile-before-saver")
 }
 
 /// Units recorded as limited by an earlier run.

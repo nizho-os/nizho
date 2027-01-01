@@ -58,6 +58,8 @@ const ATTR: &str = "user.xdg.inactive-since";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const RESCAN: Duration = Duration::from_secs(30);
+/// tuned may be in the middle of a change when our hold is dropped: that long until it is taken again.
+const HOLD_AGAIN: Duration = Duration::from_secs(2);
 
 /// Unit names (after `app-`, with `\x2d` unescaped) that are part of the desktop and are never marked.
 const DENY_PREFIXES: &[&str] = &[
@@ -316,14 +318,17 @@ struct Priority {
     front: FrontSender,
     screen_tx: mpsc::UnboundedSender<watch::Request>,
     pid_tx: mpsc::UnboundedSender<i32>,
-    manual_tx: mpsc::UnboundedSender<bool>,
+    manual_tx: mpsc::UnboundedSender<SaverRequest>,
     manual: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
-    can_manual: Arc<AtomicBool>,
+    note: Arc<Mutex<&'static str>>,
     idle_tx: mpsc::UnboundedSender<IdleSetting>,
     idle_on: Arc<AtomicBool>,
     idle_minutes: Arc<AtomicU32>,
 }
+
+/// The battery saver switch was moved: the wanted state, and where to say what became of it.
+type SaverRequest = (bool, tokio::sync::oneshot::Sender<Result<(), &'static str>>);
 
 /// A change to the screen saver's two settings.
 enum IdleSetting {
@@ -335,6 +340,8 @@ fn not_saved(e: std::io::Error) -> zbus::fdo::Error {
     zbus::fdo::Error::Failed(format!("not saved: {e}"))
 }
 
+// Every setter takes `&self`. One with `&mut self` would lock the whole object while it waits, and the main
+// loop needs the object to announce changes: the battery saver's setter waits for the main loop.
 #[interface(name = "org.nizho.Priority")]
 impl Priority {
     /// The process id of the window now in front. KWin sends a plain integer, so the argument is `i`.
@@ -351,20 +358,24 @@ impl Priority {
 
     /// The battery saver switch (the manual flag). It can only be turned on while the laptop runs on battery,
     /// and plugging in clears it. The saver can also be on by itself on low battery; `Active` tells whether
-    /// it is on right now.
+    /// it is on right now. Setting it answers when the saver is really on or off, or with an error.
     #[zbus(property)]
     async fn battery_saver(&self) -> bool {
         self.manual.load(Ordering::Relaxed)
     }
 
     #[zbus(property)]
-    async fn set_battery_saver(&mut self, on: bool) -> zbus::fdo::Result<()> {
-        if on && !self.can_manual.load(Ordering::Relaxed) {
-            return Err(zbus::fdo::Error::Failed("only on battery".into()));
-        }
-        self.manual.store(on, Ordering::Relaxed);
-        let _ = self.manual_tx.send(on);
-        Ok(())
+    async fn set_battery_saver(&self, on: bool) -> zbus::fdo::Result<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = self.manual_tx.send((on, tx));
+        rx.await.map_err(|_| zbus::fdo::Error::Failed("not running".into()))?.map_err(|e| zbus::fdo::Error::Failed(e.into()))
+    }
+
+    /// What there is to say besides on and off: "", "other-profile" (off, because another power profile was
+    /// chosen) or "no-profile" (the power saver profile could not be turned on).
+    #[zbus(property)]
+    async fn battery_saver_note(&self) -> String {
+        self.note.lock().unwrap().to_string()
     }
 
     /// "60 Hz screen on battery": whether there is something to lower, the choice ("off", "calls",
@@ -395,7 +406,7 @@ impl Priority {
     }
 
     #[zbus(property)]
-    async fn set_screen_saver(&mut self, on: bool) -> zbus::fdo::Result<()> {
+    async fn set_screen_saver(&self, on: bool) -> zbus::fdo::Result<()> {
         idle::save(&idle::switch_path(), if on { "on" } else { "off" }).map_err(not_saved)?;
         self.idle_on.store(on, Ordering::Relaxed);
         let _ = self.idle_tx.send(IdleSetting::Switch(on));
@@ -409,7 +420,7 @@ impl Priority {
     }
 
     #[zbus(property)]
-    async fn set_screen_saver_minutes(&mut self, minutes: u32) -> zbus::fdo::Result<()> {
+    async fn set_screen_saver_minutes(&self, minutes: u32) -> zbus::fdo::Result<()> {
         if !idle::MINUTES.contains(&minutes) {
             return Err(zbus::fdo::Error::InvalidArgs("3, 5, 10, 15, 20, 25 or 30".into()));
         }
@@ -441,70 +452,145 @@ const PROFILES: [(&str, &str); 2] = [
 ];
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 
+/// tuned takes about half a second for a change. When it hangs, nothing here waits for ever.
+const PROFILE_WAIT: Duration = Duration::from_secs(15);
+const OTHERS_WAIT: Duration = Duration::from_secs(5);
+
+async fn within<T, E: ToString>(time: Duration, call: impl std::future::Future<Output = Result<T, E>>) -> Result<T, String> {
+    match tokio::time::timeout(time, call).await {
+        Ok(done) => done.map_err(|e| e.to_string()),
+        Err(_) => Err(format!("no answer in {} s", time.as_secs())),
+    }
+}
+
 /// The real systemd (user manager, session bus), power profiles (system bus) and notifications.
 struct Real {
     session: Connection,
     system: Option<Connection>,
-    profile: Mutex<Option<usize>>,
+    /// The connection that holds the profile, and with which service. tuned-ppd ends a hold when its
+    /// connection goes away, so even one that was taken after we stopped waiting for it does not stay.
+    held: Mutex<Option<Held>>,
 }
 
-impl Backend for Real {
-    async fn set_quota(&self, unit: &str, quota: u64) -> Result<(), String> {
-        let props = vec![("CPUQuotaPerSecUSec", Value::from(quota))];
-        self.session
-            .call_method(
-                Some(SYSTEMD),
-                "/org/freedesktop/systemd1",
-                Some("org.freedesktop.systemd1.Manager"),
-                "SetUnitProperties",
-                &(unit, true, props),
-            )
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
+struct Held {
+    connection: Connection,
+    /// Its place in PROFILES.
+    service: usize,
+    /// The unique name of the service: another one knows nothing of the hold.
+    owner: String,
+}
 
-    async fn hold(&self) -> Result<u32, String> {
+impl Real {
+    async fn profiles_get(&self, name: &str) -> Result<zbus::zvariant::OwnedValue, String> {
         let sys = self.system.as_ref().ok_or("no system bus")?;
-        let mut last = String::from("no power profile service");
-        for (i, (dest, path)) in PROFILES.iter().enumerate() {
-            match sys
-                .call_method(Some(*dest), *path, Some(*dest), "HoldProfile", &("power-saver", "Battery saver", BUS_NAME))
-                .await
-            {
-                Ok(m) => {
-                    *self.profile.lock().unwrap() = Some(i);
-                    return m.body().deserialize::<u32>().map_err(|e| e.to_string());
-                }
-                Err(e) => last = e.to_string(),
+        let mut last = String::new();
+        for (dest, path) in PROFILES {
+            match within(PROFILE_WAIT, sys.call_method(Some(dest), path, Some("org.freedesktop.DBus.Properties"), "Get", &(dest, name))).await {
+                Ok(m) => return m.body().deserialize().map_err(|e| e.to_string()),
+                Err(e) => last = e,
             }
         }
         Err(last)
     }
 
+    /// The cookie, the place of the service in PROFILES and its unique name.
+    async fn hold_on(&self, own: &Connection) -> Result<(u32, usize, String), String> {
+        let mut last = String::from("no power profile service");
+        for (i, (dest, path)) in PROFILES.iter().enumerate() {
+            match within(PROFILE_WAIT, own.call_method(Some(*dest), *path, Some(*dest), "HoldProfile", &(battery::POWER_SAVER, "Battery saver", BUS_NAME))).await {
+                Ok(m) => {
+                    let cookie = m.body().deserialize::<u32>().map_err(|e| e.to_string())?;
+                    // tuned-ppd answers with a hold even when tuned refused the profile.
+                    let now = self.profile().await?;
+                    if now != battery::POWER_SAVER {
+                        return Err(format!("the profile stayed {now}"));
+                    }
+                    return Ok((cookie, i, m.header().sender().map(|s| s.to_string()).unwrap_or_default()));
+                }
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    fn held_by(&self, owner: &str) -> bool {
+        self.held.lock().unwrap().as_ref().is_some_and(|h| h.owner == owner)
+    }
+}
+
+impl Backend for Real {
+    async fn set_quota(&self, unit: &str, quota: u64) -> Result<(), String> {
+        let props = vec![("CPUQuotaPerSecUSec", Value::from(quota))];
+        let args = (unit, true, props);
+        within(OTHERS_WAIT, self.session.call_method(
+            Some(SYSTEMD),
+            "/org/freedesktop/systemd1",
+            Some("org.freedesktop.systemd1.Manager"),
+            "SetUnitProperties",
+            &args,
+        ))
+        .await
+        .map(|_| ())
+    }
+
+    async fn profile(&self) -> Result<String, String> {
+        String::try_from(self.profiles_get("ActiveProfile").await?).map_err(|e| e.to_string())
+    }
+
+    async fn hold(&self) -> Result<u32, String> {
+        let own = within(OTHERS_WAIT, Connection::system()).await?;
+        let taken = self.hold_on(&own).await;
+        match taken {
+            Ok((cookie, service, owner)) => {
+                let before = self.held.lock().unwrap().replace(Held { connection: own, service, owner });
+                if let Some(old) = before {
+                    let _ = old.connection.close().await;
+                }
+                Ok(cookie)
+            }
+            Err(e) => {
+                let _ = own.close().await;
+                Err(e)
+            }
+        }
+    }
+
     async fn release(&self, cookie: u32) -> Result<(), String> {
+        let held = self.held.lock().unwrap().take().ok_or("nothing held")?;
+        let (dest, path) = PROFILES[held.service];
+        let done = within(PROFILE_WAIT, held.connection.call_method(Some(dest), path, Some(dest), "ReleaseProfile", &(cookie,))).await;
+        let _ = held.connection.close().await;
+        done.map(|_| ())
+    }
+
+    async fn give_back(&self, profile: &str) -> Result<bool, String> {
+        if self.profile().await? != battery::POWER_SAVER {
+            return Ok(true);
+        }
+        let holds = self.profiles_get("ActiveProfileHolds").await?;
+        if !zbus::zvariant::Array::try_from(holds).map_err(|e| e.to_string())?.is_empty() {
+            return Ok(false);
+        }
         let sys = self.system.as_ref().ok_or("no system bus")?;
-        let i = (*self.profile.lock().unwrap()).ok_or("nothing held")?;
-        let (dest, path) = PROFILES[i];
-        sys.call_method(Some(dest), path, Some(dest), "ReleaseProfile", &(cookie,))
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let (dest, path) = PROFILES[0];
+        let args = (dest, "ActiveProfile", Value::from(profile));
+        within(PROFILE_WAIT, sys.call_method(Some(dest), path, Some("org.freedesktop.DBus.Properties"), "Set", &args)).await?;
+        tracing::info!("power profile back to {profile}");
+        Ok(true)
     }
 
     async fn notify(&self, summary: &str, body: &str) -> Result<(), String> {
         let hints: HashMap<&str, Value> = HashMap::new();
-        self.session
-            .call_method(
-                Some("org.freedesktop.Notifications"),
-                "/org/freedesktop/Notifications",
-                Some("org.freedesktop.Notifications"),
-                "Notify",
-                &("Nizho", 0u32, "", summary, body, Vec::<&str>::new(), hints, -1i32),
-            )
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let args = ("Nizho", 0u32, "", summary, body, Vec::<&str>::new(), hints, -1i32);
+        within(OTHERS_WAIT, self.session.call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "Notify",
+            &args,
+        ))
+        .await
+        .map(|_| ())
     }
 }
 
@@ -550,9 +636,12 @@ struct Daemon {
     dbus: zbus::fdo::DBusProxy<'static>,
     manual: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
-    can_manual: Arc<AtomicBool>,
+    note: Arc<Mutex<&'static str>>,
     last_manual: bool,
     last_active: bool,
+    last_note: &'static str,
+    /// When to look whether the lost hold has to be taken again.
+    look_at: Option<tokio::time::Instant>,
     recorded: std::collections::BTreeSet<String>,
     idle: idle::Idle,
     /// Who records and whether a call is on, as `watch.rs` last heard it.
@@ -603,35 +692,105 @@ impl Daemon {
         };
         self.saver.set_spared(self.keeper.update(now, self.heard.call));
         self.saver.set_units(units);
-        let actions = self.saver.step();
-        self.record_capped();
-        self.applier.apply(&self.backend, &mut self.saver, actions).await;
+        loop {
+            let actions = self.saver.step();
+            // Only what follows a hold depends on how it went. A limit that failed waits for the next look.
+            let again = actions.contains(&battery::Action::Hold);
+            self.record_capped();
+            self.applier.apply(&self.backend, &mut self.saver, actions).await;
+            if !again {
+                break;
+            }
+        }
         self.record_capped();
         self.sync_flags().await;
     }
 
-    /// Keeps the two properties and the manual file in line with the saver, and announces changes.
+    /// Reads the power source. Not known: what was known before stays.
+    async fn read_power(&mut self) {
+        let Some(sys) = self.backend.system.clone() else { return };
+        let power = tokio::time::timeout(OTHERS_WAIT, read_power(&sys)).await.ok().flatten();
+        // Not known counts as battery.
+        self.idle.charger = matches!(power, Some((false, _)));
+        if let Some((b, p)) = power {
+            self.saver.set_power(b, p);
+        }
+    }
+
+    /// The switch was moved. Says what became of it; every refusal is in the log.
+    async fn switch(&mut self, on: bool) -> Result<(), &'static str> {
+        // Asked now, so that a change of the power source that was not heard cannot refuse anybody.
+        self.read_power().await;
+        if !self.saver.set_manual(on) {
+            tracing::warn!("battery saver not turned on: the computer is not on battery");
+            return Err("only on battery");
+        }
+        self.refresh().await;
+        if on && !self.saver.is_on() {
+            tracing::warn!("battery saver not turned on: {}", self.saver.note().word());
+            return Err("the power saver profile could not be turned on");
+        }
+        Ok(())
+    }
+
+    /// Our hold may be gone, or another profile may be in force.
+    async fn look(&mut self) {
+        self.look_at = None;
+        if !self.saver.is_on() && self.applier.owes() {
+            // Another person or program had the profile when the saver turned off.
+            self.applier.let_go(&self.backend, false).await;
+        }
+        if !self.saver.is_on() || !self.saver.holding() {
+            return;
+        }
+        match self.applier.look(&self.backend).await {
+            battery::Hold::Kept => {}
+            battery::Hold::OtherProfile => {
+                tracing::info!("another power profile was chosen: the battery saver is off");
+                self.applier.let_go(&self.backend, true).await;
+                self.saver.profile_changed();
+                self.refresh().await;
+            }
+            battery::Hold::Gone => {
+                self.applier.owe();
+                self.look_at = Some(tokio::time::Instant::now() + HOLD_AGAIN);
+            }
+        }
+    }
+
+    /// Still no other profile in force: the hold is taken again.
+    async fn look_again(&mut self) {
+        self.look().await;
+        if self.look_at.take().is_some() {
+            tracing::info!("the hold on the power saver profile was lost: asking for it again");
+            self.saver.hold_lost();
+            self.refresh().await;
+        }
+    }
+
+    /// Keeps the properties and the manual file in line with the saver, and announces changes.
     async fn sync_flags(&mut self) {
-        let on = self.saver.is_on();
+        let (on, manual, note) = (self.saver.is_on(), self.saver.manual(), self.saver.note().word());
         self.active.store(on, Ordering::Relaxed);
-        if on != self.last_active {
-            self.last_active = on;
-            let iface = self.iface.get().await;
+        self.manual.store(manual, Ordering::Relaxed);
+        *self.note.lock().unwrap() = note;
+        let _ = battery::save_manual(&self.manual_path, manual);
+        let iface = self.iface.get().await;
+        if std::mem::replace(&mut self.last_note, note) != note {
+            let _ = iface.battery_saver_note_changed(self.iface.signal_emitter()).await;
+        }
+        if std::mem::replace(&mut self.last_active, on) != on {
+            tracing::info!("battery saver {}", match (on, manual) {
+                (true, true) => "on: switched on",
+                (true, false) => "on: low battery",
+                _ if !self.saver.manual_allowed() => "off: plugged in",
+                _ => "off",
+            });
             let _ = iface.active_changed(self.iface.signal_emitter()).await;
         }
-        let manual = self.saver.manual();
-        let before = self.manual.swap(manual, Ordering::Relaxed);
-        if manual {
-            let _ = battery::save_manual(&self.manual_path, true);
-        } else {
-            let _ = battery::save_manual(&self.manual_path, false);
-        }
-        if manual != self.last_manual || before != manual {
-            self.last_manual = manual;
-            let iface = self.iface.get().await;
+        if std::mem::replace(&mut self.last_manual, manual) != manual {
             let _ = iface.battery_saver_changed(self.iface.signal_emitter()).await;
         }
-        self.can_manual.store(self.saver.manual_allowed(), Ordering::Relaxed);
     }
 }
 
@@ -641,7 +800,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let manual_path = battery::manual_path();
     let manual = Arc::new(AtomicBool::new(battery::load_manual(&manual_path)));
     let active = Arc::new(AtomicBool::new(false));
-    let can_manual = Arc::new(AtomicBool::new(true));
+    let note = Arc::new(Mutex::new(""));
     let (idle_set_tx, mut idle_set_rx) = mpsc::unbounded_channel();
     let idle_on = Arc::new(AtomicBool::new(idle::load_switch(&idle::switch_path())));
     let idle_minutes = Arc::new(AtomicU32::new(idle::load_minutes(&idle::minutes_path())));
@@ -659,7 +818,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 manual_tx,
                 manual: manual.clone(),
                 active: active.clone(),
-                can_manual: can_manual.clone(),
+                note: note.clone(),
                 idle_tx: idle_set_tx,
                 idle_on: idle_on.clone(),
                 idle_minutes: idle_minutes.clone(),
@@ -681,7 +840,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let system = Connection::system().await.map_err(|e| tracing::warn!("no system bus: {e}")).ok();
-    let backend = Real { session: conn.clone(), system: system.clone(), profile: Mutex::new(None) };
+    let backend = Real { session: conn.clone(), system: system.clone(), held: Mutex::new(None) };
     let (heard_tx, mut heard_rx) = mpsc::unbounded_channel();
     tokio::spawn(watch::run(conn.clone(), system.clone(), screen_rx, heard_tx));
     tokio::spawn(backup::run(conn.clone(), system.clone(), backup::WAIT));
@@ -692,7 +851,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // Watch the battery. Without UPower (a desktop) only the manual switch can turn the saver on.
     let mut ticks: Vec<Ticks> = Vec::new();
-    let mut released: Option<zbus::MessageStream> = None;
+    // Our hold was dropped, another profile is in force, or the power profile service started anew.
+    let mut profiles: Pin<Box<dyn Stream<Item = zbus::Message>>> = Box::pin(stream::pending());
     let up_proxy;
     let dev_proxy;
     if let Some(sys) = &system {
@@ -706,11 +866,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
         ticks.push(Box::pin(up_proxy.receive_property_changed::<bool>("OnBattery").await.map(|_| ())));
         ticks.push(Box::pin(dev_proxy.receive_property_changed::<f64>("Percentage").await.map(|_| ())));
-        let rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .member("ProfileReleased")?
-            .build();
-        released = zbus::MessageStream::for_match_rule(rule, sys, None).await.ok();
+        let mut all = Vec::new();
+        for (name, path) in PROFILES {
+            let of = || zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal);
+            let rules = [
+                of().interface(name)?.member("ProfileReleased")?.build(),
+                of().path(path)?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.build(),
+                of().sender("org.freedesktop.DBus")?.member("NameOwnerChanged")?.arg(0, name)?.build(),
+            ];
+            for rule in rules {
+                all.push(zbus::MessageStream::for_match_rule(rule, sys, None).await?.filter_map(|m| std::future::ready(m.ok())));
+            }
+        }
+        profiles = Box::pin(select_all(all));
     }
     let mut power: Ticks = if ticks.is_empty() { Box::pin(stream::pending()) } else { Box::pin(select_all(ticks)) };
 
@@ -723,14 +891,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     battery::sweep(&backend, &capped_path).await;
     clear_stale(&app_slice, monotonic_micros());
 
-    let mut saver = Saver::new(manual.load(Ordering::Relaxed));
-    let mut idle = idle::Idle::new(idle_on.load(Ordering::Relaxed), idle_minutes.load(Ordering::Relaxed));
-    if let Some(sys) = &system {
-        if let Some((b, p)) = read_power(sys).await {
-            saver.set_power(b, p);
-            idle.charger = !b;
-        }
-    }
+    let saver = Saver::new(manual.load(Ordering::Relaxed));
+    let idle = idle::Idle::new(idle_on.load(Ordering::Relaxed), idle_minutes.load(Ordering::Relaxed));
     let (idle_wanted, wanted) = tokio::sync::watch::channel(None);
     let (idle_tx, mut idle_rx) = mpsc::unbounded_channel();
     tokio::spawn(idle::watch_kwin(wanted, idle_tx));
@@ -738,7 +900,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut d = Daemon {
         backend,
         saver,
-        applier: Applier::default(),
+        applier: Applier::new(battery::before_path()),
         app_slice,
         manual_path,
         capped_path,
@@ -746,16 +908,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         dbus,
         manual,
         active,
-        can_manual,
+        note,
         last_manual: false,
         last_active: false,
+        last_note: "",
+        look_at: None,
         recorded: Default::default(),
         idle,
         heard: watch::Heard::default(),
         keeper: spare::Keeper::default(),
         idle_wanted,
     };
+    d.read_power().await;
     d.refresh().await;
+    if !d.saver.is_on() {
+        // A run that was cut short (an empty battery) may still owe the profile from before the saver.
+        d.applier.let_go(&d.backend, false).await;
+    }
 
     let mut focus = Focus::new(CgroupMarker, monotonic_micros);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -770,9 +939,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 std::future::pending::<()>().await
             }
         };
-        let released_next = async {
-            match released.as_mut() {
-                Some(s) => s.next().await,
+        let look_at = d.look_at;
+        let look_again = async {
+            match look_at {
+                Some(at) => tokio::time::sleep_until(at).await,
                 None => std::future::pending().await,
             }
         };
@@ -788,22 +958,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     d.refresh().await;
                 }
             }
-            on = manual_rx.recv() => {
-                let Some(on) = on else { break };
-                if !d.saver.set_manual(on) {
-                    tracing::info!("battery saver switch refused: not on battery");
-                }
-                d.refresh().await;
+            request = manual_rx.recv() => {
+                let Some((on, reply)) = request else { break };
+                let done = d.switch(on).await;
+                let _ = reply.send(done);
             }
             _ = power.next() => {
-                if let Some(sys) = &system {
-                    let power = read_power(sys).await;
-                    // Not known counts as battery.
-                    d.idle.charger = matches!(power, Some((false, _)));
-                    if let Some((b, p)) = power {
-                        d.saver.set_power(b, p);
-                    }
-                }
+                d.read_power().await;
                 d.refresh().await;
             }
             _ = meeting_changes.next() => d.refresh().await,
@@ -811,16 +972,24 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 d.heard = heard;
                 d.refresh().await;
             }
-            msg = released_next => {
-                if let Some(Ok(m)) = msg {
-                    if let Ok(cookie) = m.body().deserialize::<u32>() {
-                        if d.applier.released(cookie, &mut d.saver) {
-                            tracing::info!("power-saver hold released by someone else: limits lifted");
-                            d.refresh().await;
-                        }
+            Some(msg) = profiles.next() => match msg.header().member().map(|m| m.as_str()) {
+                Some("ProfileReleased") => {
+                    if msg.body().deserialize::<u32>().is_ok_and(|cookie| d.applier.released(cookie)) {
+                        d.look().await;
                     }
                 }
-            }
+                // Started anew (or gone, then there is nothing to ask).
+                Some("NameOwnerChanged") => {
+                    let anew = msg.body().deserialize::<(String, String, String)>().is_ok_and(|(_, _, new)| !new.is_empty() && !d.backend.held_by(&new));
+                    if anew && d.saver.is_on() {
+                        d.applier.forget();
+                        d.saver.hold_lost();
+                        d.refresh().await;
+                    }
+                }
+                _ => d.look().await,
+            },
+            _ = look_again => d.look_again().await,
             Some(event) = idle_rx.recv() => {
                 if let Some(action) = d.idle.event(event) {
                     idle::carry_out(&d.backend.session, action).await;
@@ -841,7 +1010,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 drop(iface);
                 d.update_idle().await;
             }
-            _ = rescan => d.refresh().await,
+            _ = rescan => {
+                d.saver.retry_hold();
+                d.refresh().await;
+            }
         }
     }
     tracing::info!("stopping");

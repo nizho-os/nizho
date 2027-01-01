@@ -284,7 +284,7 @@ pub struct Store {
     pub builtin: Option<String>,
 }
 
-fn base(var: &str, fallback: &str) -> PathBuf {
+pub fn base(var: &str, fallback: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(fallback))
 }
