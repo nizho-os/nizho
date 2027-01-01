@@ -1497,19 +1497,24 @@ fn add_saver(group: &adw::PreferencesGroup) {
 
     let on_battery = std::rc::Rc::new(std::cell::Cell::new(true)); // unknown counts as battery
     let busy = std::rc::Rc::new(std::cell::Cell::new(false)); // the code, not the user, moves the switch
-    let note: std::rc::Rc<std::cell::RefCell<Option<&'static str>>> = Default::default();
+    let asked: std::rc::Rc<std::cell::Cell<Option<bool>>> = Default::default(); // what the user wants, until it is so
+    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let svc: std::rc::Rc<std::cell::RefCell<Option<gio::DBusProxy>>> = Default::default();
 
     let refresh = {
-        let (row, on_battery, busy, note, svc) = (row.clone(), on_battery.clone(), busy.clone(), note.clone(), svc.clone());
+        let (row, on_battery, busy, asked, failed, svc) = (row.clone(), on_battery.clone(), busy.clone(), asked.clone(), failed.clone(), svc.clone());
         std::rc::Rc::new(move || {
             let Some(p) = svc.borrow().clone() else { return };
+            // The service is at work on it: its answer decides what is shown.
+            if asked.get().is_some() { return; }
             let flag = |n: &str| p.cached_property(n).and_then(|v| v.get::<bool>()).unwrap_or(false);
-            let v = battery_saver::view(on_battery.get(), flag("Active"), flag("BatterySaver"));
+            let why = p.cached_property("BatterySaverNote").and_then(|v| v.get::<String>()).unwrap_or_default();
+            let v = battery_saver::view(on_battery.get(), flag("Active"), flag("BatterySaver"), &why);
+            if v.active || !v.sensitive || !why.is_empty() { failed.set(false); }
             busy.set(true);
             row.set_active(v.active);
             row.set_sensitive(v.sensitive);
-            row.set_subtitle(note.borrow_mut().take().unwrap_or(v.subtitle));
+            row.set_subtitle(if failed.get() { battery_saver::ERROR_TEXT } else { v.subtitle });
             busy.set(false);
         })
     };
@@ -1547,25 +1552,42 @@ fn add_saver(group: &adw::PreferencesGroup) {
             refresh();
         });
     }
-    // The user flips the switch.
-    {
-        let (busy, svc, refresh, note) = (busy.clone(), svc.clone(), refresh.clone(), note.clone());
-        row.connect_active_notify(move |row| {
-            if busy.get() { return; }
-            let Some(p) = svc.borrow().clone() else { return };
-            let want = row.is_active();
-            let (refresh, note) = (refresh.clone(), note.clone());
-            glib::spawn_future_local(async move {
-                let args = (IFACE, "BatterySaver", glib::Variant::from(want).to_variant()).to_variant();
-                let res = p.call_future(
-                    "org.freedesktop.DBus.Properties.Set", Some(&args), gio::DBusCallFlags::NONE, 3000,
-                ).await;
-                if res.is_err() { *note.borrow_mut() = Some(battery_saver::ERROR_TEXT); }
-                // Show what the service reports, not what was asked for.
-                refresh();
+    // The user flips the switch. One call at a time: a click in between only changes what is wanted.
+    row.connect_active_notify(move |row| {
+        if busy.get() { return; }
+        let Some(p) = svc.borrow().clone() else { return };
+        let mut want = row.is_active();
+        if asked.replace(Some(want)).is_some() { return; }
+        failed.set(false);
+        // tuned takes about half a second: say so only when it takes longer.
+        {
+            let (row, asked) = (row.clone(), asked.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || if let Some(want) = asked.get() {
+                row.set_subtitle(if want { battery_saver::TURNING_ON } else { battery_saver::TURNING_OFF });
             });
+        }
+        let (refresh, asked, failed) = (refresh.clone(), asked.clone(), failed.clone());
+        glib::spawn_future_local(async move {
+            loop {
+                let args = battery_saver::set_args(IFACE, "BatterySaver", want.to_variant());
+                // The service answers when it is really on or off, or says why not.
+                let done = p.call_future("org.freedesktop.DBus.Properties.Set", Some(&args), gio::DBusCallFlags::NONE, 45_000).await;
+                if let Err(e) = &done {
+                    eprintln!("nizho-settings: battery saver was not turned {}: {}", if want { "on" } else { "off" }, e.message());
+                }
+                match asked.get() {
+                    Some(now) if now != want => want = now,
+                    _ => {
+                        failed.set(done.is_err());
+                        break;
+                    }
+                }
+            }
+            asked.set(None);
+            // Show what the service reports, not what was asked for.
+            refresh();
         });
-    }
+    });
 }
 
 fn page_devices(window: &adw::ApplicationWindow) -> gtk4::Widget {
