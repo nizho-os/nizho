@@ -750,7 +750,7 @@ jobs:
         run: shellcheck desktop/plasma-desktop-edit/nizho-desktop-guard && python3 -I scripts/test-desktop-edit.py
       - name: Plain app names
         run: python3 -I scripts/test-plain-names.py
-      - name: Test the launcher's list of settings
+      - name: Test the launcher's lists of settings and of programs kept out
         run: python3 -I scripts/test-launcher-lists.py
       - name: Test the check that the image's Plasma modules have the names the menu uses
         run: python3 -I scripts/test-plasma-api.py

@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import "../../desktop/plasma-launcher/contents/ui/Match.js" as Match
 import "../../desktop/plasma-launcher/contents/ui/SettingsPages.js" as SettingsPages
+import "../../desktop/plasma-launcher/contents/ui/HiddenApps.js" as HiddenApps
 
 // The launcher's search results: a typed word must start a word of the name or the line under it.
 TestCase {
@@ -91,6 +92,14 @@ TestCase {
     function test_pages(d) {
         if (d.some) verify(first(d.typed) !== ",0")
         else compare(first(d.typed), d.want)
+    }
+
+    // Which programs the launcher keeps out, whatever way their name is written.
+    function test_hidden() {
+        verify(!HiddenApps.inList("applications:systemsettings.desktop") && !HiddenApps.inSearch("applications:systemsettings.desktop"))
+        for (const id of ["org.kde.kmouth.desktop", "org.kde.discover.desktop", "org.nizho.settings.desktop", "", "applications:toString.desktop"]) {
+            verify(HiddenApps.inList(id) && HiddenApps.inSearch(id), id)
+        }
     }
 
     // The letter each app is listed under in the A to Z list.

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The launcher's list of settings: each one is a page of Settings with that row, and no word means two things."""
+"""The launcher's two lists: every setting it names is a page of Settings with that row, no word means two things, and
+the programs it keeps out are known ones that the image does not need in the list."""
 import pathlib
 import re
 import unittest
@@ -9,6 +10,7 @@ UI = ROOT / "desktop/plasma-launcher/contents/ui"
 SRC = ROOT / "nizho-shell/nizho-settings/src"
 PAGES = re.findall(r'^    \{ name: "([^"]+)", (?:page: "([^"]+)"|opens: "([^"]+)")(?:, icon: "([^"]+)")?(?:, says: "[^"]+")?, words: "([^"]+)" \},?$',
                    (UI / "SettingsPages.js").read_text(), re.M)
+HIDDEN = (UI / "HiddenApps.js").read_text()
 # The name in Settings where it is not the one in the launcher.
 ROW = {"Wi-Fi": None, "Light or dark": "Light", "Shortcuts": "Change a key"}
 
@@ -55,6 +57,15 @@ class Lists(unittest.TestCase):
         for name, _, _, icon, _ in PAGES:
             if icon:
                 self.assertTrue(list((ROOT / "desktop/nizho-icons").rglob(icon + ".*")), f"{name}: {icon}")
+
+    def test_what_stays_in_the_list(self):
+        hidden = re.findall(r'^    "([\w.-]+)": "', HIDDEN, re.M)
+        self.assertIn("systemsettings", hidden)
+        self.assertEqual(len(hidden), len(set(hidden)))
+        for app in hidden:
+            self.assertNotRegex(app, r"^org\.nizho\.|^nizho-|\.desktop$")
+        for app in ("org.kde.kmouth", "org.kde.discover", "org.kde.kleopatra", "org.kde.konsole", "org.kde.dolphin"):
+            self.assertNotIn(app, hidden)
 
 
 if __name__ == "__main__":

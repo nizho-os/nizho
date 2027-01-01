@@ -27,6 +27,7 @@ import org.kde.coreaddons as KCoreAddons
 import org.kde.kitemmodels as KItemModels
 
 import "Calc.js" as Calc
+import "HiddenApps.js" as HiddenApps
 import "Look.js" as Look
 import "Match.js" as Match
 
@@ -86,6 +87,14 @@ Item {
         chosen: searchView.activeFocus ? searchView.currentIndex : -1
         onMoved: to => searchView.currentIndex = to
     }
+
+    // Apps without a second "Settings" (HiddenApps.js).
+    component Shown: KItemModels.KSortFilterProxyModel {
+        property var keeps: HiddenApps.inList
+        filterRowCallback: (row, parent) => keeps(sourceModel.data(sourceModel.index(row, 0, parent), sourceModel.KItemModels.KRoleNames.role("favoriteId")))
+    }
+    Shown { id: allShown; sourceModel: full.allAppsModel }
+    Shown { id: recentShown; sourceModel: root.recentModel; keeps: HiddenApps.inSearch }
 
     // The launcher's own colours, by day and by night (Look.js).
     readonly property var look: Look.colours(root.look === "dark")
@@ -197,6 +206,13 @@ Item {
     function launch(model, index) {
         if (!model || index < 0) {
             return;
+        }
+        if (model === allShown || model === recentShown) {
+            index = model.mapToSource(model.index(index, 0)).row;
+            model = model.sourceModel;
+            if (!model || index < 0) {
+                return;
+            }
         }
         model.trigger(index, "", null);
         root.expanded = false;
@@ -656,7 +672,7 @@ Item {
                         cellHeight: full.tileHeight(wrapped > 0 ? 2 : 1)
                         activeFocusOnTab: true
                         keyNavigationWraps: false
-                        model: root.recentModel
+                        model: recentShown
                         Accessible.name: i18nc("@label", "Recent apps")
                         Accessible.role: Accessible.List
                         // One row of six is shown.
@@ -733,7 +749,7 @@ Item {
                             keyNavigationWraps: false
                             activeFocusOnTab: true
                             // Only the view that shows holds the apps: the other one would build every row a second time at each opening.
-                            model: full.asGrid ? null : full.allAppsModel
+                            model: full.asGrid ? null : allShown
                             Accessible.name: i18nc("@label", "All apps")
                             Accessible.role: Accessible.List
 
@@ -769,7 +785,7 @@ Item {
                             cellHeight: full.tileHeight(wrapped > 0 ? 2 : 1)
                             activeFocusOnTab: true
                             keyNavigationWraps: false
-                            model: full.asGrid ? full.allAppsModel : null
+                            model: full.asGrid ? allShown : null
                             Accessible.name: i18nc("@label", "All apps")
                             Accessible.role: Accessible.List
                             Keys.onReturnPressed: full.launch(model, currentIndex)

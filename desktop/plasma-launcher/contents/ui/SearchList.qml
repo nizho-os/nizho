@@ -11,6 +11,7 @@
 import QtQuick
 import org.kde.kitemmodels as KItemModels
 
+import "HiddenApps.js" as HiddenApps
 import "Match.js" as Match
 import "SettingsPages.js" as SettingsPages
 
@@ -45,9 +46,6 @@ QtObject {
         function onModelReset() { Qt.callLater(list.read) }
     }
 
-    // "applications:org.x.desktop" and "/usr/share/applications/org.x.desktop" are the same program.
-    function plainId(id) { return String(id || "").replace(/^applications:/, "").replace(/^.*\//, "").replace(/\.desktop(\?.*)?$/, "") }
-
     function found() {
         const own = SettingsPages.PAGES.map((page, i) => ({ page, fit: SettingsPages.fits(typed, page) })).filter(p => p.fit > 0)
             .map(p => ({ rank: p.fit === 2 ? 0 : 3, key: "page:" + p.page.name, display: p.page.name, description: SettingsPages.says(p.page),
@@ -64,8 +62,8 @@ QtObject {
                 continue
             }
             const favoriteId = String(said("favoriteId") || "")
-            const id = plainId(favoriteId || said("url"))
-            if (SettingsPages.TWINS.indexOf(id) >= 0) {
+            const id = HiddenApps.plainId(favoriteId || said("url"))
+            if (!HiddenApps.inSearch(id) || SettingsPages.TWINS.indexOf(id) >= 0) {
                 continue
             }
             const plain = Match.words(display).join("")
