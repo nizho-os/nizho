@@ -27,7 +27,7 @@ TestCase {
     function init() {
         lk.pages = three
         stand.dpr = 1; stand.room = 1920; stand.reduced = false; stand.keyboardUsed = false; stand.calls = []; stand.wantOpen = true; stand.p = 1; stand.mapped = true
-        stand.openPage = 0; stand.page.land(); stand.barButton = false
+        stand.openPage = 0; stand.page.land(); stand.barButton = false; stand.barKept = false
         frame = createTemporaryObject(frameC, tc)
     }
     function find(item, test, out) {
@@ -181,6 +181,10 @@ TestCase {
         mouseClick(b()); compare(b().text, "Hide top bar")
         mouseClick(b()); compare(b().text, "Show top bar")
         compare(stand.calls.join(), "keepBar true,keepBar false")
+        // Crest opens again while the bar it brought back shows: the way back is there.
+        stand.barKept = true
+        compare(b().text, "Hide top bar")
+        mouseClick(b()); compare(stand.calls.pop(), "keepBar false"); verify(!stand.barKept)
         stand.room = 640
         compare(b().text, ""); verify(b().path !== ""); compare(b().Accessible.name, "Show top bar")
     }

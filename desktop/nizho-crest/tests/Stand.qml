@@ -25,6 +25,7 @@ QtObject {
     property int dots: 0
     property int openPage: 0
     property bool barButton: false
+    property bool barKept: false
     property var countdown: null
     property var clips: null
     property var shelf: null

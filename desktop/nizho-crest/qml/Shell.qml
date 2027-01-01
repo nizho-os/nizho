@@ -3,8 +3,10 @@
 // (0 flat .. tideDepth), `p` = open morph (0 tab .. 1 panel); `page`, `lean` and `playing` are small springs
 // of their own. All of them are free of overshoot and may turn round at any moment, and everything drawn is a
 // function of them. Hidden = window unmapped.
+import QtCore
 import QtQuick
 import QtQuick.Window
+import Qt.labs.folderlistmodel
 import "Motion.js" as Motion
 import "Contour.js" as Contour
 
@@ -50,6 +52,13 @@ Window {
     property bool glance: false
     property bool barHides: false // set by the host: the top bar of this screen is hidden, and is Nizho's own
     property bool barButton: false // the open panel has "Show top bar"; decided when it opens, so nothing moves away
+    property bool barKept: false   // "Show top bar" brought this screen's bar back: the button now says "Hide top bar"
+    // That choice is a file until it is taken back or Settings makes another one (host.keepBar), so it is known after a new sign-in.
+    FolderListModel {
+        folder: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation) + "/nizho-bar"
+        nameFilters: ["screen-*-shown-" + win.screenName.replace(/[^A-Za-z0-9_.-]/g, "_")]
+        onCountChanged: win.barKept = count > 0
+    }
     property int dots: 0          // so many dots hang over the middle of the tab (camera, microphone, screen)
     property bool mapped: false
     property bool big: false
@@ -244,7 +253,7 @@ Window {
         if (covered || wantOpen) return
         // A close still in flight has the window at the open size: there is no resize to wait for, so
         // the morph turns round at once from where it is (the springs keep position and speed).
-        if (p < 0.001) { openPage = 0; barButton = barHides }
+        if (p < 0.001) { openPage = 0; barButton = barHides || barKept }
         var sized = big && width === bnd.open.w && height === bnd.open.h
         wantOpen = true; pinned = pin
         shrinkTimer.stop()

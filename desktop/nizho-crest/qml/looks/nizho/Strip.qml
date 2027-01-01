@@ -70,8 +70,8 @@ Item {
     Button {
         id: bar
         readonly property bool words: strip.look.barButtonW(strip.width) > 40
-        // It says what it will do. After it brought the bar back it can also undo that.
-        property bool asked: false
+        // It says what it will do. After it brought the bar back it can also undo that, also the next time Crest opens.
+        readonly property bool asked: strip.shell.barKept
         shell: strip.shell
         visible: !!strip.shell.barButton
         x: strip.s(strip.width - strip.look.barButtonGap - width); y: strip.s(296)
@@ -82,7 +82,7 @@ Item {
         text: words ? label : ""
         path: words ? "" : Icons.alignTop
         iconColor: strip.look.ink2
-        onActivated: { strip.shell.host.keepBar(strip.shell, !asked); asked = !asked }
+        onActivated: { strip.shell.host.keepBar(strip.shell, !asked); strip.shell.barKept = !asked }
     }
     Button {
         shell: strip.shell
