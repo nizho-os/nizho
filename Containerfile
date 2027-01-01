@@ -625,6 +625,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 # privacy apps (dashboard, capsule, settings) run as regular Plasma apps.
 # rootfiles is excluded: it ships /root dotfiles that already exist in the
 # bootc base, so its cpio unpack fails the whole transaction. It's cosmetic.
+# steam-devices: udev rules only, so that the person who is signed in can open game controllers and VR headsets. No service.
 # retries=25 + fastestmirror ride out the transient Fedora mirror hiccups that
 # otherwise fail this 1500-package transaction ("All mirrors were tried").
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y --setopt=retries=25 --setopt=fastestmirror=True \
@@ -632,7 +633,13 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     @kde-desktop-environment sddm \
     pipewire pipewire-utils wireplumber pipewire-pulseaudio xorg-x11-server-Xwayland \
     libadwaita flatpak flatpak-libs toolbox distrobox python3-gobject xdg-user-dirs brightnessctl \
-    bluez bluez-tools zram-generator-defaults
+    bluez bluez-tools zram-generator-defaults steam-devices
+
+# One of its rules also opens /dev/uinput, and then any program of that person could type and click like a real
+# keyboard. Take it out; when it is written in another way one day, leave the whole file out. Steam's own remapping of
+# controllers needs that rule, a controller that games read directly does not.
+RUN r=/usr/lib/udev/rules.d/60-steam-input.rules; sed -i '/^KERNEL=="uinput"/d' $r || true; \
+    if grep -qi uinput $r 2>/dev/null; then echo "::warning::steam-devices opens uinput in a new way: its rules are left out"; rm -f $r; fi
 
 # Enable SDDM (started once firstboot flips the default to graphical.target).
 # Default to the Plasma Wayland session.

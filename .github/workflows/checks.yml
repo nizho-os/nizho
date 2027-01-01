@@ -313,6 +313,7 @@ on:
       - "scripts/test-meeting-agent.sh"
       - "system/coredump/**"
       - "scripts/test-coredump-limits.py"
+      - "scripts/test-steam-devices.py"
       - "system/NetworkManager/10-nizho-no-dhcp-hostname.conf"
       - "scripts/test-dhcp-hostname.py"
       - "system/NetworkManager/11-nizho-dhcp6-id.conf"
@@ -653,6 +654,7 @@ on:
       - "scripts/test-meeting-agent.sh"
       - "system/coredump/**"
       - "scripts/test-coredump-limits.py"
+      - "scripts/test-steam-devices.py"
       - "system/NetworkManager/10-nizho-no-dhcp-hostname.conf"
       - "scripts/test-dhcp-hostname.py"
       - "system/NetworkManager/11-nizho-dhcp6-id.conf"
@@ -879,6 +881,8 @@ jobs:
         run: shellcheck system/nizho-look-button && python3 -I scripts/test-look-button.py
       - name: Test the crash-dump limits and that the image installs them
         run: python3 -I scripts/test-coredump-limits.py
+      - name: Steam devices open no made-up keyboard
+        run: python3 -I scripts/test-steam-devices.py
       - name: Test that old crashes are read again only while one waits to be shown
         run: python3 -I scripts/test-crash-pickup.py
       - name: Test that the computer's name is not sent in address requests
