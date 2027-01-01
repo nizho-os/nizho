@@ -190,6 +190,26 @@ RUN python3 -I /src/make-dot-icons.py /src/glyphs /src/icons.tsv /out && \
     test -f /out/Nizho-Dot/scalable/apps/nizho-settings.svg && test -f /out/Nizho-Dot-Dark/scalable/apps/nizho-settings.svg && \
     ! find /out \( -iname '*firefox*' -o -iname 'org.mozilla*' \) | grep -q . && [ -z "$(find /out -type l)" ]
 
+# App Library's list of apps that Fedora has and Flathub has not (scripts/make-fedora-apps.py). appstream-data itself is not
+# in the image: it is ten times the size. dnf is asked twice: for the files of each app's package, then for those of the
+# packages they need. That tells the apps apart that need the system itself.
+# On a day when Fedora or Flathub does not answer, /out has a note instead, and the image is built without the list.
+FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS fedora-apps-builder
+RUN dnf install -y -q --setopt=retries=25 python3 curl findutils
+COPY scripts/make-fedora-apps.py /src/make-fedora-apps.py
+COPY system/build/ /part/
+ARG NIZHO_BREAK=
+RUN sh /part/nizho-part make fedora-apps /out /src/make-fedora-apps.py -- bash -euo pipefail -c '\
+    dnf install -y -q --setopt=retries=25 appstream-data; data=/usr/share/swcatalog; \
+    make() { python3 -I /src/make-fedora-apps.py "$@"; }; \
+    ask() { xargs -r -d "\n" dnf -q repoquery --setopt=retries=25 --latest-limit=1 --arch x86_64,noarch \
+        --qf "P %{name} %{sourcerpm}\n%{files}\n==requires\n%{requires}\n"; }; \
+    make packages $data/xml/fedora.xml.gz | ask > /tmp/files; \
+    make siblings /tmp/files > /tmp/siblings; ask < /tmp/siblings >> /tmp/files; \
+    curl -fsS --retry 8 --retry-all-errors --connect-timeout 30 --max-time 600 -o /tmp/flathub.xml.gz \
+        https://dl.flathub.org/repo/appstream/x86_64/appstream.xml.gz; \
+    make make $data /tmp/flathub.xml.gz /tmp/files "$(rpm -E %fedora)" /out'
+
 # Staging stages for the small, often-edited files and the built binaries,
 # laid out at their final paths. Each COPY into the 11 GB bootc image costs
 # about a minute and a half (the layer diff walks the whole image), so the
@@ -1676,6 +1696,13 @@ RUN --mount=type=bind,from=gestures-builder,source=/,target=/tmp/kwin --mount=ty
       gen=/tmp/kwin/usr/lib64/qt6/libexec/qmlcachegen; here="qmlcachegen $(rpm -q qt6-qtdeclarative --qf "%{VERSION}")"; there=$($gen --version); \
       [ "$there" = "$here" ] || { echo "error: the tool is $there, the image has $here"; exit 1; }; \
       t=$(mktemp -d); echo "import QtQml; QtObject {}" > $t/One.qml; $gen --only-bytecode -o $t/One.qmlc $t/One.qml; test -s $t/One.qmlc; rm -r $t'
+
+# The apps of Fedora that App Library shows, without those the image has. After every step that adds or removes an app.
+RUN --mount=type=bind,from=fedora-apps-builder,source=/out,target=/tmp/apps --mount=type=bind,source=system/build,target=/tmp/part \
+    --mount=type=bind,source=scripts/make-fedora-apps.py,target=/tmp/make-fedora-apps.py \
+    sh /tmp/part/nizho-part take /tmp/apps && \
+    { sh /tmp/part/nizho-part is-out fedora-apps || sh /tmp/part/nizho-part try fedora-apps /usr/share/nizho/fedora-apps -- \
+        sh -c 'rpm -qa --qf "%{NAME}\n" | python3 -I /tmp/make-fedora-apps.py install /tmp/apps /usr/share/nizho/fedora-apps /usr/share/applications'; }
 
 # Takes away what belongs to the parts that were left out, and writes the list that Settings and nizho-upgrade show.
 # After every step that puts files in the image.

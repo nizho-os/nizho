@@ -146,7 +146,7 @@ BASE = 2  # raise it when HOST_SPAWN_HOOK or BASE_PACKAGES change: containers wi
 
 # Terminals that open this computer's shell and not the container's: their own menu entry, and what runs in place of the bare
 # command. systemd-run gives the shell a terminal with a name on the computer; without it `tty` and gpg complain.
-# Tried in the VM on 30 December 2026.
+# scripts/make-fedora-apps.py has the same names. Tried in the VM on 30 December 2026.
 OWN_SHELL = ("/usr/local/bin/host-spawn env SYSTEMD_ADJUST_TERMINAL_TITLE=0 systemd-run --user --quiet --collect --pty --same-dir "
              "-E COLORTERM=truecolor /bin/bash")
 TERMINALS = {

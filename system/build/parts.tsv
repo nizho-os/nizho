@@ -25,4 +25,5 @@ calendar-memory	Starting the calendar reminders only for people who use them	KDE
 hotspot-refuse	Turning blocked devices away from the hotspot	A blocked device can still join, but its internet traffic is stopped.
 compiled-desktop	The desktop prepared for a faster start	After you sign in, the desktop takes longer to appear.
 selinux-popup	Hiding the pop-up about SELinux	A pop-up may appear when SELinux stops something. The system works as before.
+fedora-apps	Fedora's apps in App Library	App Library shows the apps of Flathub. In a terminal, dnf install NAME still finds Fedora's.
 crash-limits	Nizho's limits for crash files	The system's own limits are used.

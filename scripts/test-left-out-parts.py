@@ -179,6 +179,39 @@ class Image(unittest.TestCase):
                 self.assertEqual(snapshot(self.root / folder), before, "KDE's part is whole")
 
 
+class FedoraApps(Image):
+    WORDS = "make-fedora-apps.py install"
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "apps/icons").mkdir(parents=True)
+        self.fake("rpm", "seq -f p%g 1200")
+
+    def go(self, count):
+        apps = [{"id": f"a{i}", "name": f"A{i}", "package": f"a{i}", "menu": f"a{i}", "kind": "container", "icon": None} for i in range(count)]
+        (self.tmp / "apps/apps.json").write_text(json.dumps({"format": 1, "release": "44", "apps": apps}))
+        text = step(self.WORDS).replace("/tmp/apps", str(self.tmp / "apps")).replace("/tmp/make-fedora-apps.py", str(self.repo / "scripts/make-fedora-apps.py"))
+        self.assertEqual(self.run_step(text), 0, self.said)
+
+    def test_the_list_goes_in(self):
+        self.go(300)
+        self.assertEqual(self.out(), {})
+        self.assertTrue(self.path("usr/share/nizho/fedora-apps/apps.json").is_file())
+
+    def test_a_list_that_is_too_short_is_left_out(self):
+        self.go(3)
+        self.assertIn("only 3 apps are left", self.out()["fedora-apps"])
+        self.assertFalse(self.path("usr/share/nizho/fedora-apps").exists())
+
+    def test_no_list_from_the_builder(self):
+        notes = self.tmp / "apps/usr/share/nizho/left-out"
+        notes.mkdir(parents=True)
+        (notes / "fedora-apps").write_text("error: Fedora's list is away\n")
+        self.go(300)
+        self.assertEqual(self.out(), {"fedora-apps": "error: Fedora's list is away"})
+        self.assertFalse(self.path("usr/share/nizho/fedora-apps").exists())
+
+
 class KdesFiles(Image):
     WAIT = "usr/lib64/security/pam_nizho_lock_wait.so"
 
