@@ -31,11 +31,24 @@ pub struct Record {
     pub count: u32,
     pub held: u32,
     pub apps: Vec<String>,
+    /// Sources (Flatpak remotes) that gave no update list on this run.
+    pub no_list: Vec<String>,
+    /// Sources whose update failed on this run.
+    pub update_failed: Vec<String>,
+}
+
+/// Source names as the script wrote them, comma separated. Only the characters a remote name may have are kept.
+fn sources(v: &str) -> Vec<String> {
+    v.split(',')
+        .map(|a| a.trim().chars().filter(|c| c.is_ascii_alphanumeric() || "_.-".contains(*c)).collect::<String>())
+        .filter(|a| !a.is_empty())
+        .collect()
 }
 
 /// Reads the script's `key=value` lines. A record without a valid time or result is ignored.
 pub fn parse_record(text: &str) -> Option<Record> {
     let (mut time, mut outcome, mut count, mut held, mut apps) = (None, None, 0u32, 0u32, Vec::new());
+    let (mut no_list, mut update_failed) = (Vec::new(), Vec::new());
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         match k {
@@ -56,10 +69,12 @@ pub fn parse_record(text: &str) -> Option<Record> {
             "count" => count = v.trim().parse().unwrap_or(0),
             "held" => held = v.trim().parse().unwrap_or(0),
             "apps" => apps = v.split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(),
+            "no_list" => no_list = sources(v),
+            "update_failed" => update_failed = sources(v),
             _ => {}
         }
     }
-    Some(Record { time: time?, outcome: outcome?, count, held, apps })
+    Some(Record { time: time?, outcome: outcome?, count, held, apps, no_list, update_failed })
 }
 
 /// "Last check 20 Dec 14:05: 3 apps updated". `when` is the time already formatted for the user.
@@ -76,7 +91,19 @@ pub fn last_line(r: &Record, when: &str) -> String {
         Outcome::Offline => "skipped, no network".to_string(),
         Outcome::Failed => "failed".to_string(),
     };
-    format!("Last check {when}: {what}")
+    format!("Last check {when}: {what}{}", source_words(r))
+}
+
+/// "; no update list from flathub-beta" and "; update from fedora failed", or nothing.
+pub fn source_words(r: &Record) -> String {
+    let mut out = String::new();
+    if !r.no_list.is_empty() {
+        out.push_str(&format!("; no update list from {}", r.no_list.join(", ")));
+    }
+    if !r.update_failed.is_empty() {
+        out.push_str(&format!("; update from {} failed", r.update_failed.join(", ")));
+    }
+    out
 }
 
 /// The setting file holds `auto=off` when the switch is off; a missing file means on.
@@ -167,6 +194,27 @@ mod tests {
             let r = rec(&format!("time=1\nresult={code}\ncount=0\napps=\n"));
             assert_eq!(last_line(&r, "20 Dec 14:05"), format!("Last check 20 Dec 14:05: {text}"));
         }
+    }
+
+    #[test]
+    fn a_source_that_did_not_answer_is_named() {
+        let r = rec("time=1\nresult=updated\ncount=1\napps=VLC\nno_list=flathub-beta\nupdate_failed=\n");
+        assert_eq!(last_line(&r, "20 Dec 14:05"), "Last check 20 Dec 14:05: 1 app updated; no update list from flathub-beta");
+        let r = rec("time=1\nresult=failed\ncount=0\napps=\nno_list=flathub,beta\n");
+        assert_eq!(last_line(&r, "20 Dec 14:05"), "Last check 20 Dec 14:05: failed; no update list from flathub, beta");
+        let r = rec("time=1\nresult=updated\ncount=2\napps=A,B\nno_list=\nupdate_failed=fedora\n");
+        assert_eq!(last_line(&r, "20 Dec 14:05"), "Last check 20 Dec 14:05: 2 apps updated; update from fedora failed");
+        let r = rec("time=1\nresult=nothing\ncount=0\napps=\nno_list=a\nupdate_failed=b\n");
+        assert_eq!(last_line(&r, "x"), "Last check x: nothing to update; no update list from a; update from b failed");
+    }
+
+    #[test]
+    fn source_names_keep_only_name_characters() {
+        let r = rec("time=1\nresult=nothing\nno_list=fl at<b>hub\u{202e},,\n");
+        assert_eq!(r.no_list, ["flatbhub"]);
+        let old = rec("time=1\nresult=nothing\ncount=0\napps=\n");
+        assert!(old.no_list.is_empty() && old.update_failed.is_empty());
+        assert_eq!(last_line(&old, "x"), "Last check x: nothing to update");
     }
 
     #[test]

@@ -8,6 +8,9 @@
 # Record:   ${XDG_STATE_HOME:-~/.local/state}/nizho/app-update    (only: time, result, count, apps)
 #   time=<unix seconds>  result=updated|held|updated+held|nothing|battery|metered|offline|failed
 #   count=<apps updated>  held=<apps held>  apps=<names updated>  held_apps=<names held>  (names comma separated)
+#   no_list=<sources that gave no update list>  update_failed=<sources whose update failed>  (remote names)
+# Each source (Flatpak remote) is asked and updated on its own, so one that does not answer does not stop
+# the others. result=failed only when no source could be used; the exit code is 1 when any source failed.
 # Anything this script cannot tell (no battery, no NetworkManager) counts as "allowed".
 # Test overrides (env): NIZHO_AU_CONF, NIZHO_AU_STATE, NIZHO_AU_PS, NIZHO_AU_PERMS. nmcli and flatpak come from PATH.
 conf=${NIZHO_AU_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/nizho/app-update.conf}
@@ -18,7 +21,7 @@ if [ -r "$conf" ] && grep -qx 'auto=off' "$conf"; then
     exit 0
 fi
 
-record() { # result count held apps held-apps
+record() { # result count held apps held-apps no-list update-failed
     mkdir -p "$(dirname "$state")" 2>/dev/null || return 0
     {
         printf 'time=%s\n' "$(date +%s)"
@@ -27,6 +30,8 @@ record() { # result count held apps held-apps
         printf 'held=%s\n' "$3"
         printf 'apps=%s\n' "$4"
         printf 'held_apps=%s\n' "$5"
+        printf 'no_list=%s\n' "${6:-}"
+        printf 'update_failed=%s\n' "${7:-}"
     } > "$state.new" && mv -f "$state.new" "$state"
 }
 
@@ -90,8 +95,36 @@ snap > "$tmp/before"
 # the remote's summary; a remote that publishes none shows nothing there. Only the explicit list below
 # is passed to `flatpak update`, so a held app is never touched. An end-of-life runtime is left out of
 # the list and is not counted as an app.
-if ! flatpak remote-ls --user --updates --all --columns=application,ref,origin,options > "$tmp/pending" 2>/dev/null; then
+#
+# One `remote-ls` over all sources fails as a whole when a single source does not answer (Flatpak 1.18.1:
+# "Unable to load summary from remote", exit 1, nothing listed). So each source is asked by name. One that
+# gives no list within five minutes is written down and the others go on. A row must name the source that
+# was asked; any other origin means the listing cannot be trusted.
+if ! flatpak remotes --user --columns=name > "$tmp/remotes.raw" 2>/dev/null; then
     record failed 0 0 "" ""
+    exit 1
+fi
+tr -d ' \t' < "$tmp/remotes.raw" | grep -E '^[A-Za-z0-9_][A-Za-z0-9_.-]*$' | sort -u > "$tmp/remotes"
+: > "$tmp/pending"
+: > "$tmp/no-list"
+foreign=no
+while read -r remote; do
+    if timeout 300 flatpak remote-ls --user --updates --all --columns=application,ref,origin,options "$remote" \
+        > "$tmp/one" 2>/dev/null < /dev/null; then
+        awk -F'\t' -v r="$remote" '($1 $2 $3) != "" && $3 != r { bad = 1 } END { exit bad }' "$tmp/one" || foreign=yes
+        cat "$tmp/one" >> "$tmp/pending"
+    else
+        printf '%s\n' "$remote" >> "$tmp/no-list"
+        echo "nizho-app-update: no update list from $remote" >&2
+    fi
+done < "$tmp/remotes"
+no_list=$(paste -sd, "$tmp/no-list")
+if [ "$foreign" = yes ]; then
+    record failed 0 0 "" "" "$no_list" ""
+    exit 1
+fi
+if [ -s "$tmp/no-list" ] && [ "$(wc -l < "$tmp/no-list")" -eq "$(wc -l < "$tmp/remotes")" ]; then
+    record failed 0 0 "" "" "$no_list" ""
     exit 1
 fi
 # remote-ls prints a publisher's end-of-life text unescaped, and the table joins cells with tabs, so
@@ -129,7 +162,7 @@ while IFS="$(printf '\t')" read -r id ref origin _options; do
     printf '%s\n' "$ref" >> "$tmp/allrefs"
 done < "$tmp/pending"
 if [ "$bad" = yes ] || [ -n "$(sort "$tmp/ids" | uniq -d)" ] || [ -n "$(sort "$tmp/allrefs" | uniq -d)" ]; then
-    record failed 0 0 "" ""
+    record failed 0 0 "" "" "$no_list" ""
     exit 1
 fi
 : > "$tmp/refs"
@@ -138,7 +171,7 @@ while IFS="$(printf '\t')" read -r id ref origin options; do
     [ -n "$ref" ] || continue
     case "$ref" in
     runtime/*)
-        [ -n "$options" ] || printf '%s\n' "$ref" >> "$tmp/refs"
+        [ -n "$options" ] || printf '%s %s\n' "$origin" "$ref" >> "$tmp/refs"
         continue
         ;;
     esac
@@ -155,19 +188,24 @@ while IFS="$(printf '\t')" read -r id ref origin options; do
         rc=2
     fi
     if [ "$rc" -eq 0 ]; then
-        printf '%s\n' "$ref" >> "$tmp/refs"
+        printf '%s %s\n' "$origin" "$ref" >> "$tmp/refs"
     else
         printf '%s\n' "$id" >> "$tmp/held"
     fi
 done < "$tmp/pending"
 
-if [ -s "$tmp/refs" ]; then
-    # shellcheck disable=SC2046 # refs are one word each (no spaces)
-    if ! flatpak update --user --noninteractive -y $(cat "$tmp/refs") > /dev/null 2>&1; then
-        record failed 0 0 "" ""
-        exit 1
+# One `flatpak update` per source, for the same reason: a source that fails keeps only its own apps back.
+: > "$tmp/update-failed"
+while read -r remote; do
+    refs=$(awk -v r="$remote" '$1 == r { print $2 }' "$tmp/refs")
+    [ -n "$refs" ] || continue
+    # shellcheck disable=SC2086 # refs are one word each (no spaces)
+    if ! flatpak update --user --noninteractive -y $refs > /dev/null 2>&1 < /dev/null; then
+        printf '%s\n' "$remote" >> "$tmp/update-failed"
+        echo "nizho-app-update: the update from $remote failed" >&2
     fi
-fi
+done < "$tmp/remotes"
+update_failed=$(paste -sd, "$tmp/update-failed")
 snap > "$tmp/after"
 awk -F'\t' 'NR==FNR { b[$1] = $2; next } !($1 in b) || b[$1] != $2 { print $3 }' \
     "$tmp/before" "$tmp/after" | clean > "$tmp/names"
@@ -180,7 +218,9 @@ held=$(wc -l < "$tmp/held" | tr -d ' ')
 if [ "$count" -gt 0 ] && [ "$held" -gt 0 ]; then result=updated+held
 elif [ "$count" -gt 0 ]; then result=updated
 elif [ "$held" -gt 0 ]; then result=held
+elif [ -n "$update_failed" ]; then result=failed
 else result=nothing
 fi
-record "$result" "$count" "$held" "$(paste -sd, "$tmp/names")" "$(paste -sd, "$tmp/held-names")"
+record "$result" "$count" "$held" "$(paste -sd, "$tmp/names")" "$(paste -sd, "$tmp/held-names")" "$no_list" "$update_failed"
+[ -z "$no_list$update_failed" ] || exit 1
 exit 0

@@ -22,19 +22,31 @@ case "$*" in
 *CONNECTIVITY*) cat "$T/connectivity" ;;
 esac
 '''
-# Fake flatpak. `list` prints before.tsv until `update` ran, then after.tsv. `remote-ls` prints
-# updates.tsv (application, ref, origin, options). Like the real one it hides rows that have options (end of life)
+# Fake flatpak. `list` prints before.tsv until `update` ran, then after.tsv. `remotes` prints remotes.txt
+# (default: flathub). `remote-ls` prints updates.tsv (application, ref, origin, options), or updates-REMOTE.tsv
+# when that file exists; like the real one (1.18.1) it fails as a whole when one of the sources it has to ask
+# is dead (a file dead-REMOTE): asked without a name that is any source, asked with a name only that one.
+# `update` fails when one of the refs it was given is listed in update-fails-refs. Like the real one it hides rows that have options (end of life)
 # unless --all is given, and prints the options column only when it is asked for. `info` and `remote-info` print installed/<id> and
 # incoming/<id> (a missing file is an unreadable side).
 FAKE_FLATPAK = r"""#!/bin/sh
 echo "$@" >> "$T/flatpak.log"
 case "$1" in
 list) if [ -e "$T/updated" ]; then cat "$T/after.tsv"; else cat "$T/before.tsv"; fi ;;
+remotes) if [ -e "$T/remotes.txt" ]; then cat "$T/remotes.txt"; else echo flathub; fi ;;
 remote-ls) [ -e "$T/remote-ls-fails" ] && exit 1
-    case "$*" in *--all*) cat "$T/updates.tsv" ;; *) awk -F'\t' 'NF < 4 || $4 == ""' "$T/updates.tsv" ;; esac ;;
+    for last; do :; done
+    case "$last" in
+    -*) ls "$T"/dead-* > /dev/null 2>&1 && exit 1; f="$T/updates.tsv" ;;
+    *) [ -e "$T/dead-$last" ] && exit 1
+        f="$T/updates-$last.tsv"; [ -e "$f" ] || f="$T/updates.tsv" ;;
+    esac
+    case "$*" in *--all*) cat "$f" ;; *) awk -F'\t' 'NF < 4 || $4 == ""' "$f" ;; esac ;;
 info) cat "$T/installed/$4" ;;
 remote-info) ref=$5; id=${ref#*/}; id=${id%%/*}; cat "$T/incoming/$id" ;;
-update) [ -e "$T/update-fails" ] && exit 1; touch "$T/updated" ;;
+update) [ -e "$T/update-fails" ] && exit 1
+    if [ -e "$T/update-fails-refs" ]; then for a; do grep -qxF -- "$a" "$T/update-fails-refs" && exit 1; done; fi
+    touch "$T/updated" ;;
 esac
 """
 META = "[Application]\nname={id}\n\n[Context]\nsockets=wayland;\nfilesystems=xdg-download;\n"
@@ -296,7 +308,8 @@ class AppUpdateTest(unittest.TestCase):
         self.after("org.mozilla.firefox\tc2\tFire,fox\x01=x\nsecret=1\norg.videolan.VLC\tv2\tVLC\n")
         self.run_script()
         lines = self.state.read_text().splitlines()
-        self.assertEqual([l.split("=", 1)[0] for l in lines], ["time", "result", "count", "held", "apps", "held_apps"])
+        self.assertEqual([l.split("=", 1)[0] for l in lines],
+                         ["time", "result", "count", "held", "apps", "held_apps", "no_list", "update_failed"])
         rec = self.record()
         self.assertRegex(rec["time"], r"^\d{10}$")
         self.assertRegex(rec["count"], r"^\d+$")
@@ -367,6 +380,97 @@ class AppUpdateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.record()["result"], "failed")
         self.assertNotIn("update --user", (self.t / "flatpak.log").read_text())
+
+
+class SourcesTest(AppUpdateTest):
+    """Each Flatpak source is asked and updated on its own (BUGS B7: one dead remote stopped every update)."""
+
+    def two_sources(self):
+        (self.t / "remotes.txt").write_text("flathub\nbeta\n")
+        (self.t / "updates-flathub.tsv").write_text(
+            "org.mozilla.firefox\tapp/org.mozilla.firefox/x86_64/stable\tflathub\t\n")
+        (self.t / "updates-beta.tsv").write_text("org.videolan.VLC\tapp/org.videolan.VLC/x86_64/stable\tbeta\t\n")
+        self.after("org.mozilla.firefox\tc2\tFirefox\norg.videolan.VLC\tv1\tVLC\n")
+
+    def log(self):
+        return (self.t / "flatpak.log").read_text()
+
+    def test_a_dead_source_does_not_stop_the_others(self):
+        self.two_sources()
+        (self.t / "dead-beta").write_text("")
+        r = self.run_script()
+        rec = self.record()
+        self.assertEqual(rec["result"], "updated")
+        self.assertEqual(rec["apps"], "Firefox")
+        self.assertEqual(rec["no_list"], "beta")
+        self.assertEqual(rec["update_failed"], "")
+        self.assertIn("update --user --noninteractive -y app/org.mozilla.firefox/x86_64/stable", self.log())
+        self.assertNotIn("VLC/x86_64", self.log().split("update --user")[1])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no update list from beta", r.stderr)
+
+    def test_dead_source_with_nothing_else_waiting_is_named(self):
+        self.two_sources()
+        (self.t / "updates-flathub.tsv").write_text("")
+        (self.t / "dead-beta").write_text("")
+        r = self.run_script()
+        self.assertEqual(self.record()["result"], "nothing")
+        self.assertEqual(self.record()["no_list"], "beta")
+        self.assertEqual(r.returncode, 1)
+
+    def test_every_source_dead_is_failed_and_names_them(self):
+        self.two_sources()
+        (self.t / "dead-beta").write_text("")
+        (self.t / "dead-flathub").write_text("")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.record()["result"], "failed")
+        self.assertEqual(self.record()["no_list"], "beta,flathub")
+        self.assertNotIn("update --user", self.log())
+
+    def test_each_source_is_updated_in_its_own_call(self):
+        self.two_sources()
+        self.after("org.mozilla.firefox\tc2\tFirefox\norg.videolan.VLC\tv2\tVLC\n")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        updates = [l for l in self.log().splitlines() if l.startswith("update ")]
+        self.assertEqual(sorted(updates), ["update --user --noninteractive -y app/org.mozilla.firefox/x86_64/stable",
+                                           "update --user --noninteractive -y app/org.videolan.VLC/x86_64/stable"])
+        self.assertEqual(self.record()["apps"], "Firefox,VLC")
+        self.assertEqual(self.record()["no_list"], "")
+
+    def test_a_failed_update_of_one_source_keeps_the_others(self):
+        self.two_sources()
+        (self.t / "update-fails-refs").write_text("app/org.videolan.VLC/x86_64/stable\n")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1)
+        rec = self.record()
+        self.assertEqual((rec["result"], rec["apps"], rec["update_failed"]), ("updated", "Firefox", "beta"))
+        self.assertIn("the update from beta failed", r.stderr)
+
+    def test_row_naming_another_source_updates_nothing(self):
+        self.two_sources()
+        (self.t / "updates-beta.tsv").write_text(
+            "org.videolan.VLC\tapp/org.videolan.VLC/x86_64/stable\tflathub\t\n")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.record()["result"], "failed")
+        self.assertNotIn("update --user", self.log())
+
+    def test_odd_source_names_are_not_asked_or_recorded(self):
+        (self.t / "remotes.txt").write_text("flathub\n-o evil\na/b\n$(touch x)\n\n")
+        self.after("org.mozilla.firefox\tc2\tFirefox\norg.videolan.VLC\tv2\tVLC\n")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        asked = [l for l in self.log().splitlines() if l.startswith("remote-ls")]
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(asked[0].endswith(" flathub"))
+
+    def test_no_sources_at_all_is_nothing(self):
+        (self.t / "remotes.txt").write_text("")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.record()["result"], "nothing")
 
 
 class PermsTest(unittest.TestCase):

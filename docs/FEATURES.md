@@ -46,7 +46,13 @@ exactly that: we haven't tried it.
   mark comes from the remote's summary (`flatpak remote-ls --all`, Flatpak 1.18.6 as in
   Fedora 44); a remote that publishes none, or a rebase marked only in the commit, is not
   covered. If the update list itself looks forged or malformed (a bad app ID, a repeated
-  app), nothing is updated that run and the record says it failed. Settings › Updates has
+  app), nothing is updated that run and the record says it failed. Each source (Flatpak
+  remote) is asked for its update list and updated on its own, with five minutes for the
+  list, so a source that does not answer does not stop the others (one `flatpak remote-ls`
+  over all sources fails as a whole when one is dead: seen with Flatpak 1.18.1). The record
+  and the Settings line name such a source: "no update list from NAME" or "update from
+  NAME failed". Tested against the fake `flatpak`, and once off screen with the real
+  Flatpak 1.18.1, one empty local source and one dead address. Settings › Updates has
   an "Update apps automatically" switch (on by default) and a line with the last result.
   Settings reads that result from a small file in `~/.local/state/nizho/app-update` (time,
   outcome, counts, app names). Flatpak's own history (`flatpak history`) and the unit's
