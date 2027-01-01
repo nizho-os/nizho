@@ -31,7 +31,7 @@ loader = importlib.machinery.SourceFileLoader("nizho_grub_theme", str(FOLDER / "
 tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("nizho_grub_theme", loader))
 loader.exec_module(tool)
 
-PICTURES = {"nizho", "nizho-previous", "nizho-newer", "nizho-other", "windows", "efi", "os"}
+PICTURES = {"nizho", "nizho-previous", "nizho-newer", "nizho-other", "nizho-basic", "windows", "efi", "os"}
 OLD, NEW, THIRD = "a" * 64, "b" * 64, "c" * 64
 OLD_MENU = 'set timeout=5\nif [ -f "$prefix/themes/nizho/theme.txt" ]; then\n  set theme="$prefix/themes/nizho/theme.txt"\nfi\n'
 FIRMWARE = "        menuentry 'UEFI Firmware Settings' $menuentry_id_option 'uefi-firmware' {\n                fwsetup\n        }\n"
@@ -307,7 +307,7 @@ class StartMenu(unittest.TestCase):
         self.pc.run()
         self.assertTrue(mark.exists())
         named = [n for n in order if n.endswith(".conf") or n == mark.name]
-        self.assertEqual((len(named), named[-1]), (3, mark.name))
+        self.assertEqual((len(named), named[-1]), (5, mark.name), "two versions, the two copies for basic graphics, the mark")
         self.pc.entries((OLD, NEW), ("Nizho 0.9 (ostree:0)", "Nizho 1.0 (ostree:1)"), turn=1)
         self.assertFalse(mark.exists())
         path = self.pc.boot / "loader/entries/ostree-1.conf"
@@ -319,6 +319,95 @@ class StartMenu(unittest.TestCase):
         self.pc.run()
         self.assertTrue(mark.exists())
         self.assertIn('if [ ! -s "($root)/loader/entries/nizho-named" ]; then set nizho_whole=n; fi', self.pc.cfg())
+
+    # ---- basic graphics: the first entry once more, with nomodeset ----
+    def copies(self):
+        folder = self.pc.boot / "loader/entries/nizho-basic"
+        return {f.name: f.read_text() for f in folder.iterdir()} if folder.is_dir() else {}
+
+    def check_copies(self, name):
+        """Both copies start what the first line starts, with one option more, and nothing else is different."""
+        entries = (self.pc.boot / "loader").resolve() / "entries"
+        first = max(entries.glob("ostree-*.conf"), key=lambda f: int(f.stem.split("-")[1])).read_text()
+        copies = self.copies()
+        self.assertEqual(set(copies), {"basic-graphics.conf", "basic-graphics-text.conf"})
+        for f, title in (("basic-graphics.conf", f"{name}, basic graphics"), ("basic-graphics-text.conf", "Start with basic graphics (if the screen stays black)")):
+            want = re.sub(r"(?m)^title .*$", f"title {title}", first)
+            want = re.sub(r"(?m)^grub_class .*$", "grub_class nizho-basic", want)
+            self.assertEqual(copies[f], want.replace("\noptions ", "\noptions nomodeset ", 1))
+
+    def test_basic_graphics_starts_the_first_version_however_many_there_are(self):
+        self.assertEqual(self.pc.run(), 0, self.pc.said)
+        self.check_copies("Nizho 1.0")
+        self.assertNotIn("nomodeset", "".join((self.pc.boot / f"loader/entries/ostree-{n}.conf").read_text() for n in (1, 2)))
+        self.assertEqual(self.pc.lines(), [("Nizho 1.0", "nizho"), ("Nizho 0.9, previous version", "nizho-previous")])
+        # Three: a version that was pinned, or one kept beside a waiting one. Then one alone.
+        self.pc.third("0.8")
+        names = [f"Nizho 0.9 (ostree:{n})" for n in range(3)]
+        for order, name in (((NEW, OLD, THIRD), "Nizho 1.0"), ((THIRD, NEW, OLD), "Nizho 0.8"), ((OLD,), "Nizho 0.9")):
+            with self.subTest(first=name):
+                self.pc.entries(order, names)
+                self.assertEqual(self.copies(), {}, "ostree writes a new folder: no copy of an older version is left")
+                self.assertEqual(self.pc.run(), 0, self.pc.said)
+                self.check_copies(name)
+
+    def test_basic_graphics_follows_updates_and_going_back(self):
+        self.pc.entries((OLD,), ("Nizho 0.9 (ostree:0)",))
+        self.pc.run()
+        self.assertIn("default-aaaaaaaa/vmlinuz", self.copies()["basic-graphics.conf"])
+        self.pc.entries((NEW, OLD), ("Nizho 1.0 (ostree:0)", "Nizho 0.9 (ostree:1)"), turn=1)       # an update
+        self.pc.run()
+        self.check_copies("Nizho 1.0")
+        for part in ("vmlinuz", "initramfs.img"):
+            self.assertIn(f"/ostree/default-bbbbbbbb/{part}", self.copies()["basic-graphics.conf"])
+        self.pc.entries((OLD, NEW), ("Nizho 0.9 (ostree:0)", "Nizho 1.0 (ostree:1)"))               # going back
+        self.pc.run()
+        self.check_copies("Nizho 0.9")
+        # The same kernel: ostree turns links and writes nothing. The copy has the first line's link, so it follows by itself.
+        self.pc.same_kernel((NEW, OLD))
+        self.pc.run()
+        self.check_copies("Nizho 1.0")
+        self.pc.swap((OLD, NEW))
+        self.assertIn(" ostree=/ostree/boot.0/default/samekern/0\n", self.copies()["basic-graphics.conf"])
+        self.pc.run()
+        self.check_copies("Nizho 0.9")
+        # One of them does not name the lines when they change places: no number that could be wrong.
+        self.pc.without_this_menu(OLD)
+        self.pc.run()
+        self.check_copies("Nizho")
+
+    def test_basic_graphics_keeps_every_other_option(self):
+        path = self.pc.boot / "loader/entries/ostree-2.conf"
+        text = path.read_text()
+        disk = "rd.luks.name=0b7c-1=luks-0b7c-1 rd.luks.options=0b7c-1=tpm2-device=auto,discard root=/dev/mapper/luks-0b7c-1 rd.vconsole.keymap=in-eng"
+        for options in (disk, 'a="two words" b=\'c d\'', "x=1  y=2 ", "rw -- single", 'open="quote', "$tuned_params rw", "z=nomodeset", "opt=1\tq=2"):
+            with self.subTest(options=options):
+                path.write_text(text.replace("rw quiet", options))
+                self.pc.run()
+                self.check_copies("Nizho 1.0")
+                line = re.search(r"(?m)^options (.*)$", self.copies()["basic-graphics.conf"])[1]
+                self.assertEqual(line.split(" -- ")[0].split()[0], "nomodeset", "before anything that could hide it from the kernel")
+                self.assertIn(options, line)
+        path.write_text(text.replace("rw quiet", "rw nomodeset quiet"))     # someone chose it for every start
+        self.pc.run()
+        self.assertEqual(self.copies()["basic-graphics.conf"].count("nomodeset"), 1)
+        # GRUB reads the first line with options only.
+        path.write_text(text + "options second=1\n")
+        self.pc.run()
+        self.assertEqual(re.findall(r"(?m)^options (\S+)", self.copies()["basic-graphics.conf"]), ["nomodeset", "second=1"])
+
+    def test_no_basic_graphics_without_a_first_entry_it_understands(self):
+        path = self.pc.boot / "loader/entries/ostree-2.conf"
+        text = path.read_text()
+        self.pc.run()
+        self.assertEqual(len(self.copies()), 2)
+        path.write_text(text.replace("linux ", "linus "))
+        self.pc.run()
+        self.assertEqual(self.copies(), {}, "it would start the second version, or an older kernel")
+        path.write_text(text)
+        (self.pc.boot / "loader/entries/nizho-basic/basic-graphics.conf.nizho-tmp").write_text("half a fi")
+        self.pc.run()
+        self.check_copies("Nizho 1.0")
 
     def test_when_the_age_is_not_known_the_words_are_true_either_way(self):
         for dates in ({}, {OLD: (1,), NEW: (1,)}, {NEW: (2,)}):
@@ -458,7 +547,7 @@ class StartMenu(unittest.TestCase):
                 finally:
                     tool.os.fsync = real
                 self.whole(pc, start)
-                self.assertFalse([p for p in (pc.boot / "loader/entries").iterdir() if p.suffix != ".conf" and p.name != "nizho-named"], "leftovers")
+                self.assertFalse([p for p in (pc.boot / "loader/entries").rglob("*") if p.is_file() and p.suffix != ".conf" and p.name != "nizho-named"], "leftovers")
 
     def whole(self, pc, start):
         """What GRUB would find now: old files or new ones, all complete, and never the new block without its theme."""

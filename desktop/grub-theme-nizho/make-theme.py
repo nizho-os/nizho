@@ -52,12 +52,14 @@ LINES = {"nizho": ("Nizho", "The current version"),
          "nizho-previous": ("Previous version", "If an update goes wrong. Your files stay."),
          "nizho-newer": ("Newer version", "Not in use now. Your files stay."),
          "nizho-other": ("Another version", "Also on this computer. Your files stay."),
+         "nizho-basic": ("Basic graphics", "If the screen stays black"),
          "windows": ("Windows", "Also on this computer"),
          "efi": ("Firmware settings", "The computer's own settings (BIOS)"),
          "os": ("Another system", "Also on this computer")}
 # One theme file per number of lines: fewer lines start this much lower. 12_nizho_menu.cfg counts and picks.
 DOWN = {2: 116, 3: 78, 4: 37, 5: 0}
 ICONS = {"nizho-previous": "clock-counter-clockwise", "nizho-newer": "clock-clockwise", "nizho-other": "clock",
+         "nizho-basic": "monitor",
          "windows": "windows-logo-fill", "efi": "cpu", "os": "hard-drives"}
 # The bright front edge of the ribbon in ribbon-dark.png at 1920x1080.
 FRONT = [(0, 787), (100, 777), (200, 760), (300, 740), (400, 713), (500, 680), (600, 642), (700, 600), (800, 558), (900, 521),

@@ -6,7 +6,8 @@ bootupd writes /boot/grub2/grub.cfg only when the system is installed, from the 
 an update, without our names. So this runs at every start, when versions change places, and again at the end of
 every shutdown, after ostree (nizho-grub-theme.service, nizho-start-menu-names.path and .service). It
   1. copies the theme for this screen to /boot/grub2/themes/nizho-start;
-  2. gives each Nizho entry a short name and a class, which picks its picture;
+  2. gives each Nizho entry a short name and a class, which picks its picture, and writes the first one once more
+     with basic graphics (nomodeset), for a screen that stays black;
   3. names Windows in custom.cfg and gives every other entry there a class;
   4. replaces the Nizho blocks in grub.cfg with the image's drop-ins;
   5. removes the theme of older Nizho versions once nothing uses it.
@@ -15,7 +16,7 @@ A second run changes nothing.
 The menu never depends on this having run. After ostree has written the entries again, and with an incomplete
 theme, GRUB keeps its text menu (12_nizho_menu.cfg). Any other entry without a class stays readable (make-theme.py). Every write is a complete new file, on disk
 and read back before it takes the old one's place. Of an entry only the title and the class change; kernel,
-initrd and options are compared before and after. grub.cfg changes only between BEGIN and END markers. If a
+initrd and options are compared before and after. Only the copy for basic graphics has one option more. grub.cfg changes only between BEGIN and END markers. If a
 step fails, its old files stay and the next step still runs.
 
 An older Nizho keeps its own theme in themes/nizho and puts its own block back, so going back works too.
@@ -42,6 +43,9 @@ OLD_NAMES = ("12_nizho_menu_hidden.cfg", "12_nizho_menu.cfg")
 CUSTOM_FIRST = re.compile(r"# BEGIN custom-first\n.*?# END custom-first\n", re.S)
 TMP = ".nizho-tmp"
 NAMED = "nizho-named"   # beside the entries: "these names are ours". ostree empties the folder, and the mark with it.
+BASIC = "nizho-basic"   # folder beside the entries, for the copy with basic graphics. GRUB and ostree do not look into it by
+                        # themselves: 12_nizho_menu.cfg lists the copy. ostree empties the entries' folder, this one with it.
+BASIC_TITLE = "Start with basic graphics (if the screen stays black)"       # the installer stick's words
 NAMES_UNIT = "usr/lib/systemd/system/nizho-start-menu-names.service"     # runs this at the end of the shutdown
 PLACES = ("", "", "a third version", "a fourth version")
 ROUNDS = 3              # at most, when the versions change again while this runs
@@ -307,6 +311,21 @@ def entry_text(text, title, cls):
     return out
 
 
+def basic_text(text, title):
+    """An entry (bytes) once more, started with basic graphics: `nomodeset`, so the kernel leaves the picture as the
+    firmware set it up and no driver for the graphics chip is used. Everything else stays: encrypted disk, keyboard,
+    whatever the user added. GRUB reads the first line with options only.
+
+    The option goes first, not last: what follows a lone " -- " is not for the kernel, and an open quote in the
+    user's own options would swallow it."""
+    lines = entry_text(text, title, BASIC).split(b"\n")
+    i = [key(line) for line in lines].index(b"options")
+    word, gap, options = re.fullmatch(rb"([ \t]*options)([ \t]*)(.*)", lines[i], re.S).groups()
+    if b"nomodeset" not in options.split():
+        lines[i] = word + (gap or b" ") + b"nomodeset " + options
+    return b"\n".join(lines)
+
+
 def utf8(data):
     try:
         data.decode()
@@ -337,11 +356,15 @@ def name_entries(boot, sysroot, batch, pictures):
 
     After ostree has written the entries, the mark is written last. Without it 12_nizho_menu.cfg does not use the theme,
     whose pictures might then say "current" on the wrong line: the text menu shows the names as ostree wrote them, which
-    are true. When only names of ours change, the mark stays: without the pictures the words would be the same."""
+    are true. When only names of ours change, the mark stays: without the pictures the words would be the same.
+
+    The copy with basic graphics is always one of the first entry, the version this computer starts now. When that entry
+    cannot be read, there is no copy: a line that starts something else is worse than none."""
     folder = os.path.realpath(os.path.join(boot, "loader/entries"))
     for f in os.listdir(folder):
         if f.endswith(TMP):
             os.remove(os.path.join(folder, f))
+    basic, copies = os.path.join(folder, BASIC), {}
     found = []
     for f in os.listdir(folder):
         path = os.path.join(folder, f)
@@ -376,11 +399,20 @@ def name_entries(boot, sysroot, batch, pictures):
                 title = f"{title}, {say}"
                 used.add(title)
             new = entry_text(text, title, cls)
+            if place == 0:
+                copies = {"basic-graphics.conf": basic_text(text, f"{title}, basic graphics"), "basic-graphics-text.conf": basic_text(text, BASIC_TITLE)}
             if new != text:
                 batch.add(path, new)
         except (OSError, ValueError, KeyError) as e:
             first, missed = first or (None,), missed + 1
             log(f"{os.path.basename(path)} keeps its name: {e}")
+    for f in os.listdir(basic) if os.path.isdir(basic) else []:
+        if f not in copies:
+            os.remove(os.path.join(basic, f))
+    for f, data in copies.items():
+        os.makedirs(basic, exist_ok=True)
+        if not same(os.path.join(basic, f), data):
+            batch.add(os.path.join(basic, f), data, 0o644)
     if missed and os.path.exists(mark):
         os.remove(mark)
     elif not missed and not os.path.exists(mark):

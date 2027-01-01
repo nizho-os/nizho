@@ -123,6 +123,7 @@ class Layout(unittest.TestCase):
                 self.assertLessEqual(abs(start / k - 835 / 1.5), 1, "not where the approved picture has it")
                 # The longest title this program writes fits on the line, in GRUB's own letters and in ours.
                 self.assertLess(start + max(8, round(0.62 * theme.title_size(k))) * len("Nizho 0.1.0-dp1, previous version"), w)
+                self.assertLessEqual(len("Nizho 0.1.0-dp1, basic graphics"), len("Nizho 0.1.0-dp1, previous version"))
         self.assertEqual((theme.TITLE, theme.DIM), (556, "#8C9993"))
 
     def test_nothing_lies_under_the_titles(self):
@@ -153,14 +154,14 @@ class Files(unittest.TestCase):
         self.assertEqual(re.search(r"for nizho_f in ([\d ]+); do", MENU)[1].split(), [str(n) for n in theme.DOWN])
         self.assertLess(MENU.rindex("set nizho_whole=n; fi"), MENU.index("terminal_output gfxterm"))
 
-    def grub(self, boot, lockdown="y", graphics=True, windows=True, choose=False):
+    def grub(self, boot, lockdown="y", graphics=True, windows=True, choose=False, default="saved", note=""):
         """What 12_nizho_menu.cfg does with this /boot, one line for each thing it does. GRUB's language is close enough
         to a shell's to run it in one; test-grub-menu-order.py and the image build ask GRUB's own checker."""
         script = re.sub(r"\bset (?=\w+=)", "", MENU).replace("($root)", "$root")
-        stubs = f"""root='{boot}'; prefix="$root/grub2"; lockdown={lockdown}; theme=; windows=; nizho_custom_listed=; default=saved; saved_entry=1; fallback=
+        stubs = f"""root='{boot}'; prefix="$root/grub2"; lockdown={lockdown}; theme=; windows=; nizho_custom_listed=; default={default}; nizho_next={note}; saved_entry=1; fallback=
             insmod() {{ :; }}; loadfont() {{ echo font; }}; terminal_output() {{ {str(graphics).lower()}; }}
             search() {{ {"windows=hd0,gpt1" if windows else "false"}; }}; chainloader() {{ echo "starts $root $1"; }}
-            menuentry() {{ echo "line $1"; }}
+            menuentry() {{ echo "line $1"; }}; save_env() {{ echo "saved $1=${{!1}}"; }}; blscfg() {{ sed -n "s/^title /line /p" "$1"; }}
             """
         ends = """
             echo "theme=${theme##*/} $timeout_style $timeout listed=$nizho_custom_listed"
@@ -206,6 +207,51 @@ class Files(unittest.TestCase):
                     f.write_text("x")
             self.assertEqual(self.grub(t), ribbon)
 
+    def test_basic_graphics_comes_below_the_versions_and_windows(self):
+        windows, theme_words, text_words = "line Windows Boot Manager", "line Nizho 1.0, basic graphics", "line Start with basic graphics (if the screen stays black)"
+        with tempfile.TemporaryDirectory() as t:
+            needed, copies = self.computer(t), Path(t) / "loader/entries/nizho-basic"
+            copies.mkdir()
+            for f, words in (("basic-graphics.conf", theme_words), ("basic-graphics-text.conf", text_words)):
+                (copies / f).write_text(words.replace("line", "title", 1) + "\nlinux /k\n")
+            self.assertEqual(self.grub(t), [windows, theme_words, "theme=theme-5.txt menu 5 listed=1", self.STARTS])
+            self.assertEqual(self.grub(t, windows=False), [theme_words, "theme=theme-4.txt menu 5 listed=1", self.STARTS])
+            self.assertEqual(self.grub(t, graphics=False), [windows, text_words, "theme= menu 5 listed=1", self.STARTS])
+            needed[0].write_text("")
+            self.assertEqual(self.grub(t), [windows, text_words, "theme= menu 5 listed=1", self.STARTS])
+            needed[0].write_text("x")
+            # Going back by itself starts the second line, whatever that is: it must never be this one.
+            back = self.STARTS.replace("saved ", "1 ", 1)
+            self.assertEqual(self.grub(t, windows=False, default="1")[0], theme_words, "two versions: it is the third line")
+            (Path(t) / "loader/entries/ostree-1.conf").unlink()
+            self.assertEqual(self.grub(t, windows=False), [theme_words, "theme=theme-3.txt menu 5 listed=1", self.STARTS])
+            self.assertEqual(self.grub(t, windows=False, default="1"), ["theme=theme-2.txt menu 5 listed=1", back])
+            self.assertEqual(self.grub(t, default="1"), [windows, theme_words, "theme=theme-4.txt menu 5 listed=1", back])
+            # Damaged notes (grubenv): GRUB knows no default and takes the first line.
+            self.assertEqual(self.grub(t, windows=False, default="")[-1], self.STARTS.replace("saved ", " ", 1))
+            # Emptied by a power cut, or gone because ostree has written the entries again: no line, no error.
+            for gone in (lambda: (copies / "basic-graphics.conf").write_text(""), lambda: shutil.rmtree(copies)):
+                gone()
+                self.assertEqual(self.grub(t, windows=False), ["theme=theme-2.txt menu 5 listed=1", self.STARTS])
+
+    def test_a_note_starts_basic_graphics_once_and_never_against_greenboot(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.computer(t)
+            copies = Path(t) / "loader/entries/nizho-basic"
+            copies.mkdir()
+            for f in ("basic-graphics", "basic-graphics-text"):
+                (copies / f"{f}.conf").write_text("title x\nlinux /k\n")
+            def start(**how):
+                out = self.grub(t, windows=False, **how)
+                return out[-1].split()[0], "saved nizho_next=" in out
+            self.assertEqual(start(note="basic"), ("default=basic-graphics", True))
+            self.assertEqual(start(note="basic", graphics=False), ("default=basic-graphics-text", True))
+            self.assertEqual(start(), ("default=saved", False), "no note: nothing is written")
+            self.assertEqual(start(note="basic", default="1"), ("default=1", True), "greenboot goes back: the note is only taken away")
+            self.assertEqual(start(note="other"), ("default=saved", True))
+            shutil.rmtree(copies)
+            self.assertEqual(start(note="basic"), ("default=saved", True), "no such line: a normal start, and no note left")
+
     def test_windows_is_shown_and_starts_only_when_it_is_there(self):
         with tempfile.TemporaryDirectory() as t:
             self.computer(t)
@@ -217,10 +263,14 @@ class Files(unittest.TestCase):
     def test_the_block_does_not_choose_what_starts(self):
         # greenboot's counter, the saved entry and the order belong to the other blocks of grub.cfg.
         self.assertEqual(set(re.findall(r"\bset (\w+)=", MENU)), {"timeout_style", "timeout", "theme", "gfxmode", "gfxpayload", "nizho_dir",
-                                                                   "nizho_whole", "nizho_lines", "nizho_custom_listed"})
+                                                                   "nizho_whole", "nizho_lines", "nizho_custom_listed", "nizho_basic", "nizho_id", "nizho_once", "nizho_next", "default"})
         code = [line.strip() for line in MENU.splitlines() if line.strip() and not line.strip().startswith("#")]
         words = {part.split()[0] for line in code for part in re.sub(r"(^| )(if|then|do) ", " ; ", line).split(";") if part.split()}
-        self.assertEqual(words, {"set", "[", "then", "fi", "for", "do", "done", "insmod", "loadfont", "terminal_output", "source"})
+        self.assertEqual(words, {"set", "[", "then", "fi", "for", "do", "done", "insmod", "loadfont", "terminal_output", "source", "blscfg", "save_env"})
+        self.assertEqual(re.findall(r"(?m)^ *(blscfg .*)", MENU), ['blscfg "$nizho_basic/$nizho_id.conf"'], "the versions are listed by 10_blscfg.cfg")
+        # One exception: the person asked for one start with basic graphics (system/nizho-picture-guard).
+        self.assertEqual(re.findall(r".*\bset default=.*", MENU), ['    if [ "$default" != "1" ]; then set default="$nizho_id"; fi'])
+        self.assertEqual(re.findall(r"\bsave_env .*", MENU), ["save_env nizho_next"])
 
     def test_a_damaged_file_is_seen_and_written_again(self):
         # The block cannot tell a damaged file from a good one. In the VM (25 December) GRUB showed its plain menu with damaged
@@ -272,7 +322,7 @@ class Files(unittest.TestCase):
     def test_the_words_say_no_more_than_is_true(self):
         for name, say in theme.LINES.values():
             self.assertNotRegex(f"{name} {say}", r"(?i)secure|protected|safe|100 ?%|cannot|never")
-        self.assertEqual({c for c, (_, say) in theme.LINES.items() if "Your files stay." in say}, {c for c in theme.LINES if c.startswith("nizho-")})
+        self.assertEqual({c for c, (_, say) in theme.LINES.items() if "Your files stay." in say}, {c for c in theme.LINES if c.startswith("nizho-")} - {"nizho-basic"})
 
     def test_every_icon_and_its_licence_are_in_the_folder(self):
         for name in theme.ICONS.values():
