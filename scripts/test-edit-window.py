@@ -45,6 +45,7 @@ class EditWindowTest(unittest.TestCase):
         # No window here talks to the person's own desktop.
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", QT_QPA_PLATFORM="offscreen",
                         QT_FORCE_STDERR_LOGGING="1", NIZHO_CONVERT_QUIET="1", XDG_CONFIG_HOME=str(self.dir / "config"),
+                        HOME=str(self.dir / "config"),         # so the colours are Nizho's, not those of this computer
                         XDG_RUNTIME_DIR=str(self.dir), DBUS_SESSION_BUS_ADDRESS=f"unix:path={self.dir}/no-bus")
 
     def tearDown(self):
@@ -121,6 +122,178 @@ class EditWindowTest(unittest.TestCase):
                 with Image.open(self.dir / "config" / "last.png") as im:
                     panel = im.convert("RGB").getpixel((3, im.height - 3))
                 self.assertEqual(panel, {"light": (0xFF, 0xFF, 0xFF), "dark": (0x23, 0x27, 0x2E)}[then])
+
+    # What each tool counts as work, and the untouched window.
+    STROKE = "p 150 300;m 250 320;m 350 300;m 450 320;r 450 320"
+    BOX = "p 200 250;m 300 300;m 360 340;r 360 340"
+    WORK = {"crop": "p 112 590;r 112 590", "redact": BOX, "annotate": STROKE, "background": "p 34 573;r 34 573",
+            "trim": "p 60 250;m 90 250;m 200 250;r 200 250", "split": "p 200 250;r 200 250",
+            "bleep": "p 200 250;m 260 250;m 320 250;r 320 250"}
+    LEAVE = {"Escape": "k esc", "the window's X": "close", "Cancel": "p 547 688;r 547 688"}
+
+    def after(self, tool, path, events):
+        """The window after these events: "closed", "asks" (the question is there) or "open"."""
+        from PIL import Image
+        shot = self.dir / "config" / "last.png"
+        shot.unlink(missing_ok=True)
+        self.run_window(tool, path, events)
+        if not shot.exists():
+            return "closed"
+        with Image.open(shot) as im:                                       # the question dims what is behind it
+            return "open" if im.convert("RGB").getpixel((3, im.height - 3)) == (0x23, 0x27, 0x2E) else "asks"
+
+    def files(self):
+        return sorted(p.name for p in self.dir.iterdir() if p.is_file())
+
+    def test_an_untouched_window_closes_without_a_question(self):
+        for tool in self.WORK:
+            src = self.sound() if tool in ("trim", "split", "bleep") else self.picture()
+            for way, events in list(self.LEAVE.items())[:2]:
+                with self.subTest(tool=tool, way=way):
+                    self.assertEqual(self.after(tool, src, events), "closed")
+            src.unlink()
+
+    def test_work_is_not_thrown_away_without_a_question(self):
+        for tool, work in self.WORK.items():
+            src = self.sound() if tool in ("trim", "split", "bleep") else self.picture()
+            with self.subTest(tool=tool):
+                self.assertEqual(self.after(tool, src, work), "open")
+                for way in ("k esc", "close"):
+                    self.assertEqual(self.after(tool, src, f"{work};{way}"), "asks", way)
+            src.unlink()
+        self.assertEqual(self.after("annotate", self.picture(), f"{self.STROKE};{self.LEAVE['Cancel']}"), "asks")
+        self.assertEqual(self.files(), ["photo.png"])
+
+    def test_the_question_and_its_answers(self):
+        src, work = self.picture(), self.STROKE
+        keep, drop = "p 648 395;r 648 395", "p 497 395;r 497 395"
+        for name, answer, then in (("Escape twice", "k esc", "open"), ("Enter is on Keep editing", "k enter", "open"),
+                                   ("Keep editing", keep, "open"), ("the X again", "close", "asks"),
+                                   ("a click beside it", "p 200 200;r 200 200", "asks"), ("undo reaches nothing", "k undo", "asks"),
+                                   ("Close without saving", drop, "closed")):
+            with self.subTest(answer=name):
+                self.assertEqual(self.after("annotate", src, f"{work};k esc;{answer}"), then)
+        time.sleep(1)
+        self.assertEqual(self.files(), ["photo.png"])
+        # After "keep editing" the work is there, and saving closes the window without a question.
+        self.assertEqual(self.after("annotate", src, f"{work};k esc;k esc;k enter"), "closed")
+        self.wait_for("(annotated)")
+
+    def test_work_taken_back_needs_no_question(self):
+        src = self.picture()
+        self.assertEqual(self.after("annotate", src, f"{self.STROKE};k undo;k esc"), "closed")
+        self.assertEqual(self.after("redact", src, f"{self.BOX};k undo;close"), "closed")
+        self.assertEqual(self.after("crop", src, "p 112 590;r 112 590;p 465 590;r 465 590;k esc"), "closed")   # 1:1, then Reset
+
+    def test_escape_in_the_middle_of_a_drag_keeps_what_was_dragged(self):
+        for tool, drag in (("annotate", "p 150 300;m 250 320;m 350 300"), ("redact", "p 200 250;m 300 300;m 360 340"),
+                           ("bleep", "p 200 250;m 260 250;m 320 250"), ("crop", "p 45 110;m 100 150;m 150 200")):
+            src = self.sound() if tool == "bleep" else self.picture()
+            with self.subTest(tool=tool):
+                self.assertEqual(self.after(tool, src, f"{drag};k esc"), "asks")
+                self.assertEqual(self.after(tool, src, f"{drag};close"), "asks")
+                again = f"{drag};k esc;k esc;r 350 300;m 500 400;m 520 420"
+                self.assertEqual(self.after(tool, src, again), "open")
+                if tool in ("annotate", "redact"):       # one piece of work: one undo takes it back
+                    self.assertEqual(self.after(tool, src, f"{again};k undo;k esc"), "closed")
+            src.unlink()
+
+    def test_escape_leaves_the_words_and_not_the_window(self):
+        src = self.picture()
+        text = "p 475 576;r 475 576;p 200 300;r 200 300;t hello"
+        self.assertEqual(self.after("annotate", src, f"{text};k esc"), "open")
+        self.assertEqual(self.after("annotate", src, f"{text};k esc;k esc"), "closed")     # the words were given up
+        self.assertEqual(self.after("annotate", src, f"{text};close"), "asks")             # these were not
+
+    def test_a_save_that_cannot_start_keeps_the_window_and_the_work(self):
+        src = self.picture()
+        real = self.bin / "nizho-convert"
+        real.unlink()
+        real.write_text(f"#!/bin/sh\n[ \"$1\" != --details ] || rm \"$0\"\nexec '{CONVERT}' \"$@\"\n")
+        real.chmod(0o755)
+        self.env["PATH"] = f"{self.bin}:/usr/bin:/bin"
+        env = dict(self.env, NIZHO_EDIT_EVENTS="m 1 1;" * 60 + self.STROKE + ";k enter;close",
+                   NIZHO_EDIT_SCREENSHOT=str(self.dir / "config" / "last.png"))
+        if shutil.which("nizho-convert", path="/usr/bin:/bin"):
+            self.skipTest("this computer has a nizho-convert of its own")
+        done = subprocess.run([EDIT, "annotate", str(src)], env=env, capture_output=True, text=True, timeout=120)
+        self.assertIn("could not start nizho-convert", done.stderr)
+        self.assertTrue((self.dir / "config" / "last.png").exists(), "the window closed and took the drawing with it")
+
+    # ---- the accent
+    LOOKS = {"dark": ("23,25,29", (0x23, 0x27, 0x2E)), "light": ("246,247,249", (0xFF, 0xFF, 0xFF))}
+
+    def choose(self, look, accent=None, selection=None):
+        config = self.dir / "config" / ".config"
+        config.mkdir(exist_ok=True)
+        (config / "new").write_text((f"[General]\nAccentColor={accent}\n" if accent else "")
+                                    + (f"[Colors:Selection]\nBackgroundNormal={selection}\n" if selection else "")
+                                    + f"[Colors:Window]\nBackgroundNormal={self.LOOKS[look][0]}\n")
+        os.replace(config / "new", config / "kdeglobals")
+
+    def shot(self):
+        from PIL import Image
+        with Image.open(self.dir / "config" / "last.png") as im:
+            return im.convert("RGB")
+
+    PEN = (22, 566)     # on the chosen tool's button, beside its words
+
+    @staticmethod
+    def contrast(one, two):
+        def light(c):
+            return sum(w * (v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+                       for w, v in zip((0.2126, 0.7152, 0.0722), (x / 255 for x in c))) + 0.05
+        return max(light(one), light(two)) / min(light(one), light(two))
+
+    def words(self, im, area):
+        """How well the words in this area can be read: the best contrast of any point with the face they stand on."""
+        points = im.crop(area)
+        face = points.getpixel((0, 0))
+        return max(self.contrast(p, face) for _, p in points.getcolors(points.width * points.height))
+
+    def test_the_accent_is_followed_and_can_be_read(self):
+        listed = [l.split() for l in (ROOT / "nizho-shell/nizho-shell-common/accents.list").read_text().splitlines() if l and l[0] != "#"]
+        accents = {name: tuple(int(value[i:i + 2], 16) for i in (1, 3, 5)) for name, value in listed}
+        accents |= {"the Dot style's orange": (240, 90, 36), "yellow": (255, 235, 0), "navy": (10, 20, 90), "white": (255, 255, 255),
+                    "black": (0, 0, 0), "middle grey": (119, 119, 119)}
+        src = self.picture()
+        for look in self.LOOKS:
+            for name, rgb in accents.items():
+                with self.subTest(look=look, accent=name):
+                    self.choose(look, ",".join(map(str, rgb)))
+                    self.run_window("annotate", src, f"{self.STROKE};m 985 36")    # with the pointer on "Hide details"
+                    im = self.shot()
+                    pen = im.getpixel(self.PEN)
+                    if self.contrast(rgb, self.LOOKS[look][1]) >= 1.2:
+                        self.assertEqual(pen, rgb)
+                    else:      # hardly told from the panel, such as white on white: a deeper (or lighter) shade then
+                        self.assertGreaterEqual(self.contrast(pen, self.LOOKS[look][1]), 2.95)
+                    self.assertGreaterEqual(self.words(im, (56, 566, 84, 588)), 4.4)          # "Pen", on the accent
+                    self.assertGreaterEqual(self.words(im, (690, 566, 750, 588)), 4.4)        # "Clear all"
+                    self.assertGreaterEqual(self.words(im, (964, 26, 1036, 48)), 4.4)         # "Hide details"
+                    self.assertGreaterEqual(self.words(im, (798, 348, 936, 366)), 4.4)        # "Format, date and folder"
+                    edge = im.getpixel((50, 558))                                             # the button's edge
+                    self.assertGreaterEqual(self.contrast(edge, self.LOOKS[look][1]), 2.95)
+
+    def test_an_open_window_follows_the_accent(self):
+        src = self.picture()
+        self.choose("dark", "77,180,145")
+        later = threading.Timer(1.5, self.choose, ["dark", "84,151,217"])
+        later.start()
+        self.run_window("annotate", src, ";".join(["m 5 5"] * 90))
+        later.join()
+        self.assertEqual(self.shot().getpixel(self.PEN), (84, 151, 217))
+
+    def test_where_the_accent_comes_from(self):
+        src = self.picture()
+        for accent, selection, seen in ((None, None, (77, 180, 145)), (None, "84,151,217", (84, 151, 217)),
+                                        ("202,125,68", "84,151,217", (202, 125, 68)), ("#CA7D44", None, (202, 125, 68)),
+                                        ("banana", "84,151,217", (84, 151, 217)), ("a,b,c", None, (77, 180, 145)),
+                                        ("300,0,0", None, (77, 180, 145)), ("1,2", None, (77, 180, 145))):
+            with self.subTest(accent=accent, selection=selection):
+                self.choose("dark", accent, selection)
+                self.run_window("annotate", src, "m 1 1")
+                self.assertEqual(self.shot().getpixel(self.PEN), seen)
 
     def test_annotate_draws_and_saves_with_enter(self):
         from PIL import Image

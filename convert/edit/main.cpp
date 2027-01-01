@@ -26,6 +26,7 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QGuiApplication>
+#include <QHash>
 #include <QProcess>
 #include <QIcon>
 #include <QPainter>
@@ -101,8 +102,8 @@ class Edit : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool dark READ dark NOTIFY darkChanged)   // follows a switch while the window is open
-    Q_PROPERTY(QString tool MEMBER m_tool CONSTANT)
     Q_PROPERTY(QColor accent READ accent NOTIFY darkChanged)   // the same
+    Q_PROPERTY(QString tool MEMBER m_tool CONSTANT)
     Q_PROPERTY(QString fileName READ fileName CONSTANT)
     Q_PROPERTY(QString filePath MEMBER m_file CONSTANT)
     Q_PROPERTY(qreal duration READ duration CONSTANT)
@@ -342,7 +343,6 @@ public:
         return true;
     }
 
-    // The picture's size after its rotation tag is applied: the size the tools work in.
     // The accent chosen in Settings, as Nizho's other apps read it: AccentColor, else the colour scheme's selection
     // colour, else Nizho's green. A value that is no colour counts as missing.
     QColor accent() const
@@ -364,10 +364,11 @@ public:
         return QColor(0x4D, 0xB4, 0x91);
     }
 
+    // The picture's size after its rotation tag is applied: the size the tools work in.
     Q_INVOKABLE QSize imageSize() const { return m_picture.original; }
 
-    // Hand the choice to nizho-convert and close. args are plain strings, never a shell line.
-    Q_INVOKABLE void apply(const QStringList &args)
+    // Hand the choice to nizho-convert and close; false when that did not work. args are plain strings, never a shell line.
+    Q_INVOKABLE bool apply(const QStringList &args)
     {
         const QString command = m_tool == QLatin1String("split") ? QStringLiteral("split-media") : m_tool;
         QStringList pass = args;
@@ -379,16 +380,17 @@ public:
             f.setAutoRemove(false);
             if (!f.open() || f.write(args.first().toUtf8()) < 0) {
                 qCritical("nizho-edit: could not save the drawing for nizho-convert");
-                return;
+                return false;
             }
             pass = {QLatin1Char('@') + f.fileName()};
         }
         if (!QProcess::startDetached(QStringLiteral("nizho-convert"),
                                      QStringList{QStringLiteral("--as-seen"), m_seen, command, m_file} + pass)) {
             qCritical("nizho-edit: could not start nizho-convert");
-            return;   // keep the window, so the work is not lost
+            return false;   // keep the window, so the work is not lost
         }
         QGuiApplication::quit();
+        return true;
     }
 };
 
@@ -468,18 +470,24 @@ int main(int argc, char **argv)
 
     // For testing without a screen. NIZHO_EDIT_EVENTS replays mouse events as
     // "p X Y" (press), "m X Y" (move), "r X Y" (release), ";"-separated, in window
-    // coordinates, and keys as "t TEXT" (types it) and "k enter". NIZHO_EDIT_SCREENSHOT
-    // then saves the window and quits.
+    // coordinates, and keys as "t TEXT" (types it), "k enter", "k tab", "k esc" and "k undo"; "close" is the
+    // window's own X. NIZHO_EDIT_SCREENSHOT then saves the window and quits.
     const QStringList events = qEnvironmentVariable("NIZHO_EDIT_EVENTS").split(';', Qt::SkipEmptyParts);
     if (!events.isEmpty())
         window->requestActivate();   // keyboard shortcuts only reach the active window, also without a screen
     int delay = 500;
     for (const QString &e : events) {
         const QString line = e.trimmed();
-        if (line == QLatin1String("k tab")) {
-            QTimer::singleShot(delay += 40, [window] {
-                QKeyEvent down(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
-                QKeyEvent up(QEvent::KeyRelease, Qt::Key_Tab, Qt::NoModifier);
+        if (line == QLatin1String("close")) {
+            QTimer::singleShot(delay += 40, window, &QWindow::close);
+            continue;
+        }
+        static const QHash<QString, QKeyCombination> named{{QStringLiteral("k tab"), Qt::Key_Tab}, {QStringLiteral("k esc"), Qt::Key_Escape},
+                                                           {QStringLiteral("k undo"), Qt::CTRL | Qt::Key_Z}};
+        if (named.contains(line)) {
+            QTimer::singleShot(delay += 40, [window, key = named.value(line)] {
+                QKeyEvent down(QEvent::KeyPress, key.key(), key.keyboardModifiers());
+                QKeyEvent up(QEvent::KeyRelease, key.key(), key.keyboardModifiers());
                 QCoreApplication::sendEvent(window, &down);
                 QCoreApplication::sendEvent(window, &up);
             });
@@ -542,7 +550,7 @@ int main(int argc, char **argv)
     if (!shot.isEmpty())
         QTimer::singleShot(delay + 700, [window, shot] {
             window->grabWindow().save(shot);
-            QGuiApplication::quit();
+            QCoreApplication::exit();   // quit() would ask the window first, and that may ask the person
         });
     return app.exec();
 }

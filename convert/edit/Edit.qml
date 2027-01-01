@@ -242,34 +242,107 @@ Window {
         return trimOk
     }
     function apply() {
-        if (!canApply) return
+        if (!canApply || leaving) return
+        leaving = true          // the window may close now; it stays open when nizho-convert could not be started
+        leaving = start()
+    }
+    function start() {
         if (edit.tool === "crop") {
-            edit.apply([cropX, cropY, cropW, cropH].map(v => String(Math.round(v))))
+            return edit.apply([cropX, cropY, cropW, cropH].map(v => String(Math.round(v))))
         } else if (edit.tool === "redact") {
             const a = edit.isVideo && !rWhole ? ["--between", rFromField.text.trim(), rToField.text.trim()] : []
             for (let i = 0; i < boxes.count; i++) {
                 const b = boxes.get(i)
                 a.push(String(Math.round(b.bx)), String(Math.round(b.by)), String(Math.round(b.bw)), String(Math.round(b.bh)))
             }
-            edit.apply(a)
+            return edit.apply(a)
         } else if (edit.tool === "annotate") {
             const r = v => Math.round(v * 10) / 10
-            edit.apply([JSON.stringify(shapes.map(sh => Object.assign({}, sh, { p: sh.p.map(r) })))])
+            return edit.apply([JSON.stringify(shapes.map(sh => Object.assign({}, sh, { p: sh.p.map(r) })))])
         } else if (edit.tool === "background") {
-            edit.apply([swatches[swatch], String(Math.round(padding))])
+            return edit.apply([swatches[swatch], String(Math.round(padding))])
         } else if (edit.tool === "split") {
-            edit.apply([splitField.text.trim()])
+            return edit.apply([splitField.text.trim()])
         } else if (edit.tool === "bleep") {
             const a = []
             for (let i = 0; i < parts.count; i++) a.push(parts.get(i).a.toFixed(3), parts.get(i).b.toFixed(3))
-            edit.apply(a)
+            return edit.apply(a)
         } else {
-            edit.apply([startField.text.trim(), endField.text.trim()])
+            return edit.apply([startField.text.trim(), endField.text.trim()])
         }
     }
 
+    // ---- leaving: asked about only when there is work that would be lost
+    readonly property bool changed: {
+        if (edit.tool === "crop") return Math.round(cropW) < imgSize.width || Math.round(cropH) < imgSize.height
+        if (edit.tool === "redact") return boxes.count > 0
+        if (edit.tool === "annotate") return shapes.length > 0 || (words.visible && words.text.trim().length > 0)
+        if (edit.tool === "background") return swatch !== 5 || Math.round(padding) !== 60
+        if (edit.tool === "split") return splitField.text !== splitField.first
+        if (edit.tool === "bleep") return parts.count > 0
+        return startField.text !== startField.first || endField.text !== endField.first
+    }
+    property bool leaving: false
+    // A box, stroke or part still being dragged counts as made.
+    function settle() { boxMouse.finish(); penMouse.finish(); barMouse.finish() }
+    // Escape and Cancel. The window's own X comes through onClosing, like every other way to close it.
+    function leave() {
+        settle()
+        if (changed) { ask.open(); return }
+        leaving = true
+        Qt.quit()
+    }
+    onClosing: (close) => {
+        if (leaving) return
+        settle()
+        if (!changed) return
+        close.accepted = false
+        ask.open()
+    }
+    Popup {
+        id: ask
+        objectName: "ask"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 400
+        padding: 24
+        modal: true               // nothing behind it takes a key or a click
+        focus: true
+        closePolicy: Popup.CloseOnEscape   // Escape here keeps the window
+        onOpened: keepBtn.forceActiveFocus()
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, win.dark ? 0.55 : 0.35) }
+        background: Rectangle { radius: 10; color: win.panel; border.color: win.edge }
+        contentItem: Column {
+            spacing: 8
+            Accessible.role: Accessible.Dialog
+            Accessible.name: askTitle.text
+            Accessible.description: askText.text
+            Text { textFormat: Text.PlainText
+                id: askTitle
+                width: parent.width; wrapMode: Text.WordWrap
+                text: "Close without saving?"
+                color: win.ink; font.pixelSize: 17; font.weight: Font.DemiBold
+            }
+            Text { textFormat: Text.PlainText
+                id: askText
+                width: parent.width; wrapMode: Text.WordWrap
+                text: ({ crop: "Your crop", annotate: "Your drawing", background: "Your background", split: "Your cut",
+                         redact: boxes.count + (boxes.count === 1 ? " box" : " boxes"),
+                         bleep: parts.count + (parts.count === 1 ? " part" : " parts"), trim: "Your trim" })[edit.tool]
+                      + " will be lost. The original is not changed."
+                color: win.muted; font.pixelSize: 13
+            }
+            Item { width: 1; height: 8 }
+            Row {
+                anchors.right: parent.right
+                spacing: 10
+                Btn { text: "Close without saving"; onClicked: { win.leaving = true; Qt.quit() } }
+                Btn { id: keepBtn; text: "Keep editing"; primary: true; onClicked: ask.close() }
+            }
+        }
+    }
 
-    Shortcut { sequence: "Escape"; onActivated: Qt.quit() }
+    Shortcut { sequence: "Escape"; autoRepeat: false; onActivated: win.leave() }
     Shortcut { sequence: "Ctrl+I"; enabled: !words.visible; onActivated: edit.inspectorOpen = !edit.inspectorOpen }
     // Enter applies, except while typing a time or a text (there it adds the part or the words).
     Shortcut {
@@ -930,17 +1003,20 @@ Window {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.CrossCursor
+                id: boxMouse
                 property real sx: 0
                 property real sy: 0
                 function clampX(v) { return Math.max(0, Math.min(win.imgSize.width, stage.px(v))) }
                 function clampY(v) { return Math.max(0, Math.min(win.imgSize.height, stage.py(v))) }
                 onPressed: (m) => { sx = clampX(m.x); sy = clampY(m.y); win.drawing = { x: sx, y: sy, w: 0, h: 0 } }
                 onPositionChanged: (m) => {
-                    if (!pressed) return
+                    if (!pressed || !win.drawing) return
                     const ex = clampX(m.x), ey = clampY(m.y)
                     win.drawing = { x: Math.min(sx, ex), y: Math.min(sy, ey), w: Math.abs(ex - sx), h: Math.abs(ey - sy) }
                 }
-                onReleased: {
+                onReleased: finish()
+                onCanceled: finish()
+                function finish() {
                     const d = win.drawing
                     win.drawing = null
                     if (d && d.w >= 4 && d.h >= 4) boxes.append({ bx: d.x, by: d.y, bw: d.w, bh: d.h })
@@ -1054,6 +1130,8 @@ Window {
                     text = ""; visible = false
                 }
                 onAccepted: finish(true)
+                // Escape leaves the words, not the window.
+                Keys.onShortcutOverride: (ev) => { if (visible && ev.key === Qt.Key_Escape) ev.accepted = true }
                 Keys.onEscapePressed: finish(false)
                 onActiveFocusChanged: if (!activeFocus && visible) finish(true)
             }
@@ -1061,6 +1139,7 @@ Window {
                 anchors.fill: parent
                 enabled: !words.visible
                 cursorShape: win.pen === "text" ? Qt.IBeamCursor : Qt.CrossCursor
+                id: penMouse
                 property real sx: 0
                 property real sy: 0
                 function cx(v) { return Math.max(0, Math.min(win.imgSize.width, stage.px(v))) }
@@ -1087,7 +1166,9 @@ Window {
                         win.draft = Object.assign({}, d, { p: [Math.min(sx, ex), Math.min(sy, ey), Math.abs(ex - sx), Math.abs(ey - sy)] })
                     }
                 }
-                onReleased: {
+                onReleased: finish()
+                onCanceled: finish()
+                function finish() {
                     const d = win.draft
                     win.draft = null
                     if (!d) return
@@ -1324,6 +1405,7 @@ Window {
                     enabled: bar.live
                     hoverEnabled: true
                     cursorShape: edit.tool === "trim" ? Qt.SizeHorCursor : Qt.CrossCursor
+                    id: barMouse
                     property int grip: -1    // trim: 0 the start, 1 the end
                     onPressed: (m) => {
                         bar.byMouse = true
@@ -1345,7 +1427,9 @@ Window {
                         else if (edit.tool === "split") splitField.text = win.clock(t)
                         else if (edit.tool === "bleep") drawingPart.b = t
                     }
-                    onReleased: {
+                    onReleased: finish()
+                    onCanceled: finish()
+                    function finish() {
                         if (edit.tool === "bleep" && drawingPart.visible) {
                             const a = Math.min(drawingPart.a, drawingPart.b), b = Math.max(drawingPart.a, drawingPart.b)
                             drawingPart.visible = false
@@ -1528,13 +1612,15 @@ Window {
             Text { textFormat: Text.PlainText; text: "From"; color: win.muted; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
             TimeField {
                 id: startField
-                text: "0:00"
+                readonly property string first: "0:00"
+                text: first
                 Accessible.name: "Start time"
             }
             Text { textFormat: Text.PlainText; text: "to"; color: win.muted; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
             TimeField {
                 id: endField
-                text: win.total > 0 ? win.clock(win.total) : ""
+                readonly property string first: win.total > 0 ? win.clock(win.total) : ""
+                text: first
                 Accessible.name: "End time"
             }
         }
@@ -1648,7 +1734,8 @@ Window {
             anchors { left: parent.left; top: parent.top; margins: 16 }
             spacing: 14
             Text { textFormat: Text.PlainText; text: "Cut at"; color: win.muted; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
-            TimeField { id: splitField; text: win.total > 0 ? win.clock(win.total / 2) : ""; Accessible.name: "Cut at" }
+            TimeField { id: splitField; readonly property string first: win.total > 0 ? win.clock(win.total / 2) : ""; text: first
+                        Accessible.name: "Cut at" }
         }
         Text { textFormat: Text.PlainText;
             visible: edit.tool === "split"
@@ -1727,7 +1814,7 @@ Window {
         Row {
             anchors { right: parent.right; bottom: parent.bottom; rightMargin: 16; bottomMargin: 14 }
             spacing: 10
-            Btn { text: "Cancel"; onClicked: Qt.quit() }
+            Btn { text: "Cancel"; onClicked: win.leave() }
             Btn {
                 text: ({ crop: "Save cropped copy", redact: "Save blacked-out copy", annotate: "Save annotated copy",
                          background: "Save with background", trim: "Save trimmed copy", split: "Save both parts",
