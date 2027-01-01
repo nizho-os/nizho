@@ -155,6 +155,8 @@ The app in front gets a larger share of the processor and disk when apps compete
 
 Battery saver (on battery at 20 % or less, or switched on in Settings › Battery) limits each background app to half of one processor. Not limited: the app in front, terminals, and an app that is in a video call or uses the microphone, the camera or the screen, as the privacy indicator reports it. When the indicator cannot say which app that is (most sound goes through a layer that gives only a name the app chose), no app is limited while it lasts. During a call this holds until the call ends, two minutes after camera, screen and microphone are free. Tested with unit tests only (the rules, the reading of the indicator's list, which programs run in an app's group); not yet tested in a VM or with a real call.
 
+The switch in Settings is On only while the saver runs. If the power saver profile cannot be turned on, the switch goes back to Off and the row says so; on low battery the apps are limited without it. Choosing another power profile turns the saver off. When it turns off, the power profile from before comes back. `journalctl --user -u nizho-priority` has a line for each time it turned on or off and for each refusal. Until 30 December 2026 the switch did nothing: Settings sent its value in a form the service refuses. `scripts/test-battery-saver-live.py` clicks the real switch, with Fedora's own `tuned-ppd` and stand-ins for tuned, UPower and the files under `/sys`; not yet seen on a laptop, and no saving was measured.
+
 ## Results
 
 ### 7 December 2026: 2 GB clean-up, in a VM

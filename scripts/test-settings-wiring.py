@@ -272,6 +272,7 @@ class Bus(unittest.TestCase):
     def test_the_calls_written_out_by_name_reach_a_member(self):
         for file, interface, member, kind, count in (
             ("main.rs", "org.nizho.Priority", "BatterySaver", "write", 0), ("main.rs", "org.nizho.Priority", "Active", "read", 0),
+            ("main.rs", "org.nizho.Priority", "BatterySaverNote", "read", 0),
             ("screen_rate.rs", "org.nizho.Priority", "ScreenRate", "method", 0), ("screen_rate.rs", "org.nizho.Priority", "SetScreenRate", "method", 1),
             ("screen_saver.rs", "org.nizho.Priority", "ScreenSaver", "write", 0), ("screen_saver.rs", "org.nizho.Priority", "ScreenSaverMinutes", "write", 0),
             ("meeting.rs", "org.nizho.Meeting1", "DoNotDisturb", "read", 0), ("meeting.rs", "org.nizho.Meeting1", "ScreenHold", "read", 0),
