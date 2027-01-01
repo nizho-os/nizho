@@ -53,6 +53,35 @@ files rather than predictable shared paths. This prevents another ordinary
 account from preplacing or rewriting the script. Applications sharing the same
 user account are not isolated from each other by this mechanism.
 
+## Lock screen
+
+After five wrong passwords in a row the lock screen waits before it asks again: 30 seconds,
+then 1, 2 and 5 minutes after each further wrong one, and never longer. The right password
+sets the count back. An empty Enter, a question that sleep or Escape called off, and a wrong
+finger are not counted.
+
+A small PAM module counts and waits (`desktop/lockscreen/pam_nizho_lock_wait.c`). It is only
+in the PAM service `kde`, which Plasma's lock screen asks. The wait comes before the question
+for the password, and the count is in a file in the person's runtime folder
+(`$XDG_RUNTIME_DIR/nizho-lock-wait`). So the wait goes on when the lock screen's program ends
+and starts again. Its clock goes on during sleep and cannot be set. The module never refuses a
+password: if its file is missing, damaged or cannot be written, for example because the runtime
+folder is full, there is no wait or one of five minutes at most.
+
+What it does not stop:
+
+- Tries in other places. A text console (Ctrl+Alt+F3) and the sign-in screen, which Switch
+  User opens, ask other PAM services. There is only the short pause after a wrong password.
+- A program that already runs as the person. It can change or remove the count.
+- A restart. The count is gone after it, and also when the person has signed out everywhere.
+  The next password is then asked for by the disk or the sign-in screen.
+- Patience. At one try every 5 minutes, a password that is easy to guess can still be guessed.
+
+If a new version of Plasma does not fit, KDE's own lock screen is used, without this wait.
+Settings > General > "Not in this version" says so. Tested with the lock screen of Plasma
+6.8.4 on a hidden screen and with libpam, both with a stand-in for the password check. Not yet
+tested in an image or on hardware.
+
 ## Phone Transfer
 
 Sending a file opens one TCP port on the network in use. A root helper

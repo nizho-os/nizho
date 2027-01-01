@@ -408,6 +408,15 @@ exactly that: we haven't tried it.
   so the white clock stays readable. A picture you chose stays when you change the
   look or the wallpaper. The login screen keeps its own picture. Not yet tested in
   an image.
+- **A wait after wrong passwords.** After five wrong passwords in a row the lock screen
+  waits 30 seconds before it takes the next one. After each further wrong one it waits
+  1 minute, then 2, then 5. It is never longer than that, and the right password starts
+  the count again. An empty Enter and a wrong finger do not count. Sleep, Switch User and
+  the fingerprint reader work during the wait. It is only on the lock screen: sign-in,
+  administrator passwords and the disk password are as before. What it does not stop is in
+  the [threat model](THREAT-MODEL.md#lock-screen). Tested with Plasma 6.8.4's lock screen on
+  a hidden screen, with stand-ins for the password check and the fingerprint reader. Not
+  yet tested in an image or on hardware.
 - **The Ribbon opens after a start.** On the first desktop after the computer
   starts, the Ribbon (or Emerald Waves) rises strand by strand into the full wallpaper. It does not
   play after a lock or sleep, with your own wallpaper, or with Reduce motion on,
