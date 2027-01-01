@@ -126,6 +126,7 @@ says why.
 A source that an installed package came from stays in the container, also after you remove the package, and `dnf upgrade`
 asks it too. It can't replace a package that Fedora's own sources have. The other sources are taken out again.
 
+`sudo rpm --import KEY` prints one line and does nothing. `command sudo rpm --import KEY` runs the real command.
 A `.rpm` file, from an address or from your folders, is installed without a check of its signature. A line says so.
 
 `apt`, `apt-get`, `pacman` and `yay` are not on Nizho. Typed in the same shell, also after `sudo`, each prints one line

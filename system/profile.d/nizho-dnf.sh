@@ -9,6 +9,8 @@
 # ends with 127, as a command that is not found does. Nothing is run or translated. A real command, function or alias of
 # that name is used instead. A package can have another name in Fedora, so the line says "Try".
 #
+# `sudo rpm --import KEY` prints one line and does nothing: see below.
+#
 # Not touched: scripts, bash -c, non-interactive shells, other shells, programs that call /usr/bin/dnf
 # themselves, and root. sudo options are not parsed: `sudo -E dnf install x` goes to the real sudo.
 #
@@ -79,6 +81,15 @@ function sudo {
         dnf | dnf5 | yum)
             shift
             nizho-dev dnf "$@"
+            ;;
+        rpm)
+            # rpm can't keep a key in the read-only system, and its error would end a line of commands joined with &&.
+            # Only a plain "--import KEY...": with another option, such as --root, it is meant for something else.
+            if [ "${2:-}" = --import ] && [ $# -gt 2 ] && [[ " ${*:3}" != *" -"* ]]; then
+                echo "Nothing was imported: dnf gets the key that the package source names." >&2
+            else
+                command sudo "$@"
+            fi
             ;;
         apt | apt-get | pacman | yay)
             # Only while the function above is the one in use, and there is no real command for sudo to run.

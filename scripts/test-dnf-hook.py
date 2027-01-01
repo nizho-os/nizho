@@ -69,6 +69,34 @@ class HookTest(unittest.TestCase):
         self.bash("sudo ls /root; sudo")
         self.assertEqual(self.calls(), ["sudo ls /root", "sudo "])
 
+    # What a maker's website tells the person to type for Fedora
+
+    def test_a_line_with_several_commands(self):
+        line = "sudo tee /etc/yum.repos.d/x.repo && sudo dnf install x"
+        self.assertEqual(self.bash(line).returncode, 0)
+        self.assertEqual(self.calls(), ["sudo tee /etc/yum.repos.d/x.repo", "nizho-dev dnf install x"])
+        self.log.write_text("")
+        self.assertEqual(self.bash(line, FAKE_EXIT="1").returncode, 1)
+        self.assertEqual(self.calls(), ["sudo tee /etc/yum.repos.d/x.repo"])
+
+    def test_the_line_goes_on_after_the_key(self):
+        # rpm can't write to the read-only system; ending with its error would stop the rest of the line.
+        result = self.bash("sudo rpm --import https://x.org/key.asc && sudo dnf install -y https://x.org/x.rpm")
+        self.assertEqual(self.calls(), ["nizho-dev dnf install -y https://x.org/x.rpm"])
+        self.assertIn("Nothing was imported: dnf gets the key that the package source names.\n", result.stderr)
+        self.log.write_text("")
+        self.bash("sudo rpm -qa; sudo rpm -i x.rpm; sudo rpm")
+        self.assertEqual(self.calls(), ["sudo rpm -qa", "sudo rpm -i x.rpm", "sudo rpm"])
+
+    def test_only_a_plain_import_of_a_key_is_left_out(self):
+        for rest in ("--import key.asc --root /mnt", "--import --dbpath /x key.asc", "--import", "--import=key.asc", "-v --import key.asc"):
+            self.log.write_text("")
+            self.bash(f"sudo rpm {rest}")
+            self.assertEqual(self.calls(), [f"sudo rpm {rest}"])
+        self.log.write_text("")
+        self.assertEqual(self.bash("sudo rpm --import a.asc https://x.org/b.asc").returncode, 0)
+        self.assertEqual(self.calls(), [])
+
     def test_sudo_options_are_not_parsed(self):
         self.bash("sudo -E dnf install x")
         self.assertEqual(self.calls(), ["sudo -E dnf install x"])
