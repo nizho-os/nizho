@@ -1808,6 +1808,9 @@ fn wait_for_kdeconnect(running: bool) -> bool {
     false
 }
 
+/// The button's words when the step is one of the Updates app's own: nothing is checked or downloaded here.
+const OPEN_UPDATES: &str = "Open Updates";
+
 fn page_updates() -> gtk4::Widget {
     let b = page_box(
         "A new version of Nizho starts only when you restart, and the previous one is kept.",
@@ -1823,7 +1826,7 @@ fn page_updates() -> gtk4::Widget {
     let open_row = adw::ActionRow::new();
     open_row.set_title("Check, download, or go back");
     open_row.set_activatable(true);
-    // The next useful step, as the Updates app shows it. Only a restart happens from here.
+    // Only a restart happens from here; everything else is done in the Updates app.
     let next = gtk4::Button::new();
     next.add_css_class("suggested-action");
     next.set_valign(gtk4::Align::Center);
@@ -1883,12 +1886,14 @@ fn page_updates() -> gtk4::Widget {
     b.connect_map(move |_| {
         let read = nizho_update::status::read_published_timed();
         let step = read.as_ref().map_or(NextStep::Check, |r| next_step_with(&r.0, nizho_update::status::read_failed().as_ref(), nizho_update::status::read_left().as_ref(), false));
-        next.set_label(step.words());
+        next.set_label(if step == NextStep::Restart { step.words() } else { OPEN_UPDATES });
         let words = match step {
             // After "Previous version" in the start menu the other one is the newer one.
             NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.other_starts() && r.0.other_is_newer()) => "A newer version starts after a restart. You are asked first.",
             NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.other_starts()) => "The previous version starts after a restart. You are asked first.",
             NextStep::Restart => "A downloaded version starts after a restart. You are asked first.",
+            // An older one is named below.
+            NextStep::Download if read.as_ref().is_ok_and(|r| r.0.older.is_none()) => "An update can be downloaded.",
             NextStep::Download | NextStep::Check => "",
         };
         // An older version comes when an update was taken back: said here too, before what the row does.
@@ -3586,11 +3591,13 @@ mod sidebar_tests {
         let window = gtk4::Window::builder().default_width(876).default_height(620).build();
         window.present();
         for (json, want, record) in [(host(entry("1", "sha256:1"), &entry("2", "sha256:2")), "Restart now", "{}"),
-                             (host(offered.clone(), "null"), "Download update", "{}"),
+                             (host(offered.clone(), "null"), "Open Updates", "{}"),
                              // The one on offer is the one the person went back from: it is held back.
-                             (host(offered, "null"), "Check for updates", r#"{"left":{"digest":"sha256:2"}}"#),
-                             (host(entry("1", "sha256:1"), "null"), "Check for updates", "{}")] {
-            std::fs::write(&file, json).unwrap();
+                             (host(offered, "null"), "Open Updates", r#"{"left":{"digest":"sha256:2"}}"#),
+                             (host(entry("1", "sha256:1"), "null"), "Open Updates", "{}"),
+                             (String::new(), "Open Updates", "{}")] {
+            let (download, missing) = (json.contains("cachedUpdate") && record == "{}", json.is_empty());
+            if missing { std::fs::remove_file(&file).unwrap(); } else { std::fs::write(&file, json).unwrap(); }
             std::fs::write(dir.join("none"), record).unwrap();
             // The page reads the status again each time it is shown.
             window.set_child(None::<&gtk4::Widget>);
@@ -3612,7 +3619,11 @@ mod sidebar_tests {
                 .find(|r| r.title() == "Check, download, or go back").expect("row").clone();
             let subtitle = row.subtitle().unwrap().to_string();
             if want != "Restart now" {
-                assert_eq!(subtitle, "", "{want}: the button says it");
+                assert_eq!(subtitle, if download { "An update can be downloaded." } else { "" });
+                let shown: Vec<String> = all.iter().filter_map(|w| w.downcast_ref::<gtk4::Label>()).filter(|l| l.is_mapped()).map(|l| l.text().replace('\u{a0}', " ")).collect();
+                assert_eq!(missing, shown.iter().any(|w| w == "Couldn't read the update status. Open Updates to check."), "{shown:?}");
+                assert_eq!(missing, shown.iter().any(|w| w == "Details"));
+                assert!(!shown.iter().any(|w| w.contains("os error")), "the raw error is folded away: {shown:?}");
                 continue;
             }
             assert!(!subtitle.contains("Opens"), "{subtitle}");

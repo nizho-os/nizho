@@ -274,7 +274,7 @@ pub fn updates(waits: (&str, &str)) -> Vec<gtk4::Box> {
             "It downloads in the background, next to the version you use.",
             "Nizho's update rule asks for the project's signature on each new version.",
             "After the restart, start-up checks run. If the new version fails them three times, the previous one comes back.",
-            "The automatic download waits in meeting mode, below 40% battery, up to 3 days on battery and up to 14 days on a metered network. Download update gets it now.",
+            "The automatic download waits in meeting mode, below 40% battery, up to 3 days on battery and up to 14 days on a metered network. Download update in the Updates app gets it now.",
         ]), (waits.0, &[waits.1])]),
         related(&[("hard-drives", "Copies of your own files", "Backup"), ("gear-six", "Processor, memory and temperature", "General/health"), ("code", "Image status and logs", "Advanced")]),
     ]

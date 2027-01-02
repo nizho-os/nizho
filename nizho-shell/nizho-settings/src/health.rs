@@ -107,7 +107,10 @@ pub fn version_section(read: &Result<(UpdateStatus, SystemTime), String>) -> gtk
             let stamp = time.map(|t| format!("As of {}. ", clock_text(&t))).unwrap_or_default();
             column.append(&parts::paragraph(&format!("{stamp}Shows what is installed; it does not check online."), "t-small"));
         }
-        Err(e) => column.append(&parts::paragraph(&format!("Couldn't read the update status ({e}). Open Updates to check."), "t-warn")),
+        Err(e) => {
+            column.append(&parts::paragraph("Couldn't read the update status. Open Updates to check.", "t-warn"));
+            column.append(&parts::section("", vec![parts::folded("versions", "Details", &[e])]));
+        }
     }
     column.append(&parts::paragraph("Going back changes the system and its settings, not the files in your home folder. What you changed since the update is undone: the old sign-in password is valid again, and Remote login or Phone linking can be on again.", "t-small"));
     column

@@ -225,7 +225,7 @@ class GateTest(unittest.TestCase):
         setup = script.split("NIZHO_GATE_SET_UP:-")[1].split("}")[0]
         self.assertIn(f"touch {setup}\n", (SCRIPT.parent / "nizho-oobe-apply").read_text())
         root = SCRIPT.parent.parent
-        self.assertIn("below 40% battery, up to 3 days on battery and up to 14 days on a metered network. Download update gets it now.",
+        self.assertIn("below 40% battery, up to 3 days on battery and up to 14 days on a metered network. Download update in the Updates app gets it now.",
                       (root / "nizho-shell/nizho-settings/src/more.rs").read_text())
         for name in ("PERFORMANCE.md", "CONTACTS.md"):
             text = " ".join((root / "docs" / name).read_text().split())
