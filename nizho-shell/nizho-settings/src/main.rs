@@ -149,6 +149,12 @@ fn asked(query: &str) -> Vec<&str> {
     if left.is_empty() { words } else { left }
 }
 
+/// The page that Enter in the search opens: the first one left in the side bar.
+fn first_found(pages: &[&Page], query: &str) -> Option<usize> {
+    if query.is_empty() { return None; }
+    pages.iter().position(|page| page_matches(page, query))
+}
+
 /// Does a (lower-case, trimmed) search match this page? Every word of it has to be in the page's name
 /// or in one of its keywords, so "time zone" and "default apps" find their page. Up to four letters
 /// count only at the start of a keyword, or "wi" would find "swipe" and "ram" the programs. A word
@@ -308,7 +314,7 @@ fn build_ui(app: &adw::Application) {
         });
     }
     {
-        // Escape clears the search; Enter opens the row when exactly one is left.
+        // Escape clears the search; Enter opens the first page that is left.
         let key = gtk4::EventControllerKey::new();
         let e = search.clone();
         key.connect_key_pressed(move |_, k, _, _| {
@@ -318,8 +324,7 @@ fn build_ui(app: &adw::Application) {
         search.add_controller(key);
         let (query, list, pages) = (query.clone(), sidebar_list.clone(), pages.clone());
         search.connect_activate(move |_| {
-            let hits: Vec<usize> = (0..pages.len()).filter(|i| page_matches(pages[*i], &query.borrow())).collect();
-            if let [only] = hits[..] { list.select_row(list.row_at_index(only as i32).as_ref()); }
+            if let Some(first) = first_found(&pages, &query.borrow()) { list.select_row(list.row_at_index(first as i32).as_ref()); }
         });
     }
 
@@ -3116,6 +3121,15 @@ mod sidebar_tests {
         // A new account: setup named the scheme, the colours are not written yet.
         assert_eq!(look_from("[General]\nColorScheme=NizhoLight\n", "light\n"), "light");
         assert_eq!(look_from("", ""), "dark");
+    }
+
+    #[test]
+    fn enter_in_the_search_opens_the_first_page_found() {
+        let pages: Vec<&Page> = PAGES.iter().collect();
+        let found = |query| first_found(&pages, query).map(|i| pages[i].name);
+        assert!(pages.iter().filter(|page| page_matches(page, "s")).count() > 1, "more than one page is left");
+        assert_eq!(found("s"), pages.iter().find(|page| page_matches(page, "s")).map(|page| page.name));
+        assert_eq!((found(""), found("zzzz")), (None, None));
     }
 
     #[test]
