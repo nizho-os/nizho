@@ -52,7 +52,7 @@ pub fn desktop(refuse: bool) -> Desktop {
 }
 
 fn open(rows: &[crate::devices::Device]) -> Vec<Open> {
-    rows.iter().map(|d| Open { title: d.title, now: None, run: Rc::new(|| {}) }).collect()
+    rows.iter().map(|d| Open { title: d.title, sub: d.opens, now: None, run: Rc::new(|| {}) }).collect()
 }
 
 pub fn general() -> General {

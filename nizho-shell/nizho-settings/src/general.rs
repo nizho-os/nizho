@@ -8,11 +8,13 @@ pub const LANGUAGE_AND_TIME: &[Device] = &[
         module: "kcm_regionandlang",
         title: "Language and region",
         icon: "",
+        opens: "",
     },
     Device {
         module: "kcm_clock",
         title: "Date and time zone",
         icon: "",
+        opens: "",
     },
 ];
 
@@ -21,21 +23,25 @@ pub const ACCOUNTS_AND_APPS: &[Device] = &[
         module: "kcm_users",
         title: "Users and password",
         icon: "",
+        opens: "",
     },
     Device {
         module: "kcm_componentchooser",
         title: "Default apps",
         icon: "",
+        opens: "",
     },
     Device {
         module: "kcm_notifications",
         title: "Notifications",
         icon: "",
+        opens: "",
     },
     Device {
         module: "kcm_autostart",
         title: "Startup apps",
         icon: "",
+        opens: "Opens Autostart",
     },
 ];
 
@@ -44,16 +50,19 @@ pub const SCREEN_AND_POWER: &[Device] = &[
         module: "kcm_powerdevilprofilesconfig",
         title: "Sleep and lid",
         icon: "",
+        opens: "Opens Power Management",
     },
     Device {
         module: "kcm_screenlocker",
         title: "Screen locking",
         icon: "",
+        opens: "",
     },
     Device {
         module: "kcm_sddm",
         title: "Sign-in screen",
         icon: "",
+        opens: "",
     },
 ];
 

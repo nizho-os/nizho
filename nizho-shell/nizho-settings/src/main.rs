@@ -524,6 +524,7 @@ fn page_general(window: &adw::ApplicationWindow) -> paged::Paged {
             let (title, module, anchor) = (d.title, d.module, anchor.clone());
             general_page::Open {
                 title: d.title,
+                sub: d.opens,
                 now: current::What::of(d.module).map(|what| std::rc::Rc::new(move || current::label(what, d.title)) as std::rc::Rc<dyn Fn() -> gtk4::Box>),
                 run: std::rc::Rc::new(move || if let Some(window) = anchor.upgrade() { open_page(&window, title, module) }),
             }
@@ -556,7 +557,7 @@ fn page_general(window: &adw::ApplicationWindow) -> paged::Paged {
     })
 }
 
-/// A row that opens one Plasma settings page.
+/// A row that opens one Plasma settings page, with the sign of another window as in General.
 fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
     let row = adw::ActionRow::new();
     row.set_title(d.title);
@@ -568,7 +569,7 @@ fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
         None if d.module == "kcm_kscreen" => row.add_suffix(&more::screen_now(d.title)),
         None => {}
     }
-    row.add_suffix(&parts::chevron());
+    row.add_suffix(&parts::elsewhere());
     row.set_activatable(true);
     let (title, module) = (d.title, d.module);
     row.connect_activated(move |row| open_page(row, title, module));
@@ -2020,7 +2021,7 @@ fn page_developer() -> gtk4::Widget {
     open_row.set_title("Open the Hub");
     open_row.set_subtitle("Your username and Hub password");
     open_row.set_activatable(true);
-    open_row.add_suffix(&parts::chevron());
+    open_row.add_suffix(&parts::elsewhere());
     open_row.set_sensitive(hub_row.is_active());
     open_row.connect_activated(|row| open_app(row, "the Hub", &["xdg-open", HUB_URL]));
 
@@ -2131,7 +2132,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     bootc_row.set_subtitle("bootc status");
     bootc_row.set_activatable(true);
     bootc_row.connect_activated(|row| run_in_terminal(row, "bootc status; read -p 'Press Enter...'"));
-    bootc_row.add_suffix(&parts::chevron());
+    bootc_row.add_suffix(&parts::elsewhere());
     group.add(&bootc_row);
 
     let composefs_row = adw::ActionRow::new();
@@ -2145,7 +2146,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     tpm_row.set_subtitle("systemd-analyze pcrs");
     tpm_row.set_activatable(true);
     tpm_row.connect_activated(|row| run_in_terminal(row, "systemd-analyze pcrs 2>/dev/null || echo 'No TPM'; read -p 'Press Enter...'"));
-    tpm_row.add_suffix(&parts::chevron());
+    tpm_row.add_suffix(&parts::elsewhere());
     group.add(&tpm_row);
 
     let logs_group = adw::PreferencesGroup::new();
@@ -2156,7 +2157,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     journal_row.set_subtitle("The last 50 entries");
     journal_row.set_activatable(true);
     journal_row.connect_activated(|row| run_in_terminal(row, "journalctl -n 50 --no-pager; read -p 'Press Enter...'"));
-    journal_row.add_suffix(&parts::chevron());
+    journal_row.add_suffix(&parts::elsewhere());
     logs_group.add(&journal_row);
 
     let nizhod_row = adw::ActionRow::new();
@@ -2164,7 +2165,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     nizhod_row.set_subtitle("nizhod, the last 30 entries");
     nizhod_row.set_activatable(true);
     nizhod_row.connect_activated(|row| run_in_terminal(row, "journalctl -u nizhod -n 30 --no-pager; read -p 'Press Enter...'"));
-    nizhod_row.add_suffix(&parts::chevron());
+    nizhod_row.add_suffix(&parts::elsewhere());
     logs_group.add(&nizhod_row);
 
     b.append(&group);

@@ -13,6 +13,8 @@ pub struct Device {
     pub module: &'static str,
     pub title: &'static str,
     pub icon: &'static str,
+    /// Under the name, where the window that opens is called something else altogether.
+    pub opens: &'static str,
 }
 
 pub const DEVICES: &[Device] = &[
@@ -20,26 +22,31 @@ pub const DEVICES: &[Device] = &[
         module: "kcm_kscreen",
         title: "Display",
         icon: "monitor",
+        opens: "",
     },
     Device {
         module: "kcm_keyboard",
         title: "Keyboard",
         icon: "keyboard",
+        opens: "",
     },
     Device {
         module: "kcm_mouse",
         title: "Mouse",
         icon: "mouse-simple",
+        opens: "",
     },
     Device {
         module: "kcm_printer_manager",
         title: "Printers",
         icon: "printer",
+        opens: "",
     },
     Device {
         module: "kcm_access",
         title: "Accessibility",
         icon: "person-simple-circle",
+        opens: "",
     },
 ];
 
@@ -49,6 +56,7 @@ pub const LOOK: &[Device] = &[
         module: "kcm_fonts",
         title: "Fonts and text size",
         icon: "",
+        opens: "",
     },
 ];
 

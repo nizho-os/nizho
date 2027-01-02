@@ -130,9 +130,14 @@ pub fn icon(name: &str, size: i32, class: &str) -> gtk4::Image {
     image
 }
 
-/// At the end of a row that opens something.
+/// At the end of a row that opens another page of Settings.
 pub fn chevron() -> gtk4::Image {
     icon("caret-right", 16, "ic")
+}
+
+/// At the end of a row that opens another program's window.
+pub fn elsewhere() -> gtk4::Image {
+    icon("arrow-square-out", 18, "ic")
 }
 
 pub use nizho_shell_common::plain_text as clean;
@@ -617,6 +622,10 @@ pub fn entry(icon_name: &str, name: &str, sub: Option<&str>, end: Option<&gtk4::
 /// A line that opens another page of Settings (`to`, see address.rs), with what that page
 /// would say first at its end. `sub` is the caller's own label, so that it can be kept current.
 pub fn link(icon_name: Option<&str>, name: &str, sub: Option<&gtk4::Label>, value: &str, to: &str) -> Fact {
+    link_with(icon_name, name, sub, value, to, &chevron())
+}
+
+fn link_with(icon_name: Option<&str>, name: &str, sub: Option<&gtk4::Label>, value: &str, to: &str, sign: &gtk4::Image) -> Fact {
     let end = gtk4::Box::new(Orientation::Horizontal, 12);
     end.set_valign(Align::Center);
     if !value.is_empty() {
@@ -624,7 +633,7 @@ pub fn link(icon_name: Option<&str>, name: &str, sub: Option<&gtk4::Label>, valu
         value.set_ellipsize(pango::EllipsizeMode::None);
         end.append(&value);
     }
-    end.append(&chevron());
+    end.append(sign);
     let line = gtk4::Box::new(Orientation::Horizontal, if icon_name.is_some() { 16 } else { 12 });
     if let Some(name) = icon_name {
         line.append(&icon(name, 20, "ic"));
@@ -645,7 +654,7 @@ pub fn link(icon_name: Option<&str>, name: &str, sub: Option<&gtk4::Label>, valu
 
 /// The same line for something outside Settings: `run` opens it, `value` says what that is.
 pub fn opens(name: &str, value: &str, run: impl Fn() + 'static) -> Fact {
-    Fact { run: Some(Box::new(run)), ..link(None, name, None, value, name) }
+    Fact { run: Some(Box::new(run)), ..link_with(None, name, None, value, name, &elsewhere()) }
 }
 
 /// A line that opens another program's window; `sub` says what is there and that it opens.

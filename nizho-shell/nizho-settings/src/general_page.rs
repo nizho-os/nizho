@@ -14,6 +14,8 @@ use nizho_shell_common::left_out::{self, Part};
 #[derive(Clone)]
 pub struct Open {
     pub title: &'static str,
+    /// Under the title, or empty.
+    pub sub: &'static str,
     /// What is set now, shown at the end.
     pub now: Option<Rc<dyn Fn() -> gtk4::Box>>,
     pub run: Rc<dyn Fn()>,
@@ -45,9 +47,9 @@ fn group(title: &str, rows: &[Open], wide: bool) -> Option<gtk4::Widget> {
             end.append(&now());
         }
         end.append(&parts::icon("arrow-square-out", 18, "ic"));
-        let (line, _) = parts::words_and_end(open.title, "", Some(end.upcast_ref()));
+        let (line, _) = parts::words_and_end(open.title, open.sub, Some(end.upcast_ref()));
         let run = open.run.clone();
-        parts::row_opens(line, if wide { 30 } else { 26 }, open.title, open.title, move || run())
+        parts::row_opens(line, if wide { 30 } else { 26 }, open.title, &format!("{}, {}", open.title, open.sub).trim_end_matches(", "), move || run())
     }).collect();
     (!rows.is_empty()).then(|| parts::settings(title, rows).upcast())
 }
@@ -173,7 +175,7 @@ mod tests {
     fn the_two_first_headings_stand_on_one_line() {
         libadwaita::init().expect("GTK display");
         parts::install_css();
-        let open = Open { title: "Language and region", now: None, run: Rc::new(|| {}) };
+        let open = Open { title: "Language and region", sub: "", now: None, run: Rc::new(|| {}) };
         let state = General {
             still_asks: None,
             language: vec![open], accounts: vec![], screen: vec![],

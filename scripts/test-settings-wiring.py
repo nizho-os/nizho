@@ -383,6 +383,15 @@ class Hangs(unittest.TestCase):
                 self.assertNotRegex(code, r'\[\s*"systemsettings",\s*(?:"kcm|module)', "open_page opens the single page")
         self.assertEqual(ALL.count('"kcmshell6"'), 2, "open_page, and the network page with its network")
 
+    def test_a_row_that_opens_another_window_has_the_sign_for_it(self):
+        code, rows = CODE["nizho-settings/src/main.rs"], 0
+        for m in re.finditer(r"(\w+)\.connect_activated\([^;]*?\b(?:open_app|open_page|run_in_terminal)\(", code):
+            body = code[code.rindex("\nfn ", 0, m.start()):code.index("\n}\n", m.start())]
+            with self.subTest(row=m[0][:60]):
+                rows += 1
+                self.assertNotIn(m[1] + ".add_suffix(&parts::chevron())", body, "the arrow of a page of Settings")
+        self.assertGreater(rows, 5, "the reading finds the rows")
+
     def test_only_this_accounts_programs_are_counted_and_stopped(self):
         for m in re.finditer(r'(?:run_ok\(|Command::new\()"p(?:grep|kill)"[^;]*', ALL):
             self.assertIn('"-u"', m[0], "another account's program would count as this one's")
