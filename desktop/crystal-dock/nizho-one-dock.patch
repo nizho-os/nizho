@@ -1,0 +1,509 @@
+One dock, on every screen. All screens show the same apps in the same place, so there is one panel_1.conf
+and a dock comes and goes with its screen. A change on one screen shows on the others at once. The
+windows for more panels and for the first start are left out, and nothing in the menu ends the program.
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -46,8 +46,6 @@ set(SRCS
+     model/config_helper.cc
+     model/launcher_config.cc
+     model/multi_dock_model.cc
+-    view/add_panel_dialog.cc
+-    view/appearance_settings_dialog.cc
+     view/application_menu_settings_dialog.cc
+     view/application_menu.cc
+     view/battery_indicator.cc
+@@ -59,7 +57,6 @@ set(SRCS
+     view/dock_menu.cc
+     view/dock_panel.cc
+     view/edit_keyboard_layouts_dialog.cc
+-    view/edit_launchers_dialog.cc
+     view/icon_based_dock_item.cc
+     view/icon_button.cc
+     view/iconless_dock_item.cc
+@@ -70,7 +67,6 @@ set(SRCS
+     view/trash.cc
+     view/version_checker.cc
+     view/volume_control.cc
+-    view/task_manager_settings_dialog.cc
+     view/wallpaper_settings_dialog.cc
+     view/wifi_connection_dialog.cc
+     view/wifi_manager.cc
+@@ -98,8 +94,6 @@ set(SRCS
+     model/config_helper.h
+     model/launcher_config.h
+     model/multi_dock_model.h
+-    view/add_panel_dialog.h
+-    view/appearance_settings_dialog.h
+     view/application_menu_settings_dialog.h
+     view/application_menu.h
+     view/battery_indicator.h
+@@ -111,7 +105,6 @@ set(SRCS
+     view/dock_menu.h
+     view/dock_panel.h
+     view/edit_keyboard_layouts_dialog.h
+-    view/edit_launchers_dialog.h
+     view/icon_based_dock_item.h
+     view/icon_button.h
+     view/iconless_dock_item.h
+@@ -122,7 +115,6 @@ set(SRCS
+     view/trash.h
+     view/version_checker.h
+     view/volume_control.h
+-    view/task_manager_settings_dialog.h
+     view/wallpaper_settings_dialog.h
+     view/wifi_connection_dialog.h
+     view/wifi_manager.h
+@@ -133,12 +125,8 @@ set(SRCS
+     utils/icon_utils.h
+     utils/math_utils.h
+     utils/menu_utils.h
+-    view/add_panel_dialog.ui
+-    view/appearance_settings_dialog.ui
+     view/application_menu_settings_dialog.ui
+     view/edit_keyboard_layouts_dialog.ui
+-    view/edit_launchers_dialog.ui
+-    view/task_manager_settings_dialog.ui
+     view/wallpaper_settings_dialog.ui
+     view/wifi_connection_dialog.ui)
+ add_library(crystal-dock_lib STATIC ${SRCS})
+diff --git a/src/main.cc b/src/main.cc
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -99,6 +99,8 @@ int main(int argc, char** argv) {
+   crystaldock::MultiDockModel model(configDir);
+   crystaldock::MultiDockView view(&model);
+ 
++  // Without a screen there is no dock for a while; that is no reason to end.
++  app.setQuitOnLastWindowClosed(false);
+   view.show();
+   return app.exec();
+ }
+diff --git a/src/model/multi_dock_model.cc b/src/model/multi_dock_model.cc
+--- a/src/model/multi_dock_model.cc
++++ b/src/model/multi_dock_model.cc
+@@ -45,22 +45,14 @@ MultiDockModel::MultiDockModel(const QString& configDir)
+ }
+ 
+ void MultiDockModel::loadDocks() {
+-  // Dock ID starts from 1.
+-  int dockId = 1;
++  // One dock: MultiDockView shows it on every screen, so all of them have the same apps and the same place.
++  const auto configs = configHelper_.findAllDockConfigs();
++  const auto configPath = configs.empty() ? configHelper_.findNextDockConfig() : configs.front();
+   dockConfigs_.clear();
+-  for (const auto& configPath : configHelper_.findAllDockConfigs()) {
+-    dockConfigs_[dockId] = std::make_tuple(
+-        configPath,
+-        std::make_unique<QSettings>(configPath, QSettings::IniFormat));
+-    if (screen(dockId) < static_cast<int>(WindowSystem::screens().size())) {
+-      ++dockId;
+-    } else {  // Invalid screen.
+-      dockConfigs_.erase(dockId);
+-    }
+-  }
+-  nextDockId_ = dockId;
+-
+-  maybeAddDockForMultiScreen();
++  dockConfigs_[kDockId] = std::make_tuple(
++      configPath,
++      std::make_unique<QSettings>(configPath, QSettings::IniFormat));
++  nextDockId_ = kDockId + 1;
+ }
+ 
+ void MultiDockModel::addDock(PanelPosition position, int screen,
+@@ -139,20 +131,6 @@ void MultiDockModel::removeDock(int dockId) {
+   // No need to emit a signal here.
+ }
+ 
+-void MultiDockModel::maybeAddDockForMultiScreen() {
+-  const auto screenCount = static_cast<int>(WindowSystem::screens().size());
+-  if (screenCount > 1 && dockCount() == 1 && firstRunMultiScreen()) {
+-    const auto dockId = dockConfigs_.cbegin()->first;
+-    const auto dockPosition = panelPosition(dockId);
+-    const auto dockScreen = screen(dockId);
+-    for (int screen = 0; screen < screenCount; ++screen) {
+-      if (screen != dockScreen) {
+-        cloneDock(dockId, dockPosition, screen);
+-      }
+-    }
+-  }
+-}
+-
+ bool MultiDockModel::hasPager() const {
+   for (const auto& dock : dockConfigs_) {
+     if (showPager(dock.first)) {
+diff --git a/src/model/multi_dock_model.h b/src/model/multi_dock_model.h
+--- a/src/model/multi_dock_model.h
++++ b/src/model/multi_dock_model.h
+@@ -125,6 +125,9 @@ class MultiDockModel : public QObject {
+   MultiDockModel(const MultiDockModel&) = delete;
+   MultiDockModel& operator=(const MultiDockModel&) = delete;
+ 
++  // The one dock there is.
++  static constexpr int kDockId = 1;
++
+   // Returns the number of docks.
+   int dockCount() const { return dockConfigs_.size(); }
+ 
+@@ -142,8 +145,6 @@ class MultiDockModel : public QObject {
+   // Removes a dock.
+   void removeDock(int dockId);
+ 
+-  void maybeAddDockForMultiScreen();
+-
+   int minIconSize() const {
+     return appearanceProperty(kGeneralCategory, kMinimumIconSize,
+                               kDefaultMinSize);
+diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
+--- a/src/view/dock_panel.cc
++++ b/src/view/dock_panel.cc
+@@ -70,7 +70,7 @@ namespace crystaldock {
+ 
+ /*static*/ constexpr char DockPanel::kVersion[] = "2.16";
+ 
+-DockPanel::DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId)
++DockPanel::DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId, QScreen* screen)
+     : QWidget(),
+       parent_(parent),
+       model_(model),
+@@ -90,6 +90,7 @@ DockPanel::DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId)
+   setMouseTracking(true);
+   setAcceptDrops(true);
+ 
++  setScreen(screen);
+   loadDockConfig();
+   loadAppearanceConfig();
+   initUi();
+@@ -122,15 +123,9 @@ DockPanel::DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId)
+           this, SLOT(onWindowGeometryChanged(const WindowInfo*)));
+   connect(WindowSystem::self(), SIGNAL(currentActivityChanged(std::string_view)),
+           this, SLOT(onCurrentActivityChanged()));
+-  // KWin closes the dock's surface when its screen goes away. Do not close the dock then
+-  // (that ended the program); Qt gives the window another screen, and the dock moves there.
++  // KWin closes the dock's surface when its screen goes away. That does not end the program: the
++  // docks come and go with their screens in MultiDockView::updateScreens().
+   LayerShellQt::Window::get(WindowSystem::getWindow(this))->setCloseOnDismissed(false);
+-  connect(WindowSystem::getWindow(this), &QWindow::screenChanged,
+-          this, &DockPanel::moveToWindowScreen, Qt::QueuedConnection);
+-  connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen* screen) {
+-    // The dock's own screen is back.
+-    if (screen->name() == screenName_) { WindowSystem::getWindow(this)->setScreen(screen); }
+-  });
+   connect(model_, SIGNAL(appearanceOutdated()), this, SLOT(update()));
+   connect(model_, SIGNAL(appearanceChanged()), this, SLOT(reload()));
+   // A new, changed or removed application launcher: match the windows and launchers
+@@ -142,6 +137,7 @@ DockPanel::DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId)
+ 
+ void DockPanel::reload() {
+   loadAppearanceConfig();
++  isShowingPopup_ = false;  // An open menu goes with its item.
+   items_.clear();
+   initUi();
+   setMask();
+@@ -186,11 +182,11 @@ void DockPanel::setStrut() {
+   }
+ }
+ 
+-void DockPanel::setScreen(int screen) {
+-  screen_ = screen;
+-  WindowSystem::setScreen(this, screen);
++void DockPanel::setScreen(QScreen* screen) {
++  const auto screens = WindowSystem::screens();
++  screen_ = std::ranges::find(screens, screen) - screens.begin();
++  WindowSystem::getWindow(this)->setScreen(screen);
+   updateScreenGeometry();
+-  screenName_ = WindowSystem::getWindow(this)->screen()->name();
+ }
+ 
+ void DockPanel::updateScreenGeometry() {
+@@ -208,33 +204,11 @@ void DockPanel::updateScreenGeometry() {
+   screenOutput_ = waylandScreen ? waylandScreen->output() : nullptr;
+ }
+ 
+-void DockPanel::moveToWindowScreen() {
+-  if (!isVisible()) {
+-    return;
+-  }
+-
+-  // A layer surface keeps the screen that it was made for, so make a new one.
+-  hide();
+-  show();
+-  isHidden_ = false;
+-  setMask();
+-  onScreenGeometryChanged();
+-}
+-
+ void DockPanel::onScreenGeometryChanged() {
+   updateScreenGeometry();
+   intellihideHideUnhide();
+ }
+ 
+-void DockPanel::changeScreen(int screen) {
+-  if (screen_ == screen) {
+-    return;
+-  }
+-  model_->cloneDock(dockId_, position_, screen);
+-  deleteLater();
+-  model_->removeDock(dockId_);
+-}
+-
+ void DockPanel::updateAnimation() {
+   for (const auto& item : items_) {
+     item->nextAnimationStep();
+@@ -486,6 +460,10 @@ void DockPanel::updatePinnedStatus(const QString& appId, bool pinned) {
+   ranges::for_each(first, last, [pinned](auto& item) { item->updatePinnedStatus(pinned); });
+ }
+ 
++void DockPanel::pinsChanged() {
++  parent_->reloadOthers(this);
++}
++
+ void DockPanel::setShowingPopup(bool showingPopup) {
+   isShowingPopup_ = showingPopup;
+   if (!isShowingPopup_) {
+@@ -1058,7 +1036,6 @@ void DockPanel::setPanelStyle(PanelStyle panelStyle) {
+ 
+ void DockPanel::loadDockConfig() {
+   setPosition(model_->panelPosition(dockId_));
+-  setScreen(model_->screen(dockId_));
+   setVisibility(model_->visibility(dockId_));
+ 
+   showApplicationMenu_ = model_->showApplicationMenu(dockId_);
+@@ -1082,7 +1059,6 @@ void DockPanel::loadDockConfig() {
+ 
+ void DockPanel::saveDockConfig() {
+   model_->setPanelPosition(dockId_, position_);
+-  model_->setScreen(dockId_, screen_);
+   model_->setVisibility(dockId_, visibility_);
+   model_->setShowApplicationMenu(dockId_, showApplicationMenu_);
+   model_->setShowPager(dockId_, showPager_);
+@@ -1156,6 +1132,7 @@ void DockPanel::reloadTasks() {
+   }
+ 
+   const int itemsToKeep = applicationMenuItemCount() + pagerItemCount();
++  isShowingPopup_ = false;  // An open menu goes with its item.
+   items_.resize(itemsToKeep);
+   initLaunchers();
+   initTasks();
+diff --git a/src/view/dock_panel.h b/src/view/dock_panel.h
+--- a/src/view/dock_panel.h
++++ b/src/view/dock_panel.h
+@@ -50,7 +50,7 @@ namespace crystaldock {
+ 
+ class MultiDockView;
+ 
+-// A dock panel. The user can have multiple dock panels at the same time.
++// The dock on one screen. Every screen has one.
+ class DockPanel : public QWidget {
+   Q_OBJECT
+ 
+@@ -71,7 +71,7 @@ class DockPanel : public QWidget {
+   static const char kVersion[];
+ 
+   // No pointer ownership.
+-  DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId);
++  DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId, QScreen* screen);
+   virtual ~DockPanel() = default;
+ 
+   int dockId() const { return dockId_; }
+@@ -119,6 +119,9 @@ class DockPanel : public QWidget {
+   // Update pinned status of an application. Useful when Group Tasks By Application is Off.
+   void updatePinnedStatus(const QString& appId, bool pinned);
+ 
++  // An app was kept or removed here: the docks of the other screens show it too.
++  void pinsChanged();
++
+   // Sets whether the dock is showing some popup menu.
+   void setShowingPopup(bool showingPopup);
+ 
+@@ -137,6 +140,7 @@ class DockPanel : public QWidget {
+ 
+   void onDockLaunchersChanged(int dockId) {
+     if (dockId_ == dockId) {
++      loadDockConfig();
+       reload();
+     }
+   }
+@@ -155,15 +159,8 @@ class DockPanel : public QWidget {
+     }
+   }
+ 
+-  // Sets the dock on a specific screen given screen index.
+-  // Thus 0 is screen 1 and so on.
+-  // This doesn't refresh the dock.
+-  void setScreen(int screen);
+   // Takes over the size and the place of the screen that the dock is on.
+   void updateScreenGeometry();
+-  // Moves the dock to the new screen.
+-  void changeScreen(int screen);
+-
+   // Slot to update zoom animation.
+   void updateAnimation();
+ 
+@@ -177,10 +174,8 @@ class DockPanel : public QWidget {
+   void onWindowLeftCurrentDesktop(void* window);
+   void onWindowLeftCurrentActivity(void* window);
+   void onWindowGeometryChanged(const WindowInfo* task);
+-  // The dock's screen has a new size, scale or place, or the dock is on another screen.
++  // The dock's screen has a new size, scale or place.
+   void onScreenGeometryChanged();
+-  // Shows the dock again on the screen that its window has now.
+-  void moveToWindowScreen();
+   void onWindowStateChanged(const WindowInfo* info);
+   void onWindowTitleChanged(const WindowInfo* info);
+   void onActiveWindowChanged();
+@@ -214,6 +209,9 @@ class DockPanel : public QWidget {
+         panelStyle_ == PanelStyle::Metal2D_Floating;
+   }
+ 
++  // Puts the dock on its screen, before it is shown.
++  void setScreen(QScreen* screen);
++
+   void setPosition(PanelPosition position);
+ 
+   void setVisibility(PanelVisibility visibility);
+@@ -358,7 +356,6 @@ class DockPanel : public QWidget {
+   int parabolicMaxX_;
+   QRect screenGeometry_;  // the geometry of the screen that the dock is on.
+   QMetaObject::Connection screenGeometryConnection_;
+-  QString screenName_;  // the screen the dock belongs to, also while it is unplugged.
+   wl_output* screenOutput_;
+ 
+   // Number of animation steps when zooming in and out.
+diff --git a/src/view/multi_dock_view.cc b/src/view/multi_dock_view.cc
+--- a/src/view/multi_dock_view.cc
++++ b/src/view/multi_dock_view.cc
+@@ -18,25 +18,26 @@
+ 
+ #include "multi_dock_view.h"
+ 
++#include <algorithm>
++
+ #include <QCoreApplication>
+ #include <QGuiApplication>
+ #include <QMessageBox>
+ 
+ #include "display/window_system.h"
+ 
+-#include "add_panel_dialog.h"
+-
+ namespace crystaldock {
+ 
+ MultiDockView::MultiDockView(MultiDockModel* model)
+     : model_(model),
+       desktopEnv_(DesktopEnv::getDesktopEnv()) {
+-  connect(model_, SIGNAL(dockAdded(int)), this, SLOT(onDockAdded(int)));
+   connect(model_, SIGNAL(wallpaperChanged(int)), this,
+           SLOT(setWallpaper(int)));
+   connect(WindowSystem::self(), SIGNAL(currentDesktopChanged(std::string_view)),
+           this, SLOT(setWallpaper()));
+-  loadData();
++  // WindowSystem hears of a new or lost screen first, so its list is up to date here.
++  connect(qGuiApp, &QGuiApplication::screenAdded, this, &MultiDockView::updateScreens);
++  connect(qGuiApp, &QGuiApplication::screenRemoved, this, &MultiDockView::updateScreens);
+ }
+ 
+ /* static */ bool MultiDockView::checkPlatformSupported(const QApplication& app) {
+@@ -57,21 +58,31 @@ MultiDockView::MultiDockView(MultiDockModel* model)
+ }
+ 
+ void MultiDockView::show() {
+-  for (const auto& dock : docks_) {
+-    dock.second->show();
+-  }
++  updateScreens();
+   setWallpaper();
+ }
+ 
+-void MultiDockView::exit() {
+-  for (const auto& dock : docks_) {
+-    dock.second->close();
++void MultiDockView::updateScreens() {
++  const auto screens = WindowSystem::screens();
++  std::erase_if(docks_, [&screens](const auto& dock) {
++    return std::ranges::find(screens, dock.first) == screens.end();
++  });
++  for (auto* screen : screens) {
++    // While no screen is there at all, Qt has one without a size in its place.
++    if (screen->geometry().isEmpty() || docks_.contains(screen)) {
++      continue;
++    }
++    docks_[screen] = std::make_unique<DockPanel>(this, model_, MultiDockModel::kDockId, screen);
++    docks_[screen]->show();
+   }
+ }
+ 
+-void MultiDockView::onDockAdded(int dockId) {
+-  docks_[dockId] = std::make_unique<DockPanel>(this, model_, dockId);
+-  docks_[dockId]->show();
++void MultiDockView::reloadOthers(const DockPanel* dock) {
++  for (const auto& other : docks_) {
++    if (other.second.get() != dock) {
++      other.second->reload();
++    }
++  }
+ }
+ 
+ bool MultiDockView::setWallpaper() {
+@@ -109,17 +120,4 @@ bool MultiDockView::setWallpaper(int screen) {
+   return desktopEnv_->setWallpaper(screen, wallpaper);
+ }
+ 
+-void MultiDockView::loadData() {
+-  docks_.clear();
+-  for (int dockId = 1; dockId <= model_->dockCount(); ++dockId) {
+-    docks_[dockId] = std::make_unique<DockPanel>(this, model_, dockId);
+-  }
+-
+-  if (docks_.empty()) {
+-    AddPanelDialog dialog(nullptr, model_, 0 /* dockId not needed */);
+-    dialog.setMode(AddPanelDialog::Mode::Welcome);
+-    dialog.exec();
+-  }
+-}
+-
+ }  // namespace crystaldock
+diff --git a/src/view/multi_dock_view.h b/src/view/multi_dock_view.h
+--- a/src/view/multi_dock_view.h
++++ b/src/view/multi_dock_view.h
+@@ -44,22 +44,19 @@ class MultiDockView : public QObject {
+ 
+   void show();
+ 
+- public slots:
+-  void exit();
++  // The apps of the dock changed on one screen: the other screens show them too.
++  void reloadOthers(const DockPanel* dock);
+ 
+-  void onDockAdded(int dockId);
++ public slots:
++  // Gives every screen its dock, and takes away those whose screen is gone.
++  void updateScreens();
+ 
+   bool setWallpaper();
+   bool setWallpaper(int screen);
+ 
+  private:
+-  void loadData();
+-
+-  // Creates a default dock if none exists.
+-  void createDefaultDock();
+-
+   MultiDockModel* model_;  // No ownership.
+-  std::unordered_map<int, std::unique_ptr<DockPanel>> docks_;
++  std::unordered_map<QScreen*, std::unique_ptr<DockPanel>> docks_;
+   DesktopEnv* desktopEnv_;
+ };
+ 
+diff --git a/src/view/program.cc b/src/view/program.cc
+--- a/src/view/program.cc
++++ b/src/view/program.cc
+@@ -368,6 +368,7 @@ void Program::pinUnpin() {
+     }
+   }
+   parent_->updatePinnedStatus(appId_, pinned_);
++  parent_->pinsChanged();
+ }
+ 
+ void Program::launch(const QString& command, const QString& appId) {
