@@ -61,6 +61,9 @@ themselves (Terminal, Trash) get a fine light line. The style is `panelStyle` in
 follows a change of it while it runs. With a colour scheme named "High Contrast"
 it shows Flat and keeps the choice.
 
+`nizho-sharp.patch` makes the icons of Flat 2D for the pixels of the screen when the scale
+is not 100 %. Before, they were enlarged, and their edges had steps. At 100 % nothing changes.
+
 The service brings the dock back when it crashes or is closed, up to five starts
 in a minute (`nizho-crystal-dock.service`).
 

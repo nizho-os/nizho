@@ -500,7 +500,7 @@ class OtherPrograms(Image):
 
     def dock(self, ours_installs):
         (self.tmp / "dock").mkdir()
-        (self.tmp / "dock/crystal-dock-2.16.0-1.nizho8.fc44.x86_64.rpm").touch()
+        (self.tmp / "dock/crystal-dock-2.16.0-1.nizho9.fc44.x86_64.rpm").touch()
         (self.root / "usr/bin").mkdir(parents=True)
         put = f"echo $last > {self.root}/usr/bin/crystal-dock; chmod 755 {self.root}/usr/bin/crystal-dock"
         no = 'echo "Error: nothing provides libLayerShellQtInterface.so.6" >&2; exit 1'
@@ -510,7 +510,7 @@ class OtherPrograms(Image):
         return self.path("usr/bin/crystal-dock").read_text().strip()
 
     def test_our_dock(self):
-        self.assertIn("nizho8", self.dock(True))
+        self.assertIn("nizho9", self.dock(True))
         self.assertEqual(self.out(), {})
 
     def test_fedoras_dock_when_ours_does_not_install(self):

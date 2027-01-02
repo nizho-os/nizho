@@ -1,0 +1,95 @@
+The icons of Flat 2D in the pixels of the screen. At 125 to 200 % they were made for 100 % and then enlarged,
+which left steps on their edges. Sizes, places and colours stay, and at 100 % nothing changes.
+diff --git a/src/view/icon_based_dock_item.cc b/src/view/icon_based_dock_item.cc
+--- a/src/view/icon_based_dock_item.cc
++++ b/src/view/icon_based_dock_item.cc
+@@ -46,8 +46,8 @@ IconBasedDockItem::IconBasedDockItem(DockPanel* parent, MultiDockModel* model, c
+ 
+ void IconBasedDockItem::draw(QPainter* painter) const {
+   const auto& icon = icons_[size_ - minSize_];
+-  if (!icon.isNull() && parent_->isMetal()) {
+-    drawOnMetal(painter);
++  if (!icon.isNull() && (parent_->isMetal() || painter->device()->devicePixelRatioF() != 1)) {
++    drawInPixels(painter);
+   } else if (!icon.isNull()) {
+     painter->drawPixmap(left_, top_, icon);
+   } else {  // Fall-back "icon".
+@@ -57,26 +57,37 @@ void IconBasedDockItem::draw(QPainter* painter) const {
+   }
+ }
+ 
+-void IconBasedDockItem::drawOnMetal(QPainter* painter) const {
++// The picture in the pixels of the screen: at 200 % a 40 px icon has 80 of them, and enlarging one that was
++// made for 40 leaves steps on its edges. Metal is always drawn this way, the others at 100 % as before.
++void IconBasedDockItem::drawInPixels(QPainter* painter) const {
++  const bool metal = parent_->isMetal();
+   const qreal dpr = painter->device()->devicePixelRatioF();
+   const auto side = [this](const QPixmap& picture) { return orientation_ == Qt::Horizontal ? picture.height() : picture.width(); };
+   const int rest = qRound(minSize_ * dpr), full = qRound(maxSize_ * dpr);
+-  if (metalRest_.isNull() || side(metalRest_) != rest + 2 * metalIconRoom(rest) || side(metalFull_) != full + 2 * metalIconRoom(full)) {
+-    const QImage image = icon_.toImage();
+-    metalRest_ = QPixmap::fromImage(drawMetalIcon(image, rest, orientation_));
+-    metalFull_ = QPixmap::fromImage(drawMetalIcon(image, full, orientation_));
++  const auto roomOf = [metal](int size) { return metal ? metalIconRoom(size) : 0; };
++  if (rest_.isNull() || drawnForMetal_ != metal || side(rest_) != rest + 2 * roomOf(rest) || side(full_) != full + 2 * roomOf(full)) {
++    QImage image = icon_.toImage();
++    image.setDevicePixelRatio(1);
++    const auto make = [&](int size) {
++      return QPixmap::fromImage(metal ? drawMetalIcon(image, size, orientation_)
++                                : orientation_ == Qt::Horizontal ? image.scaledToHeight(size, Qt::SmoothTransformation)
++                                                                 : image.scaledToWidth(size, Qt::SmoothTransformation));
++    };
++    rest_ = make(rest);
++    full_ = make(full);
++    drawnForMetal_ = metal;
+   }
+   if (size_ == minSize_ || size_ == maxSize_) {
+     const bool resting = size_ == minSize_;
+-    drawOnPixels(painter, QPointF(left_, top_), metalIconRoom(resting ? rest : full), resting ? metalRest_ : metalFull_);
++    drawOnPixels(painter, QPointF(left_, top_), roomOf(resting ? rest : full), resting ? rest_ : full_);
+     return;
+   }
+   const qreal scale = static_cast<qreal>(size_) / full;
+-  const qreal room = metalIconRoom(full) * scale;
++  const qreal room = roomOf(full) * scale;
+   painter->save();
+   painter->setRenderHint(QPainter::SmoothPixmapTransform);
+-  painter->drawPixmap(QRectF(left_ - room, top_ - room, metalFull_.width() * scale, metalFull_.height() * scale),
+-                      metalFull_, QRectF(metalFull_.rect()));
++  painter->drawPixmap(QRectF(left_ - room, top_ - room, full_.width() * scale, full_.height() * scale),
++                      full_, QRectF(full_.rect()));
+   painter->restore();
+ }
+ 
+@@ -116,7 +127,7 @@ const QPixmap& IconBasedDockItem::getIcon(int size) const {
+ }
+ 
+ void IconBasedDockItem::generateIcons(const QPixmap& icon) {
+-  metalRest_ = metalFull_ = QPixmap();
++  rest_ = full_ = QPixmap();
+   QImage image = icon.toImage(); // Convert to QImage for fast scaling.
+   if (image.isNull()) {
+     return;
+diff --git a/src/view/icon_based_dock_item.h b/src/view/icon_based_dock_item.h
+--- a/src/view/icon_based_dock_item.h
++++ b/src/view/icon_based_dock_item.h
+@@ -67,14 +67,16 @@ class IconBasedDockItem : public DockItem {
+  protected:
+   std::vector<QPixmap> icons_;
+   QPixmap icon_;  // the picture that they are made from.
+-  // For the Metal style, in pixels of the screen: the icon at rest and at its largest. The sizes between come from the latter.
+-  mutable QPixmap metalRest_, metalFull_;
++  // In pixels of the screen, for Metal and for every scale but 100 %: the icon at rest and at its largest.
++  // The sizes between come from the latter.
++  mutable QPixmap rest_, full_;
++  mutable bool drawnForMetal_ = false;
+ 
+   QString iconName_;
+ 
+  private:
+   void generateIcons(const QPixmap& icon);
+-  void drawOnMetal(QPainter* painter) const;
++  void drawInPixels(QPainter* painter) const;
+ 
+   friend class DockPanel;
+ };
