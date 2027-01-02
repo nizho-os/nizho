@@ -918,6 +918,10 @@ fn reset_note(style: &str) -> &'static str {
     if style == "dot" { "The Ribbon drawn in dots" } else { "The Ribbon in Light, Emerald Waves in Dark" }
 }
 
+// Said on the row that was used, until the next change works.
+const ACCENT_FAILED: &str = "Couldn't switch the accent completely. Try again, or sign out and back in.";
+const LOOK_FAILED: &str = "Couldn't switch the look completely. Try again, or sign out and back in.";
+
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let b = page_box("");
 
@@ -1079,7 +1083,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     Command::new("timeout").args(["60", "/usr/libexec/nizho-apply-look"]).arg(look).arg(name).status().map(|s| s.success()).unwrap_or(false)
                 }).await.unwrap_or(false);
                 if !ok {
-                    wp.set_subtitle("Couldn't switch the accent. Try System Settings > Colors & Themes.");
+                    note.set_subtitle(ACCENT_FAILED);
                     // Show the accent that is still in use, not the one that was asked for.
                     reselect();
                     return;
@@ -1107,12 +1111,12 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     });
     for (btn, look) in [(&light_btn, "light"), (&dark_btn, "dark")] {
         let wp = wp_row.clone();
-        let (running, show) = (running.clone(), show_look.clone());
+        let (running, show, said) = (running.clone(), show_look.clone(), look_row.clone());
         // clicked, not toggled: a second press of the same button finishes a switch that was cut off.
         btn.connect_clicked(move |_| {
             if running.get() == 0 && look_settled(look) { return; }
             let wp = wp.clone();
-            let (running, show) = (running.clone(), show.clone());
+            let (running, show, said) = (running.clone(), show.clone(), said.clone());
             running.set(running.get() + 1);
             glib::spawn_future_local(async move {
                 let follows = wallpaper_follows_look();
@@ -1122,8 +1126,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 running.set(running.get() - 1);
                 // The look that is in use, not the one that was asked for.
                 show();
+                said.set_subtitle(if ok { "" } else { LOOK_FAILED });
                 if !ok {
-                    wp.set_subtitle("Couldn't switch the look. Try System Settings > Colors & Themes.");
                     return;
                 }
                 // Show the wallpaper that is now in use (unless the user picked their own).
