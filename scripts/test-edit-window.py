@@ -13,6 +13,7 @@ scripts/test-nizho-convert.py. Run: NIZHO_EDIT=/path/to/nizho-edit python3 scrip
 
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -257,6 +258,10 @@ class EditWindowTest(unittest.TestCase):
         accents |= {"the Dot style's orange": (240, 90, 36), "yellow": (255, 235, 0), "navy": (10, 20, 90), "white": (255, 255, 255),
                     "black": (0, 0, 0), "middle grey": (119, 119, 119)}
         src = self.picture()
+        # The hidden details are never found here: what the panel says about them moves the words under it.
+        (self.bin / "nizho-convert").unlink()
+        (self.bin / "nizho-convert").write_text(f'#!/bin/sh\n[ "$1" = --details ] && exit 1\nexec {shlex.quote(str(CONVERT))} "$@"\n')
+        (self.bin / "nizho-convert").chmod(0o755)
         for look in self.LOOKS:
             for name, rgb in accents.items():
                 with self.subTest(look=look, accent=name):
