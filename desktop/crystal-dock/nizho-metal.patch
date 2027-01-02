@@ -1,0 +1,918 @@
+A second style, Metal: the bar as dark emerald liquid metal, with the sizes and places of Flat 2D. The bar and
+the icons are drawn once for the pixels of the screen and then copied; while the icons grow only the middle of
+the bar is stretched. An icon that is dark itself gets a fine light line. The dock follows a change of the style
+in its settings while it runs. With a high contrast colour scheme it shows Flat. Flat 2D is not changed.
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -61,6 +61,7 @@ set(SRCS
+     view/icon_button.cc
+     view/iconless_dock_item.cc
+     view/keyboard_layout.cc
++    view/metal.cc
+     view/multi_dock_view.cc
+     view/program.cc
+     view/separator.cc
+@@ -109,6 +110,7 @@ set(SRCS
+     view/icon_button.h
+     view/iconless_dock_item.h
+     view/keyboard_layout.h
++    view/metal.h
+     view/multi_dock_view.h
+     view/program.h
+     view/separator.h
+diff --git a/src/model/multi_dock_model.h b/src/model/multi_dock_model.h
+--- a/src/model/multi_dock_model.h
++++ b/src/model/multi_dock_model.h
+@@ -30,6 +30,7 @@
+ #include <QDir>
+ #include <QObject>
+ #include <QSettings>
++#include <QStandardPaths>
+ #include <QString>
+ 
+ #include "application_menu_config.h"
+@@ -49,11 +50,13 @@ enum class PanelStyle {
+     Glass3D_Floating, Glass3D_NonFloating,
+     Flat2D_Floating, Flat2D_NonFloating,
+     Metal2D_Floating, Metal2D_NonFloating,
+-    Glass2D_Floating, Glass2D_NonFloating };
++    Glass2D_Floating, Glass2D_NonFloating,
++    Metal };  // Nizho's liquid metal, see view/metal.h. Not Metal2D, which somebody may still have saved.
+ 
+-// The styles this dock offers, the first one for everybody who has another saved. To add one: name it here and give it
+-// its drawing in DockPanel::paintEvent(). Settings shows no choice of style while there is one.
+-constexpr PanelStyle kOfferedStyles[] = { PanelStyle::Flat2D_Floating };
++// The styles this dock offers, the first one for everybody who has another saved. To add one: name it here, in
++// isFlat2D() below and in DockPanel if it has the sizes of Flat 2D, and give it its drawing in DockPanel::draw2D().
++// nizho-dock-switch and Settings have the same names.
++constexpr PanelStyle kOfferedStyles[] = { PanelStyle::Flat2D_Floating, PanelStyle::Metal };
+ 
+ constexpr int kDefaultMinSize = 48;
+ constexpr int kDefaultMaxSize = 128;
+@@ -302,10 +305,23 @@ class MultiDockModel : public QObject {
+     setAppearanceProperty(kGeneralCategory, kTooltipFontSize, value);
+   }
+ 
++  // Metal has no high contrast version: Flat then stands in for it, and the choice is kept.
++  static bool highContrast() {
++    const auto config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/kdeglobals";
++    return QSettings(config, QSettings::IniFormat).value("ColorScheme").toString()
++        .remove(' ').contains("HighContrast", Qt::CaseInsensitive);
++  }
++
++  // Another program may have written the file.
++  void readAppearanceConfig() { syncAppearanceConfig(); }
++
++  QString appearanceConfigPath() const { return configHelper_.appearanceConfigPath(); }
++
+   PanelStyle panelStyle() {
+     const auto saved = static_cast<PanelStyle>(
+         appearanceProperty(kGeneralCategory, kPanelStyle, static_cast<int>(kOfferedStyles[0])));
+-    return std::ranges::find(kOfferedStyles, saved) != std::end(kOfferedStyles) ? saved : kOfferedStyles[0];
++    const bool offered = std::ranges::find(kOfferedStyles, saved) != std::end(kOfferedStyles);
++    return offered && !(saved == PanelStyle::Metal && highContrast()) ? saved : kOfferedStyles[0];
+   }
+ 
+   void setPanelStyle(PanelStyle value) {
+@@ -325,7 +341,7 @@ class MultiDockModel : public QObject {
+   bool isGlass() { return is3D() || isGlass2D(); }
+ 
+   bool isFlat2D() {
+-    return panelStyle() == PanelStyle::Flat2D_Floating ||
++    return panelStyle() == PanelStyle::Flat2D_Floating || panelStyle() == PanelStyle::Metal ||
+         panelStyle() == PanelStyle::Flat2D_NonFloating;
+   }
+ 
+@@ -337,7 +353,7 @@ class MultiDockModel : public QObject {
+   bool isFloating() {
+     return panelStyle() == PanelStyle::Glass3D_Floating ||
+         panelStyle() == PanelStyle::Glass2D_Floating ||
+-        panelStyle() == PanelStyle::Flat2D_Floating ||
++        panelStyle() == PanelStyle::Flat2D_Floating || panelStyle() == PanelStyle::Metal ||
+         panelStyle() == PanelStyle::Metal2D_Floating;
+   }
+ 
+diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
+--- a/src/view/dock_panel.cc
++++ b/src/view/dock_panel.cc
+@@ -138,8 +138,12 @@ DockPanel::DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId, Q
+ void DockPanel::reload() {
+   loadAppearanceConfig();
+   isShowingPopup_ = false;  // An open menu goes with its item.
++  animationTimer_->stop();  // So does a dock that was growing or getting small.
++  isAnimationActive_ = isLeaving_ = false;
++  activeItem_ = -1;
+   items_.clear();
+   initUi();
++  isEntering_ = underMouse();  // With the pointer on it, the dock grows at the next move, bar and all.
+   setMask();
+ }
+ 
+@@ -500,7 +504,7 @@ void DockPanel::paintEvent(QPaintEvent* e) {
+   }
+ 
+   QPainter painter(this);
+-  painter.translate(sideRoom_, 0);
++  painter.translate(sideRoom_, endRoom_);
+ 
+   if (is3D()) {
+     drawGlass3D(painter);
+@@ -564,6 +568,18 @@ void DockPanel::drawGlass3D(QPainter& painter) {
+ }
+ 
+ void DockPanel::draw2D(QPainter& painter) {
++  if (isMetal()) {
++    QRect bar((maxWidth_ - backgroundWidth_) / 2, isTop() ? floatingMargin_ : maxHeight_ - backgroundHeight_ - floatingMargin_,
++              backgroundWidth_, backgroundHeight_);
++    if (!isHorizontal()) {
++      bar.moveTo(isLeft() ? floatingMargin_ : maxWidth_ - backgroundWidth_ - floatingMargin_, (maxHeight_ - backgroundHeight_) / 2);
++    }
++    metalBar_.draw(&painter, bar, isHorizontal() ? minBackgroundWidth_ : minBackgroundHeight_,
++                   isHorizontal() ? maxWidth_ : maxHeight_, position_);
++    setBlurRegion(QRegion());  // Nothing shows through it.
++    drawItems(painter);
++    return;
++  }
+   const QColor bgColor = isGlass2D()
+       ? model_->backgroundColor()
+       : isFlat2D()
+@@ -601,6 +617,10 @@ void DockPanel::draw2D(QPainter& painter) {
+     updateBlur(QRect(x, (maxHeight_ - backgroundHeight_) / 2, backgroundWidth_, backgroundHeight_), r);
+   }
+ 
++  drawItems(painter);
++}
++
++void DockPanel::drawItems(QPainter& painter) {
+   // Draw the items from the end to avoid zoomed items getting clipped by
+   // non-zoomed items.
+   for (int i = itemCount() - 1; i >= 0; --i) {
+@@ -679,7 +699,7 @@ void DockPanel::drawTooltipBubble(QPainter& painter) {
+ void DockPanel::updateBlur(const QRect& rect, int radius) {
+   if (!isFlat2D()) { return; }
+   QPainterPath path;
+-  path.addRoundedRect(QRectF(rect.translated(sideRoom_, 0)), radius, radius);
++  path.addRoundedRect(QRectF(rect.translated(sideRoom_, endRoom_)), radius, radius);
+   setBlurRegion(QRegion(path.toFillPolygon().toPolygon()));
+ }
+ 
+@@ -691,7 +711,7 @@ void DockPanel::setBlurRegion(const QRegion& region) {
+ 
+ void DockPanel::mouseMoveEvent(QMouseEvent* e) {
+   const auto x = e->position().x() - sideRoom_;
+-  const auto y = e->position().y();
++  const auto y = e->position().y() - endRoom_;
+ 
+   if (isEntering_) {
+     // Don't do the parabolic zooming if the mouse is outside the minimized area.
+@@ -951,7 +971,7 @@ void DockPanel::showMenu(QMenu* menu, const QRect& item) {
+   constexpr int kGap = 8;
+   constexpr uint kSlide = 3;  // xdg_positioner: slide_x | slide_y
+   Qt::Edge away = Qt::TopEdge;
+-  QRect anchor = item.translated(sideRoom_, 0);
++  QRect anchor = item.translated(sideRoom_, endRoom_);
+   switch (position_) {
+     case PanelPosition::Top:
+       away = Qt::BottomEdge;
+@@ -1325,7 +1345,15 @@ void DockPanel::initLayoutVars() {
+   setIconSizes(minSize_, maxSize_);  // Once more, with the icons as they are now.
+   // A dock with only an icon or two is narrower than a name, so its window has room left and right.
+   sideRoom_ = isHorizontal() ? std::max(0, (kLabelWidth - maxWidth_) / 8 * 4) : 0;
+-  resize(maxWidth_ + 2 * sideRoom_, maxHeight_);
++  endRoom_ = 0;
++  if (isMetal()) {
++    // Its shadow reaches past its ends, as far as the screen has room for it.
++    const int length = isHorizontal() ? maxWidth_ : maxHeight_;
++    const int screen = isHorizontal() ? screenGeometry_.width() : screenGeometry_.height() - kTopBarHeight;
++    const int shadow = std::clamp((screen - length) / 8 * 4, 0, kMetalRoom);
++    (isHorizontal() ? sideRoom_ : endRoom_) = std::max(sideRoom_, shadow);
++  }
++  resize(maxWidth_ + 2 * sideRoom_, maxHeight_ + 2 * endRoom_);
+ }
+ 
+ void DockPanel::setIconSizes(int minSize, int maxSize) {
+@@ -1689,7 +1717,7 @@ void DockPanel::setMask() {
+       const int y = isTop() ? 0 : maxHeight_ - h;
+       region = QRegion(x, y, minWidth_, h);
+     } else {  // Vertical.
+-      const int y = (maxHeight_ - minHeight_) / 2;
++      const int y = endRoom_ + (maxHeight_ - minHeight_) / 2;
+       const int w = !WindowSystem::hasAutoHideManager() && isHidden_ ? 1 : minWidth_;
+       const int x = isLeft() ? 0 : maxWidth_ - w;
+       region = QRegion(x, y, w, minHeight_);
+@@ -1697,7 +1725,7 @@ void DockPanel::setMask() {
+   } else if (isHorizontal()) {
+     region = QRegion(sideRoom_, 0, maxWidth_, maxHeight_);
+   } else {
+-    region = QRegion(isLeft() ? 0 : tooltipSize_, 0, maxWidth_ - tooltipSize_, maxHeight_);
++    region = QRegion(isLeft() ? 0 : tooltipSize_, endRoom_, maxWidth_ - tooltipSize_, maxHeight_);
+   }
+   if (auto* window = WindowSystem::getWindow(this)) {
+     window->setMask(region);
+diff --git a/src/view/dock_panel.h b/src/view/dock_panel.h
+--- a/src/view/dock_panel.h
++++ b/src/view/dock_panel.h
+@@ -44,6 +44,7 @@
+ #include "application_menu_settings_dialog.h"
+ #include "dock_item.h"
+ #include "edit_keyboard_layouts_dialog.h"
++#include "metal.h"
+ #include "wallpaper_settings_dialog.h"
+ 
+ namespace crystaldock {
+@@ -109,10 +110,13 @@ class DockPanel : public QWidget {
+ 
+   bool isGlass() { return is3D() || isGlass2D(); }
+ 
++  // Metal has the sizes and the places of Flat 2D, and its names beside the icons.
+   bool isFlat2D() {
+-    return panelStyle_ == PanelStyle::Flat2D_Floating || panelStyle_ == PanelStyle::Flat2D_NonFloating;
++    return panelStyle_ == PanelStyle::Flat2D_Floating || isMetal() || panelStyle_ == PanelStyle::Flat2D_NonFloating;
+   }
+ 
++  bool isMetal() const { return panelStyle_ == PanelStyle::Metal; }
++
+   bool isMetal2D() {
+     return panelStyle_ == PanelStyle::Metal2D_Floating || panelStyle_ == PanelStyle::Metal2D_NonFloating;
+   }
+@@ -216,7 +220,7 @@ class DockPanel : public QWidget {
+   bool isFloating() const {
+     return panelStyle_ == PanelStyle::Glass3D_Floating ||
+         panelStyle_ == PanelStyle::Glass2D_Floating ||
+-        panelStyle_ == PanelStyle::Flat2D_Floating ||
++        panelStyle_ == PanelStyle::Flat2D_Floating || isMetal() ||
+         panelStyle_ == PanelStyle::Metal2D_Floating;
+   }
+ 
+@@ -312,6 +316,7 @@ class DockPanel : public QWidget {
+   // Drawing logic for each dock style.
+   void drawGlass3D(QPainter& painter);
+   void draw2D(QPainter& painter);  // for 2D styles.
++  void drawItems(QPainter& painter);
+ 
+   void drawTooltip(QPainter& painter);
+   void drawTooltipBubble(QPainter& painter);
+@@ -352,6 +357,8 @@ class DockPanel : public QWidget {
+   // Non-config variables.
+ 
+   int sideRoom_ = 0;  // left and right of a dock that is narrower than a name.
++  int endRoom_ = 0;  // above and below an upright dock, for the shadow of Metal.
++  MetalBar metalBar_;
+   int tooltipSize_;  // the room for the name: its height, or its width when the dock is at the side.
+   int itemSpacing_;  // space between items.
+   int margin3D_;
+diff --git a/src/view/icon_based_dock_item.cc b/src/view/icon_based_dock_item.cc
+--- a/src/view/icon_based_dock_item.cc
++++ b/src/view/icon_based_dock_item.cc
+@@ -46,7 +46,9 @@ IconBasedDockItem::IconBasedDockItem(DockPanel* parent, MultiDockModel* model, c
+ 
+ void IconBasedDockItem::draw(QPainter* painter) const {
+   const auto& icon = icons_[size_ - minSize_];
+-  if (!icon.isNull()) {
++  if (!icon.isNull() && parent_->isMetal()) {
++    drawOnMetal(painter);
++  } else if (!icon.isNull()) {
+     painter->drawPixmap(left_, top_, icon);
+   } else {  // Fall-back "icon".
+     QColor fillColor = model_->backgroundColor();
+@@ -55,6 +57,29 @@ void IconBasedDockItem::draw(QPainter* painter) const {
+   }
+ }
+ 
++void IconBasedDockItem::drawOnMetal(QPainter* painter) const {
++  const qreal dpr = painter->device()->devicePixelRatioF();
++  const auto side = [this](const QPixmap& picture) { return orientation_ == Qt::Horizontal ? picture.height() : picture.width(); };
++  const int rest = qRound(minSize_ * dpr), full = qRound(maxSize_ * dpr);
++  if (metalRest_.isNull() || side(metalRest_) != rest + 2 * metalIconRoom(rest) || side(metalFull_) != full + 2 * metalIconRoom(full)) {
++    const QImage image = icon_.toImage();
++    metalRest_ = QPixmap::fromImage(drawMetalIcon(image, rest, orientation_));
++    metalFull_ = QPixmap::fromImage(drawMetalIcon(image, full, orientation_));
++  }
++  if (size_ == minSize_ || size_ == maxSize_) {
++    const bool resting = size_ == minSize_;
++    drawOnPixels(painter, QPointF(left_, top_), metalIconRoom(resting ? rest : full), resting ? metalRest_ : metalFull_);
++    return;
++  }
++  const qreal scale = static_cast<qreal>(size_) / full;
++  const qreal room = metalIconRoom(full) * scale;
++  painter->save();
++  painter->setRenderHint(QPainter::SmoothPixmapTransform);
++  painter->drawPixmap(QRectF(left_ - room, top_ - room, metalFull_.width() * scale, metalFull_.height() * scale),
++                      metalFull_, QRectF(metalFull_.rect()));
++  painter->restore();
++}
++
+ void IconBasedDockItem::setIcon(const QPixmap& icon) {
+   icon_ = icon;
+   generateIcons(icon);
+@@ -91,6 +116,7 @@ const QPixmap& IconBasedDockItem::getIcon(int size) const {
+ }
+ 
+ void IconBasedDockItem::generateIcons(const QPixmap& icon) {
++  metalRest_ = metalFull_ = QPixmap();
+   QImage image = icon.toImage(); // Convert to QImage for fast scaling.
+   if (image.isNull()) {
+     return;
+diff --git a/src/view/icon_based_dock_item.h b/src/view/icon_based_dock_item.h
+--- a/src/view/icon_based_dock_item.h
++++ b/src/view/icon_based_dock_item.h
+@@ -67,11 +67,14 @@ class IconBasedDockItem : public DockItem {
+  protected:
+   std::vector<QPixmap> icons_;
+   QPixmap icon_;  // the picture that they are made from.
++  // For the Metal style, in pixels of the screen: the icon at rest and at its largest. The sizes between come from the latter.
++  mutable QPixmap metalRest_, metalFull_;
+ 
+   QString iconName_;
+ 
+  private:
+   void generateIcons(const QPixmap& icon);
++  void drawOnMetal(QPainter* painter) const;
+ 
+   friend class DockPanel;
+ };
+diff --git a/src/view/metal.cc b/src/view/metal.cc
+new file mode 100644
+--- /dev/null
++++ b/src/view/metal.cc
+@@ -0,0 +1,383 @@
++/*
++ * This file is part of Crystal Dock.
++ * Copyright (C) 2026 Nizho contributors
++ *
++ * Crystal Dock is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Crystal Dock is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Crystal Dock.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "metal.h"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <thread>
++#include <vector>
++
++namespace crystaldock {
++
++namespace {
++
++// The bar is worked out as if it were this high, whatever its size on the screen.
++constexpr float kHeight = 72;
++constexpr float kRadius = kHeight / 2;
++constexpr int kSteps = 4096;
++
++struct Rgb {
++  float r, g, b;
++  Rgb operator*(float f) const { return {r * f, g * f, b * f}; }
++  Rgb operator+(const Rgb& o) const { return {r + o.r, g + o.g, b + o.b}; }
++};
++
++Rgb rgb(const char* hex) {
++  const QColor color(hex);
++  return {static_cast<float>(color.redF()), static_cast<float>(color.greenF()), static_cast<float>(color.blueF())};
++}
++
++Rgb mix(const Rgb& a, const Rgb& b, float t) { return a * (1 - t) + b * t; }
++
++float unit(float x) { return std::clamp(x, 0.f, 1.f); }
++
++float smooth(float from, float to, float x) {
++  const float t = unit((x - from) / (to - from));
++  return t * t * (3 - 2 * t);
++}
++
++float linear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
++
++float luminance(const Rgb& c) {
++  // A table: this is asked for every pixel.
++  static const auto table = [] {
++    std::array<float, 1025> t;
++    for (int i = 0; i <= 1024; ++i) { t[i] = linear(i / 1024.f); }
++    return t;
++  }();
++  const auto at = [](float x) { return table[static_cast<int>(unit(x) * 1024 + 0.5f)]; };
++  return 0.2126f * at(c.r) + 0.7152f * at(c.g) + 0.0722f * at(c.b);
++}
++
++// What the metal mirrors, from one band of light to the next: dark, a thin line, dark, slowly up to white, and down.
++const std::array<Rgb, kSteps>& bands() {
++  static const auto table = [] {
++    const std::pair<float, Rgb> stops[] = {
++        {0, rgb("#02130d")}, {.10f, rgb("#031d14")}, {.165f, rgb("#0b5a40")}, {.185f, rgb("#a9f3d3")},
++        {.197f, rgb("#06291d")}, {.30f, rgb("#042219")}, {.46f, rgb("#074732")}, {.63f, rgb("#0f7d57")},
++        {.745f, rgb("#57cfa0")}, {.80f, rgb("#eafff6")}, {.838f, rgb("#f6fffb")}, {.858f, rgb("#0c4433")},
++        {.90f, rgb("#02130d")}, {1, rgb("#02130d")}};
++    std::array<Rgb, kSteps> t;
++    for (int i = 0, s = 0; i < kSteps; ++i) {
++      const float x = (i + 0.5f) / kSteps;
++      while (x > stops[s + 1].first) { ++s; }
++      t[i] = mix(stops[s].second, stops[s + 1].second, (x - stops[s].first) / (stops[s + 1].first - stops[s].first));
++    }
++    return t;
++  }();
++  return table;
++}
++
++// The middle of the bar has the same bands with less light, so that the icons stay easy to read.
++const std::array<Rgb, kSteps + 1>& calmBands() {
++  static const auto table = [] {
++    std::array<Rgb, kSteps + 1> t;
++    for (int i = 0; i <= kSteps; ++i) {
++      t[i] = mix(rgb("#04241a"), rgb("#1f9068"), std::pow(unit(1.15f * i / kSteps), 0.62f));
++    }
++    return t;
++  }();
++  return table;
++}
++
++// How deep a point lies inside the bar (negative outside), and the direction to the nearest edge.
++struct Edge { float depth, x, y; };
++
++Edge edge(float x, float y, float length) {
++  const float cx = length / 2;
++  const float ox = std::max(std::abs(x - cx) - (cx - kRadius), 0.f);
++  const float oy = std::abs(y - kRadius);
++  const float away = std::hypot(ox, oy);
++  if (away < 1e-6f) { return {kRadius, 0, 1}; }
++  return {kRadius - away, std::copysign(ox / away, x - cx), std::copysign(oy / away, y - kRadius)};
++}
++
++struct Pixel { float r, g, b, a; };
++
++// One point of the bar. Along the edge of the screen is x, towards it is y; light and shadow come from above, so they
++// need to know which way is up.
++Pixel point(float x, float y, float length, float perPixel, float room, PanelPosition position) {
++  const bool upright = position == PanelPosition::Left || position == PanelPosition::Right;
++  const auto at = edge(x, y, length);
++  float shadow = 0;
++  if (at.depth < 1) {
++    const auto depth = [&](float down) { return upright ? edge(x - down, y, length).depth : edge(x, y - down, length).depth; };
++    const float far = std::max(-depth(9), 0.f), near = std::max(-depth(1.5f), 0.f);
++    shadow = 1 - (1 - 0.36f * std::exp(-far * far / 330)) * (1 - 0.34f * std::exp(-near / 1.8f));
++    shadow *= 1 - smooth(room * 0.4f, room, -at.depth);
++  }
++  const float cover = unit(at.depth * perPixel + 0.5f);
++  if (cover <= 0) { return {0, 0, 0, shadow}; }
++
++  const float depth = std::max(at.depth, 0.f);
++  const float u = x / length, v = y / kHeight;
++  const float rim = 1 - unit(depth / kRadius);
++  const float dome = std::sqrt(1 - rim * rim);
++  const float warp = .15f * std::sin(5.6f * u + .4f) + .07f * std::sin(9.1f * u - 2 * v + .9f) + .03f * std::sin(14.3f * u + 2.6f * v);
++  const float place = .47f + 2 * u + .95f * (v - .5f) * (.95f + .38f * std::sin(4.1f * u + .2f)) + warp
++      - 1.15f * std::pow(1 - dome, 1.15f) * (1 + .35f * at.y);
++  // The three colours a hair apart, as at the edge of a drop.
++  const auto band = [&](float shift) { const float t = place + shift; return bands()[std::min(static_cast<int>((t - std::floor(t)) * kSteps), kSteps - 1)]; };
++  Rgb body{band(-.005f).r, band(0).g, band(.006f).b};
++  body = mix(body, calmBands()[static_cast<int>(unit(luminance(body)) * kSteps)], .84f * smooth(9, 19, depth));
++
++  const float right = !upright ? at.x : position == PanelPosition::Left ? -at.y : at.y;
++  const float down = upright ? at.x : at.y;
++  const float turned = right * .5f + down * .86f;
++  const float groove = (depth - 2.6f) / 1.2f;
++  body = body * (1 - .45f * std::exp(-groove * groove));
++  const float back = unit(turned);
++  const float line = unit(.22f + .78f * std::pow(unit(-turned), 1.2f) + .35f * back * back) * unit(1.5f - depth);
++  body = mix(body, rgb("#e6fff5"), line);
++  return {body.r * cover, body.g * cover, body.b * cover, cover + shadow * (1 - cover)};
++}
++
++QRgb pack(const Pixel& p) {
++  const auto byte = [](float x) { return static_cast<int>(unit(x) * 255 + 0.5f); };
++  return qRgba(byte(p.r), byte(p.g), byte(p.b), byte(p.a));
++}
++
++// One value for every pixel of a picture.
++struct Plane {
++  int w, h;
++  std::vector<float> v;
++  Plane(int width, int height) : w(width), h(height), v(width * height) {}
++  float& at(int x, int y) { return v[y * w + x]; }
++  float get(int x, int y) const { return x < 0 || y < 0 || x >= w || y >= h ? 0 : v[y * w + x]; }
++};
++
++Plane blurred(const Plane& in, float sigma) {
++  const int reach = static_cast<int>(3 * sigma) + 1;
++  std::vector<float> kernel(2 * reach + 1);
++  float sum = 0;
++  for (int i = -reach; i <= reach; ++i) { sum += kernel[i + reach] = std::exp(-0.5f * i * i / (sigma * sigma)); }
++  Plane half(in.w, in.h), out(in.w, in.h);
++  for (int y = 0; y < in.h; ++y) {
++    for (int x = 0; x < in.w; ++x) {
++      for (int i = -reach; i <= reach; ++i) { half.at(x, y) += kernel[i + reach] / sum * in.get(x + i, y); }
++    }
++  }
++  for (int y = 0; y < in.h; ++y) {
++    for (int x = 0; x < in.w; ++x) {
++      for (int i = -reach; i <= reach; ++i) { out.at(x, y) += kernel[i + reach] / sum * half.get(x, y + i); }
++    }
++  }
++  return out;
++}
++
++// The shape made larger by `radius` pixels, which need not be whole.
++Plane grown(const Plane& in, float radius) {
++  Plane out = in;
++  for (int i = 0; i < 24; ++i) {
++    const float dx = radius * std::cos(i * 2 * M_PI / 24), dy = radius * std::sin(i * 2 * M_PI / 24);
++    const int x0 = std::floor(dx), y0 = std::floor(dy);
++    const float fx = dx - x0, fy = dy - y0;
++    for (int y = 0; y < in.h; ++y) {
++      for (int x = 0; x < in.w; ++x) {
++        const float there = (in.get(x + x0, y + y0) * (1 - fx) + in.get(x + x0 + 1, y + y0) * fx) * (1 - fy)
++            + (in.get(x + x0, y + y0 + 1) * (1 - fx) + in.get(x + x0 + 1, y + y0 + 1) * fx) * fy;
++        out.at(x, y) = std::max(out.at(x, y), there);
++      }
++    }
++  }
++  return out;
++}
++
++}  // namespace
++
++QImage drawMetalBar(int length, int thickness, int room, PanelPosition position) {
++  const bool upright = position == PanelPosition::Left || position == PanelPosition::Right;
++  const float scale = thickness / kHeight;
++  const int w = length + 2 * room, h = thickness + 2 * room;
++  QImage image(upright ? QSize(h, w) : QSize(w, h), QImage::Format_ARGB32_Premultiplied);
++  constexpr int kSamples = 2;  // each way, in every pixel
++  uchar* bits = image.bits();
++  const auto stride = image.bytesPerLine();
++  const auto rows = [&](int from, int to) {
++    for (int row = from; row < to; ++row) {
++      auto* line = reinterpret_cast<QRgb*>(bits + row * stride);
++      for (int column = 0; column < image.width(); ++column) {
++        // Along the bar, and from the desktop towards the edge of the screen.
++        const int along = upright ? row : column;
++        const int across = !upright ? row : position == PanelPosition::Left ? h - 1 - column : column;
++        Pixel sum{0, 0, 0, 0};
++        for (int i = 0; i < kSamples * kSamples; ++i) {
++          const float x = (along - room + (i % kSamples + 0.5f) / kSamples) / scale;
++          const float y = (across - room + (i / kSamples + 0.5f) / kSamples) / scale;
++          const auto p = point(x, y, length / scale, scale, room / scale, position);
++          sum = {sum.r + p.r, sum.g + p.g, sum.b + p.b, sum.a + p.a};
++        }
++        constexpr float n = kSamples * kSamples;
++        line[column] = pack({sum.r / n, sum.g / n, sum.b / n, sum.a / n});
++      }
++    }
++  };
++  bands(); calmBands(); luminance({0, 0, 0});  // the tables, before several ask for them
++  constexpr int kThreads = 4;
++  std::vector<std::jthread> threads;
++  for (int i = 0; i < kThreads; ++i) {
++    threads.emplace_back(rows, image.height() * i / kThreads, image.height() * (i + 1) / kThreads);
++  }
++  threads.clear();
++  return image;
++}
++
++int metalIconRoom(int size) { return static_cast<int>(std::ceil(size / 8.f)) + 1; }
++
++QImage drawMetalIcon(const QImage& icon, int size, Qt::Orientation orientation) {
++  QImage image = (orientation == Qt::Horizontal ? icon.scaledToHeight(size, Qt::SmoothTransformation)
++                                                      : icon.scaledToWidth(size, Qt::SmoothTransformation))
++      .convertToFormat(QImage::Format_ARGB32_Premultiplied);
++  image.setDevicePixelRatio(1);  // from here on, pixels are pixels
++  const int room = metalIconRoom(size);
++  const float scale = size / 48.f;  // the seam and the line grow with the icon
++  const int w = image.width() + 2 * room, h = image.height() + 2 * room;
++  Plane alpha(w, h), light(w, h);
++  float cx = 0, cy = 0, count = 0;
++  for (int y = 0; y < image.height(); ++y) {
++    const auto* line = reinterpret_cast<const QRgb*>(image.constScanLine(y));
++    for (int x = 0; x < image.width(); ++x) {
++      const float a = qAlpha(line[x]) / 255.f;
++      alpha.at(x + room, y + room) = a;
++      if (a <= 0) { continue; }
++      const Rgb c = Rgb{qRed(line[x]) / 255.f, qGreen(line[x]) / 255.f, qBlue(line[x]) / 255.f} * (1 / a);
++      light.at(x + room, y + room) = luminance(c) * a;
++      if (a > 0.5f) { cx += x + room; cy += y + room; ++count; }
++    }
++  }
++  const Plane around = grown(alpha, 0.8f * scale);
++  const Plane seam = blurred(around, 1.5f * scale);  // outside the line too: the line can stand on a band of light
++  // How light the icon is next to each place of its outline.
++  const Plane weight = blurred(alpha, 0.9f * scale), lit = blurred(light, 0.9f * scale);
++
++  // Dark along a good part of its outline: the icon gets one even light line. Another gets it only where it is dark.
++  std::array<std::vector<float>, 72> outline;
++  Plane outside(w, h);
++  for (size_t i = 0; i < outside.v.size(); ++i) { outside.v[i] = 1 - alpha.v[i]; }
++  const Plane rim = grown(outside, scale);
++  for (int y = 0; y < h; ++y) {
++    for (int x = 0; x < w && count > 0; ++x) {
++      if (alpha.at(x, y) < 0.98f || rim.get(x, y) <= 0.5f) { continue; }
++      const float turn = std::atan2(y - cy / count, x - cx / count) / (2 * M_PI) + 0.5f;
++      outline[static_cast<int>(turn * 72) % 72].push_back(light.at(x, y));
++    }
++  }
++  int seen = 0, dark = 0;
++  for (auto& part : outline) {
++    if (part.empty()) { continue; }
++    ++seen;
++    auto middle = part.begin() + part.size() * 7 / 10;
++    std::nth_element(part.begin(), middle, part.end());
++    if (*middle < 0.13f) { ++dark; }
++  }
++  const bool isDark = dark > 0.08f * seen;
++
++  QImage out(w, h, QImage::Format_ARGB32_Premultiplied);
++  const Rgb seamColor = rgb("#04140e"), shade = rgb("#010805"), line = rgb("#b5dcca"), soft = rgb("#6ba08b");
++  for (int y = 0; y < h; ++y) {
++    auto* to = reinterpret_cast<QRgb*>(out.scanLine(y));
++    for (int x = 0; x < w; ++x) {
++      const float s = 0.8f * unit(1.75f * seam.get(x, y - std::lround(0.8f * scale)));
++      const float own = lit.get(x, y) / std::max(weight.get(x, y), 1e-3f);
++      const float isLit = isDark ? 1 : unit((0.15f - own) / 0.05f);
++      const float ring = unit(around.get(x, y) - alpha.get(x, y)) * (0.7f + 0.3f * isLit);
++      const Rgb color = isDark ? line : mix(shade, soft, isLit);
++      const Rgb c = seamColor * (s * (1 - ring)) + color * ring;
++      to[x] = pack({c.r, c.g, c.b, s * (1 - ring) + ring});
++    }
++  }
++  QPainter painter(&out);
++  painter.drawImage(room, room, image);
++  return out;
++}
++
++void drawMetalSeat(QPainter* painter, const QRectF& marks) {
++  painter->save();
++  painter->setRenderHint(QPainter::Antialiasing);
++  painter->setPen(Qt::NoPen);
++  for (const auto& [reach, alpha] : {std::pair{3., .3}, std::pair{2., .5}, std::pair{1., .7}}) {
++    QColor color("#04140e");
++    color.setAlphaF(alpha);
++    painter->setBrush(color);
++    const QRectF seat = marks.adjusted(-reach, -reach, reach, reach);
++    const qreal radius = std::min(seat.width(), seat.height()) / 2;
++    painter->drawRoundedRect(seat, radius, radius);
++  }
++  painter->restore();
++}
++
++void drawOnPixels(QPainter* painter, const QPointF& corner, int room, const QPixmap& picture) {
++  const qreal dpr = painter->device()->devicePixelRatioF();
++  const QPointF at = painter->transform().map(corner) * dpr;
++  painter->save();
++  painter->resetTransform();
++  painter->scale(1 / dpr, 1 / dpr);
++  painter->drawPixmap(qRound(at.x()) - room, qRound(at.y()) - room, picture);
++  painter->restore();
++}
++
++void MetalBar::draw(QPainter* painter, const QRect& bar, int rest, int full, PanelPosition position) {
++  const bool upright = position == PanelPosition::Left || position == PanelPosition::Right;
++  const qreal dpr = painter->device()->devicePixelRatioF();
++  const auto pixels = [dpr](int x) { return qRound(x * dpr); };
++  const int thickness = pixels(upright ? bar.width() : bar.height());
++  const int length = pixels(upright ? bar.height() : bar.width());
++  const int room = pixels(kMetalRoom);
++  if (thickness != thickness_ || room != room_ || position != position_) {
++    rest_ = full_ = {};
++    thickness_ = thickness;
++    room_ = room;
++    position_ = position;
++  }
++  for (auto [picture, wanted] : {std::pair{&rest_, pixels(rest)}, std::pair{&full_, pixels(full)}}) {
++    if (picture->length != wanted) {
++      *picture = {wanted, QPixmap::fromImage(drawMetalBar(wanted, thickness, room, position))};
++    }
++  }
++
++  // On its way from one length to the other the round ends stay as they are and only the calm middle is stretched.
++  const auto& from = length - rest_.length < full_.length - length ? rest_ : full_;
++  if (from.length == length) {
++    drawOnPixels(painter, bar.topLeft(), room, from.pixmap);
++    return;
++  }
++  const QPointF at = painter->transform().map(QPointF(bar.topLeft())) * dpr;
++  const int x = qRound(at.x()) - room, y = qRound(at.y()) - room;
++  const int end = room + std::min(thickness, std::min(length, from.length) / 2);
++  const int across = thickness + 2 * room;
++  const int middle = length + 2 * room - 2 * end, had = from.length + 2 * room - 2 * end;
++  painter->save();
++  painter->resetTransform();
++  painter->scale(1 / dpr, 1 / dpr);
++  const auto part = [&](int to, int size, int source, int sourceSize) {
++    if (upright) {
++      painter->drawPixmap(QRect(x, y + to, across, size), from.pixmap, QRect(0, source, across, sourceSize));
++    } else {
++      painter->drawPixmap(QRect(x + to, y, size, across), from.pixmap, QRect(source, 0, sourceSize, across));
++    }
++  };
++  part(0, end, 0, end);
++  part(end + middle, end, end + had, end);
++  painter->setRenderHint(QPainter::SmoothPixmapTransform);
++  part(end, middle, end, had);
++  painter->restore();
++}
++
++}  // namespace crystaldock
+diff --git a/src/view/metal.h b/src/view/metal.h
+new file mode 100644
+--- /dev/null
++++ b/src/view/metal.h
+@@ -0,0 +1,71 @@
++/*
++ * This file is part of Crystal Dock.
++ * Copyright (C) 2026 Nizho contributors
++ *
++ * Crystal Dock is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Crystal Dock is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Crystal Dock.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef CRYSTALDOCK_METAL_H_
++#define CRYSTALDOCK_METAL_H_
++
++#include <QImage>
++#include <QPainter>
++#include <QPixmap>
++
++#include "model/multi_dock_model.h"
++
++namespace crystaldock {
++
++// The Metal style: dark emerald liquid metal, the same in Light and Dark. Each picture here is made once, for the
++// pixels of the screen, and then only copied. Nothing is worked out while the dock rests.
++
++// How far the shadow reaches past the ends of the bar.
++constexpr int kMetalRoom = 32;
++constexpr char kMetalMarkColor[] = "#e6e8eb";
++constexpr char kMetalSeparatorColor[] = "#4dffffff";
++
++// The bar with its shadow, `room` pixels larger on every side. `length` runs along the edge of the screen.
++QImage drawMetalBar(int length, int thickness, int room, PanelPosition position);
++
++// An icon of `size` pixels with a dark seam around it, and a light line where the icon itself is dark (Terminal, the
++// Trash): without it they vanish on the metal. The picture is metalIconRoom(size) larger on every side.
++QImage drawMetalIcon(const QImage& icon, int size, Qt::Orientation orientation);
++int metalIconRoom(int size);
++
++// The same dark seam under the marks of open windows, which can stand on a band of light.
++void drawMetalSeat(QPainter* painter, const QRectF& marks);
++
++// Draws a picture of screen pixels with its corner at `corner`, on whole pixels.
++void drawOnPixels(QPainter* painter, const QPointF& corner, int room, const QPixmap& picture);
++
++class MetalBar {
++ public:
++  // `rest` and `full`: the length of the bar at rest and with the icons under the pointer at their largest.
++  void draw(QPainter* painter, const QRect& bar, int rest, int full, PanelPosition position);
++
++ private:
++  struct Picture {
++    int length = 0;
++    QPixmap pixmap;
++  };
++
++  Picture rest_, full_;
++  int thickness_ = 0;
++  int room_ = 0;
++  PanelPosition position_ = PanelPosition::Bottom;
++};
++
++}  // namespace crystaldock
++
++#endif  // CRYSTALDOCK_METAL_H_
+diff --git a/src/view/multi_dock_view.cc b/src/view/multi_dock_view.cc
+--- a/src/view/multi_dock_view.cc
++++ b/src/view/multi_dock_view.cc
+@@ -21,8 +21,10 @@
+ #include <algorithm>
+ 
+ #include <QCoreApplication>
++#include <QFile>
+ #include <QGuiApplication>
+ #include <QMessageBox>
++#include <QStandardPaths>
+ 
+ #include "display/window_system.h"
+ 
+@@ -30,6 +32,7 @@ namespace crystaldock {
+ 
+ MultiDockView::MultiDockView(MultiDockModel* model)
+     : model_(model),
++      style_(model->panelStyle()),
+       desktopEnv_(DesktopEnv::getDesktopEnv()) {
+   connect(model_, SIGNAL(wallpaperChanged(int)), this,
+           SLOT(setWallpaper(int)));
+@@ -38,6 +41,31 @@ MultiDockView::MultiDockView(MultiDockModel* model)
+   // WindowSystem hears of a new or lost screen first, so its list is up to date here.
+   connect(qGuiApp, &QGuiApplication::screenAdded, this, &MultiDockView::updateScreens);
+   connect(qGuiApp, &QGuiApplication::screenRemoved, this, &MultiDockView::updateScreens);
++  // A program that writes settings puts a new file in the place of the old one, so wait a moment and look for it again.
++  settled_.setSingleShot(true);
++  settled_.setInterval(100);
++  connect(&watcher_, &QFileSystemWatcher::fileChanged, &settled_, qOverload<>(&QTimer::start));
++  connect(&settled_, &QTimer::timeout, this, &MultiDockView::followStyle);
++  watchFiles();
++}
++
++void MultiDockView::watchFiles() {
++  const auto config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
++  for (const auto& file : {model_->appearanceConfigPath(), config + "/kdeglobals"}) {
++    if (QFile::exists(file) && !watcher_.files().contains(file)) {
++      watcher_.addPath(file);
++    }
++  }
++}
++
++void MultiDockView::followStyle() {
++  watchFiles();
++  model_->readAppearanceConfig();
++  if (model_->panelStyle() == style_) { return; }
++  style_ = model_->panelStyle();
++  for (const auto& dock : docks_) {
++    dock.second->reloadAll();
++  }
+ }
+ 
+ /* static */ bool MultiDockView::checkPlatformSupported(const QApplication& app) {
+diff --git a/src/view/multi_dock_view.h b/src/view/multi_dock_view.h
+--- a/src/view/multi_dock_view.h
++++ b/src/view/multi_dock_view.h
+@@ -23,7 +23,9 @@
+ #include <unordered_map>
+ 
+ #include <QApplication>
++#include <QFileSystemWatcher>
+ #include <QObject>
++#include <QTimer>
+ 
+ #include "dock_panel.h"
+ #include <desktop/desktop_env.h>
+@@ -54,8 +56,16 @@ class MultiDockView : public QObject {
+   bool setWallpaper();
+   bool setWallpaper(int screen);
+ 
++  // The style was changed in Settings: the docks take it at once, without starting again.
++  void followStyle();
++
+  private:
++  void watchFiles();
++
+   MultiDockModel* model_;  // No ownership.
++  QFileSystemWatcher watcher_;  // our own settings, and KDE's colours for high contrast.
++  QTimer settled_;
++  PanelStyle style_;
+   std::unordered_map<QScreen*, std::unique_ptr<DockPanel>> docks_;
+   DesktopEnv* desktopEnv_;
+ };
+diff --git a/src/view/program.cc b/src/view/program.cc
+--- a/src/view/program.cc
++++ b/src/view/program.cc
+@@ -110,6 +110,11 @@ void Program::draw(QPainter *painter) const {
+     const auto totalSize = taskCount * size + (taskCount - 1) * spacing;
+     auto x = left_ + (getWidth() - totalSize) / 2 + size / 2;
+     auto y = top_ + (getHeight() - totalSize) / 2 + size / 2;
++    if (parent_->isMetal()) {
++      const int across = parent_->taskIndicatorPos();
++      drawMetalSeat(painter, isHorizontal() ? QRectF(x - size / 2 + 0.5, across + 0.5, totalSize, size)
++                                            : QRectF(across + 0.5, y - size / 2 + 0.5, size, totalSize));
++    }
+     for (int i = 0; i < taskCount; ++i) {
+       // If bouncing launcher icon is not enabled, we use active color
+       // to provide feedback.
+@@ -122,7 +127,7 @@ void Program::draw(QPainter *painter) const {
+                       parent_->taskIndicatorPos(), y,
+                       size, DockPanel::k3DPanelThickness, baseColor, painter);
+       } else if (parent_->isFlat2D()) {
+-        const auto baseColor = useActiveColor
++        const auto baseColor = parent_->isMetal() ? QColor(kMetalMarkColor) : useActiveColor
+             ? model_->activeIndicatorColor2D() : model_->inactiveIndicatorColor2D();
+         drawIndicatorFlat2D(orientation_, x, parent_->taskIndicatorPos(),
+                             parent_->taskIndicatorPos(), y,
+diff --git a/src/view/separator.cc b/src/view/separator.cc
+--- a/src/view/separator.cc
++++ b/src/view/separator.cc
+@@ -58,6 +58,8 @@ void Separator::draw(QPainter* painter) const {
+ 
+   if (parent_->isGlass()) {
+     // For Glass 2D/3D styles, do not draw anything.
++  } else if (parent_->isMetal()) {
++    painter->fillRect(rect, QColor(kMetalSeparatorColor));
+   } else if (parent_->isFlat2D()) {
+     painter->fillRect(rect, model_->borderColor());
+   } else {  // Metal 2D.

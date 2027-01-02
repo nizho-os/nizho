@@ -9,7 +9,7 @@ set -eu
 version=2.16.0
 cd /build
 spec=~/rpmbuild/SPECS/crystal-dock.spec
-patches="nizho-look nizho-per-user nizho-discovery nizho-scopes nizho-windows nizho-starting nizho-screens nizho-menu nizho-one-dock nizho-fit"
+patches="nizho-look nizho-per-user nizho-discovery nizho-scopes nizho-windows nizho-starting nizho-screens nizho-menu nizho-one-dock nizho-fit nizho-metal"
 
 source_rpm() { dnf --setopt=zchunk=False --setopt=retries=10 download -q --source "$1"; }
 
@@ -52,7 +52,7 @@ build() {
         lines="$lines\\nPatch$n:       $name.patch"
         n=$((n + 1))
     done
-    sed -i -e 's/^Release:\( *\)\([^%]*\)/Release:\1\2.nizho7/' \
+    sed -i -e 's/^Release:\( *\)\([^%]*\)/Release:\1\2.nizho8/' \
            -e "s/^Source0:.*/&$lines/" \
            -e '/^BuildRequires:  cmake(LayerShellQt)/a BuildRequires:  cmake(KF6WindowSystem)' "$spec"
     n=100
