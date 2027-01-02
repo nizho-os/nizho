@@ -1,4 +1,4 @@
-//! Settings > Appearance > Dock: which dock runs (Ribbon or Classic), where Classic sits, how large it is, and hiding.
+//! Settings > Appearance > Dock: which dock runs (Ribbon or Classic), how Classic looks, where it sits and how large it is, and hiding.
 //! `nizho-dock-switch` does the work; each dock keeps its own settings.
 
 use crate::run_ok;
@@ -35,6 +35,10 @@ fn picture(kind: &str, dark: bool) -> &'static [u8] {
     match (kind, dark) {
         ("ribbon", false) => include_bytes!("../pictures/dock-ribbon-light.png"),
         ("ribbon", true) => include_bytes!("../pictures/dock-ribbon-dark.png"),
+        ("flat", false) => include_bytes!("../pictures/dock-flat-light.png"),
+        ("flat", true) => include_bytes!("../pictures/dock-flat-dark.png"),
+        ("metal", false) => include_bytes!("../pictures/dock-metal-light.png"),
+        ("metal", true) => include_bytes!("../pictures/dock-metal-dark.png"),
         (_, false) => include_bytes!("../pictures/dock-classic-light.png"),
         (_, true) => include_bytes!("../pictures/dock-classic-dark.png"),
     }
@@ -47,6 +51,8 @@ struct Status {
     running: String,
     classic_position: String,
     classic_size: String,
+    /// "none" when this version of Nizho has a Classic dock without styles.
+    classic_style: String,
     /// The docks that hide until the pointer comes to their edge.
     ribbon_hides: bool,
     classic_hides: bool,
@@ -68,6 +74,7 @@ fn parse(out: &str) -> Status {
         running: get("running", "unknown"),
         classic_position: get("classic_position", "bottom"),
         classic_size: get("classic_size", "normal"),
+        classic_style: get("classic_style", "flat"),
         ribbon_hides: get("ribbon_hide", "off") == "on",
         classic_hides: get("classic_hide", "off") == "on",
         fallback: get("fallback", "no") == "yes",
@@ -129,9 +136,9 @@ impl Status {
 }
 
 /// Changes a setting of a dock. It reads its settings when it starts, so it is restarted; `restart` makes one restart
-/// of quick changes.
+/// of quick changes. A style it takes while it runs.
 fn change(what: &str, which: &str, value: &str) -> bool {
-    run_ok("nizho-dock-switch", &[what, which, value]) && run_ok("nizho-dock-switch", &["restart", "--wait"])
+    run_ok("nizho-dock-switch", &[what, which, value]) && (what == "style" || run_ok("nizho-dock-switch", &["restart", "--wait"]))
 }
 
 type Work = Box<dyn FnOnce() -> bool + Send>;
@@ -240,11 +247,24 @@ pub fn card_row(title: &str, cards: &[&gtk4::ToggleButton]) -> adw::PreferencesR
     holder
 }
 
+/// Puts the title of a row of cards above them, where the titles of the other rows stand.
+fn name_above(row: &adw::PreferencesRow, title: &str) {
+    let Some(cards) = row.child() else { return };
+    row.set_child(gtk4::Widget::NONE);
+    let name = gtk4::Label::builder().label(title).halign(gtk4::Align::Start).margin_start(12).margin_top(12).build();
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    column.append(&name);
+    column.append(&cards);
+    row.set_child(Some(&column));
+}
+
 struct Ui {
     line: adw::ActionRow,
     cards: Vec<Choice>,
     /// The row with the cards: with one dock there is nothing to choose.
     choice: adw::PreferencesRow,
+    /// How Classic looks: cards again, with their name above them.
+    style: (adw::PreferencesRow, Vec<Choice>),
     /// Where Classic is and how large. The Ribbon is at the bottom, in the middle, and follows the screen.
     position: (adw::ActionRow, Vec<Choice>),
     size: (adw::ActionRow, Vec<Choice>),
@@ -274,6 +294,11 @@ impl Ui {
             for (b, value) in buttons {
                 b.set_active(on && now.as_str() == *value);
             }
+        }
+        self.style.0.set_visible(st.shown() == "classic" && st.classic_style != "none");
+        self.style.0.set_sensitive(on);
+        for (b, value) in &self.style.1 {
+            b.set_active(on && st.classic_style == *value);
         }
         self.hide.set_sensitive(on);
         self.hide.set_active(on && st.hides());
@@ -319,6 +344,7 @@ impl Ui {
         let lead = match what {
             "position" => "Couldn't move the dock.",
             "size" => "Couldn't change the size of the dock.",
+            "style" => "Couldn't change the style of the dock.",
             _ => "Couldn't change when the dock hides.",
         };
         if self.busy.get() {
@@ -375,6 +401,12 @@ pub fn group() -> adw::PreferencesGroup {
     let choice = card_row("Dock style", &cards.iter().map(|(b, _)| b).collect::<Vec<_>>());
     group.add(&choice);
 
+    let styles: Vec<Choice> = [("Flat", "flat"), ("Metal", "metal")].map(|(label, kind)| (card(label, move |dark| picture(kind, dark), None), kind)).into();
+    styles[1].0.set_group(Some(&styles[0].0));
+    let style = card_row("Style", &styles.iter().map(|(b, _)| b).collect::<Vec<_>>());
+    name_above(&style, "Style");
+    group.add(&style);
+
     let row = |title: &str, options: &[(&str, &'static str)]| {
         let row = adw::ActionRow::new();
         row.set_title(title);
@@ -390,7 +422,7 @@ pub fn group() -> adw::PreferencesGroup {
     hide.set_subtitle(HIDES);
     group.add(&hide);
 
-    let ui = Rc::new(Ui { line, cards, choice, position, size, hide, setting: Cell::new(false), busy: Cell::new(false), waiting: RefCell::default() });
+    let ui = Rc::new(Ui { line, cards, choice, style: (style, styles), position, size, hide, setting: Cell::new(false), busy: Cell::new(false), waiting: RefCell::default() });
     for (b, kind) in &ui.cards {
         let (weak, kind) = (Rc::downgrade(&ui), *kind);
         b.connect_clicked(move |_| {
@@ -399,7 +431,7 @@ pub fn group() -> adw::PreferencesGroup {
             }
         });
     }
-    for (what, (_, buttons)) in [("position", &ui.position), ("size", &ui.size)] {
+    for (what, buttons) in [("position", &ui.position.1), ("size", &ui.size.1), ("style", &ui.style.1)] {
         for (b, value) in buttons {
             let (weak, value) = (Rc::downgrade(&ui), *value);
             b.connect_toggled(move |b| {
@@ -509,11 +541,13 @@ mod tests {
         let s = parse("");
         assert_eq!((s.running.as_str(), s.choice.as_str(), s.fallback), ("unknown", "classic", false));
         assert_eq!((s.classic_position.as_str(), s.classic_size.as_str(), s.hides()), ("bottom", "normal", false));
+        assert_eq!(s.classic_style, "flat");
+        assert_eq!(parse("classic_style=metal\n").classic_style, "metal");
     }
 
     #[test]
     fn the_pictures_are_twice_the_card() {
-        for kind in ["ribbon", "classic"] {
+        for kind in ["ribbon", "classic", "flat", "metal"] {
             for dark in [false, true] {
                 let p = picture(kind, dark);
                 let size = |at: usize| u32::from_be_bytes(p[at..at + 4].try_into().unwrap()) as i32;

@@ -69,7 +69,7 @@ WORDS = {
     "system/nizho-home-network": [("home.rs", '"list"'), ("home.rs", '"set"')],
     "system/nizho-sign-in": [("sign_in.rs", '"auto"'), ("sign_in.rs", '"ask"'), ("sign_in.rs", '"status"')],
     "system/nizho-crest-switch": [("desktop.rs", '"status"'), ("desktop.rs", '"on"'), ("desktop.rs", '"off"')],
-    "system/nizho-dock-switch": [("dock.rs", '"status"'), ("dock.rs", '"position"'), ("dock.rs", '"size"'), ("dock.rs", '"hide"'), ("dock.rs", '"restart"'),
+    "system/nizho-dock-switch": [("dock.rs", '"status"'), ("dock.rs", '"position"'), ("dock.rs", '"size"'), ("dock.rs", '"hide"'), ("dock.rs", '"style"'), ("dock.rs", '"restart"'),
                                  ("dock.rs", '"--wait"'), ("dock.rs", '"ribbon"'), ("dock.rs", '"classic"')],
     "system/nizho-wallpaper": [("main.rs", '"place"'), ("main.rs", '"set"'), ("main.rs", '"clear"'), ("main.rs", '"reveal"'),
                                ("main.rs", '"apply"'), ("main.rs", '"--force"'), ("main.rs", '"pick"'), ("lock_row.rs", '"lock"'),
