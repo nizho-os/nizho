@@ -1836,6 +1836,21 @@ fn wait_for_kdeconnect(running: bool) -> bool {
     false
 }
 
+/// When the apps were last looked at, and what came of it.
+fn last_app_check() -> String {
+    match app_update::read_record() {
+        Some(r) => {
+            let when = glib::DateTime::from_unix_local(r.time)
+                .ok()
+                .and_then(|d| d.format("%-d %b %H:%M").ok())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            app_update::last_line(&r, &when)
+        }
+        None => app_update::NEVER_RAN.to_string(),
+    }
+}
+
 /// The button's words when the step is one of the Updates app's own: nothing is checked or downloaded here.
 const OPEN_UPDATES: &str = "Open Updates";
 
@@ -1893,17 +1908,6 @@ fn page_updates() -> gtk4::Widget {
     apps_group.add(&auto_row);
     let last_row = adw::ActionRow::new();
     last_row.set_title("Last check");
-    last_row.set_subtitle(&match app_update::read_record() {
-        Some(r) => {
-            let when = glib::DateTime::from_unix_local(r.time)
-                .ok()
-                .and_then(|d| d.format("%-d %b %H:%M").ok())
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            app_update::last_line(&r, &when)
-        }
-        None => app_update::NEVER_RAN.to_string(),
-    });
     apps_group.add(&last_row);
     b.append(&apps_group);
 
@@ -1912,6 +1916,7 @@ fn page_updates() -> gtk4::Widget {
     b.append(&versions);
     let update_row = open_row.clone();
     b.connect_map(move |_| {
+        last_row.set_subtitle(&last_app_check());
         let read = nizho_update::status::read_published_timed();
         let step = read.as_ref().map_or(NextStep::Check, |r| next_step_with(&r.0, nizho_update::status::read_failed().as_ref(), nizho_update::status::read_left().as_ref(), false));
         next.set_label(if step == NextStep::Restart { step.words() } else { OPEN_UPDATES });
