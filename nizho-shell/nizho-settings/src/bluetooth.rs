@@ -257,7 +257,7 @@ const CSS: &str = "
 list.lines.bt > row { min-height: 56px; }
 list.lines.bt.tall-rows > row { min-height: 73px; }
 list.lines.bt > row.open { background: @row_sel; border-radius: 8px; border-bottom-color: transparent; box-shadow: -12px 0 0 @row_sel, 12px 0 0 @row_sel; }
-.bt-code { font-family: 'Noto Serif', serif; font-size: 40px; color: @text_hi; letter-spacing: 1px; line-height: 56px; }
+.bt-code { font-family: 'Noto Serif', serif; font-size: 40px; color: @text_hi; letter-spacing: 1px; line-height: 4.2rem; }
 .bt-strip-calm { color: @text_lo; }
 entry.bt-entry { background: @window_bg_color; }
 ";

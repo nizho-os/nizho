@@ -71,8 +71,8 @@ fn computer(facts: &[(&'static str, String)], wide: bool) -> gtk4::Widget {
     let title = parts::group_title("This computer");
     title.set_hexpand(true);
     head.append(&title);
-    // The button is taller than the heading: the strip moves up, so the words stay on one line
-    // with the heading beside them.
+    // The button is taller than the heading and reaches past the strip, so the words stay on one line with the
+    // heading beside them, also with larger text.
     head.add_css_class("pg-head-end");
     let copy = parts::button("Copy details", Kind::Quiet, None);
     copy.add_css_class("pg");
@@ -187,12 +187,15 @@ mod tests {
         let window = gtk4::Window::builder().default_width(1200).default_height(840).child(page.widget()).build();
         window.present();
         let context = gtk4::glib::MainContext::default();
-        for _ in 0..300 {
-            context.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
         let root: gtk4::Widget = page.widget().clone().upcast();
-        assert_eq!(top_of(&root, "This computer"), top_of(&root, "Language and time"));
+        for font in ["Inter 10", "Inter 12", "Inter 15"] {
+            gtk4::Settings::default().unwrap().set_gtk_font_name(Some(font));
+            for _ in 0..300 {
+                context.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(top_of(&root, "This computer"), top_of(&root, "Language and time"), "{font}");
+        }
         window.destroy();
     }
 }

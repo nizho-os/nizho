@@ -80,17 +80,18 @@ popover.pick .rule { background: @border_ui; min-height: 1px; }
 .b-page button.b-open { background: none; border: none; box-shadow: none; padding: 6px 4px; border-radius: 8px; font-weight: normal; }
 .b-page button.b-open:hover { background: @bg_overlay; }
 .b-page button.b-open:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
-.pg-h     { font-size: 13px; font-weight: 600; color: @text_lo; line-height: 18px; }
+.pg-h     { font-size: 13px; font-weight: 600; color: @text_lo; line-height: 1.349rem; }
 .pg-whole .pg-h { margin-bottom: 4px; }
-.pg-head-end { margin-top: -7px; }
+.pg-head-end { margin-bottom: 7px; }
+.pg-head-end > button { margin-top: -10px; margin-bottom: -10px; }
 .pg-whole .pg-head-end .pg-h { margin-bottom: 0; }
-.pg-name  { font-size: 14px; font-weight: 500; color: @text_hi; line-height: 20px; }
-.pg-text  { font-size: 14px; color: @text_hi; line-height: 20px; }
-.pg-lo    { font-size: 14px; color: @text_lo; line-height: 20px; }
-.pg-help  { font-size: 14px; color: @text_lo; line-height: 21px; }
+.pg-name  { font-size: 14px; font-weight: 500; color: @text_hi; line-height: 1.5rem; }
+.pg-text  { font-size: 14px; color: @text_hi; line-height: 1.5rem; }
+.pg-lo    { font-size: 14px; color: @text_lo; line-height: 1.5rem; }
+.pg-help  { font-size: 14px; color: @text_lo; line-height: 1.574rem; }
 .pg-help link { color: @text_hi; text-decoration-color: @field_edge; }
-.pg-sub   { font-size: 13px; color: @text_lo; line-height: 18px; }
-.pg-bold  { font-size: 14px; font-weight: 600; color: @text_hi; line-height: 20px; }
+.pg-sub   { font-size: 13px; color: @text_lo; line-height: 1.349rem; }
+.pg-bold  { font-size: 14px; font-weight: 600; color: @text_hi; line-height: 1.5rem; }
 .pg-val   { font-size: 14px; color: @text_lo; font-feature-settings: 'tnum'; }
 .pg-dot   { min-width: 4px; min-height: 4px; border-radius: 2px; background: @field_edge; }
 .pg-strip { background: @bg_raised; border-radius: 10px; padding: 14px 16px; }
@@ -1292,6 +1293,31 @@ mod tests {
             let mix = |a: u8, b: u8| (a as f64 * at + b as f64 * (1.0 - at)).round() as u8;
             let faded = (mix(ink.0, ground.0), mix(ink.1, ground.1), mix(ink.2, ground.2));
             assert!(contrast(faded, ground) >= 4.5, "{:.2}", contrast(faded, ground));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_space_of_a_line_grows_with_the_text() {
+        gtk4::init().expect("a display");
+        install_css();
+        let settings = gtk4::Settings::default().unwrap();
+        let line = |class: &str| {
+            let label = gtk4::Label::new(Some("Ag\nAg\nAg\nAg"));
+            label.add_css_class(class);
+            let window = gtk4::Window::builder().child(&label).build();
+            window.present();
+            for _ in 0..30 { gtk4::glib::MainContext::default().iteration(false); std::thread::sleep(std::time::Duration::from_millis(2)); }
+            let height = label.layout().pixel_size().1;
+            window.destroy();
+            f64::from(height) / 4.0
+        };
+        for (class, px) in [("pg-h", 18.0), ("pg-sub", 18.0), ("pg-name", 20.0), ("pg-text", 20.0), ("pg-lo", 20.0), ("pg-bold", 20.0), ("pg-help", 21.0)] {
+            settings.set_gtk_font_name(Some("Inter 10"));
+            assert_eq!(line(class), px, "{class} at the standard size");
+            settings.set_gtk_font_name(Some("Inter 15"));
+            let large = line(class);
+            assert!((large - px * 1.5).abs() <= 1.0, "{class} at 15 pt: {large}");
         }
     }
 
