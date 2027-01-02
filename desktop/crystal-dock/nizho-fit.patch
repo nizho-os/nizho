@@ -228,7 +228,7 @@ diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
  }
  
  void DockPanel::setPosition(PanelPosition position) {
-@@ -1345,6 +1308,28 @@ void DockPanel::initClock() {
+@@ -1345,6 +1308,29 @@ void DockPanel::initClock() {
  }
  
  void DockPanel::initLayoutVars() {
@@ -246,6 +246,7 @@ diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
 +  for (const auto& item : items_) {
 +    item->setSizes(minSize_, maxSize_);
 +  }
++  setIconSizes(minSize_, maxSize_);  // Once more, with the icons as they are now.
 +  // A dock with only an icon or two is narrower than a name, so its window has room left and right.
 +  sideRoom_ = isHorizontal() ? std::max(0, (kLabelWidth - maxWidth_) / 8 * 4) : 0;
 +  resize(maxWidth_ + 2 * sideRoom_, maxHeight_);
@@ -257,7 +258,7 @@ diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
    const auto spacingMultiplier = isMetal2D() ? kSpacingMultiplierMetal2D : kSpacingMultiplier;
    itemSpacing_ = std::round(minSize_* spacingMultiplier * spacingFactor_);
    margin3D_ = static_cast<int>(minSize_ * 0.6);
-@@ -1356,7 +1341,9 @@ void DockPanel::initLayoutVars() {
+@@ -1356,7 +1342,9 @@ void DockPanel::initLayoutVars() {
    font.setPointSize(model_->tooltipFontSize());
    font.setBold(true);
    QFontMetrics metrics(font);
@@ -268,7 +269,7 @@ diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
  
    const int distance = minSize_ + itemSpacing_;
    // The difference between minWidth_ and maxWidth_
-@@ -1381,7 +1368,7 @@ void DockPanel::initLayoutVars() {
+@@ -1381,7 +1369,7 @@ void DockPanel::initLayoutVars() {
      minWidth_ = itemSpacing_;
      if (isBottom() && is3D()) { minWidth_ += 2 * margin3D_; }
      for (const auto& item : items_) {
@@ -277,7 +278,7 @@ diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
      }
      minBackgroundWidth_ = minWidth_;
      minHeight_ = minSize_ + 2 * itemSpacing_;
-@@ -1399,7 +1386,7 @@ void DockPanel::initLayoutVars() {
+@@ -1399,7 +1387,7 @@ void DockPanel::initLayoutVars() {
    } else {  // Vertical
      minHeight_ = itemSpacing_;
      for (const auto& item : items_) {
@@ -286,7 +287,7 @@ diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
      }
      minBackgroundHeight_ = minHeight_;
      minWidth_ = minSize_ + 2 * itemSpacing_;
-@@ -1411,8 +1398,6 @@ void DockPanel::initLayoutVars() {
+@@ -1411,8 +1399,6 @@ void DockPanel::initLayoutVars() {
        minWidth_ += 2 * floatingMargin_;
      }
    }
@@ -295,7 +296,7 @@ diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
  }
  
  QRect DockPanel::getMinimizedDockGeometry() {
-@@ -1494,6 +1479,7 @@ void DockPanel::updateLayout() {
+@@ -1494,6 +1480,7 @@ void DockPanel::updateLayout() {
                                 ? LayerShellQt::Window::LayerBottom
                                 : LayerShellQt::Window::LayerTop);
      isMinimized_ = true;
@@ -303,7 +304,7 @@ diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
      if (autoHide()) { isHidden_ = true; }
      if (intellihide()) { isHidden_ = intellihideShouldHide(); }
      update();
-@@ -1692,20 +1678,28 @@ void DockPanel::setStrut(int width) {
+@@ -1692,20 +1679,28 @@ void DockPanel::setStrut(int width) {
  }
  
  void DockPanel::setMask() {
@@ -413,7 +414,23 @@ diff --git a/src/view/icon_based_dock_item.cc b/src/view/icon_based_dock_item.cc
 diff --git a/src/view/icon_based_dock_item.h b/src/view/icon_based_dock_item.h
 --- a/src/view/icon_based_dock_item.h
 +++ b/src/view/icon_based_dock_item.h
-@@ -50,6 +50,7 @@ class IconBasedDockItem : public DockItem {
+@@ -40,16 +40,23 @@ class IconBasedDockItem : public DockItem {
+   virtual ~IconBasedDockItem() {}
+ 
+   int getWidthForSize(int size) const override {
++    if (!icon_.isNull() && (size < minSize_ || size > maxSize_)) {  // The dock tries whether this size fits.
++      return orientation_ == Qt::Horizontal ? qRound(1.0 * size * icon_.width() / icon_.height()) : size;
++    }
+     const auto& icon = getIcon(size);
+     return !icon.isNull() ? icon.width() : size;
+   }
+ 
+   int getHeightForSize(int size) const override {
++    if (!icon_.isNull() && (size < minSize_ || size > maxSize_)) {
++      return orientation_ == Qt::Vertical ? qRound(1.0 * size * icon_.height() / icon_.width()) : size;
++    }
+     const auto& icon = getIcon(size);
+     return !icon.isNull() ? icon.height() : size;
    }
  
    void draw(QPainter* painter) const override;
@@ -421,7 +438,7 @@ diff --git a/src/view/icon_based_dock_item.h b/src/view/icon_based_dock_item.h
  
    // Sets the icon on the fly.
    void setIcon(const QPixmap& icon);
-@@ -59,6 +60,7 @@ class IconBasedDockItem : public DockItem {
+@@ -59,6 +66,7 @@ class IconBasedDockItem : public DockItem {
  
   protected:
    std::vector<QPixmap> icons_;
