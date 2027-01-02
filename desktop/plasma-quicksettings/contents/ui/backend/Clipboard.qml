@@ -3,7 +3,8 @@
 // clipboard icon in the tray.
 //
 // plasma-api: org.kde.plasma.private.clipboard KlipperInterface configure
-// plasma-api: org.kde.plasma.private.clipboard HistoryModel moveToTop clearHistory
+// plasma-api: org.kde.plasma.private.clipboard HistoryModel moveToTop
+// plasma-api: org.kde.plasma.workspace.dbus SessionBus asyncCall
 // plasma-api-strings: org.kde.plasma.private.clipboard uuid type imageSize display
 // plasma-api: org.kde.kquickcontrolsaddons Clipboard formats
 //
@@ -11,6 +12,7 @@
 
 import QtQuick
 import org.kde.plasma.private.clipboard
+import org.kde.plasma.workspace.dbus as DBus
 import org.kde.kquickcontrolsaddons as Addons
 
 QtObject {
@@ -38,6 +40,11 @@ QtObject {
     }
     // Puts an older entry back on the clipboard.
     function use(uuid) { model.moveToTop(uuid) }
-    function clear() { model.clearHistory() }
+    // The page has asked already. The model's own clearHistory() asks again in a window; the menu closes behind that
+    // window while the click is still being handled, and Plasma's shell goes down with it (seen 30 Dec 2026).
+    function clear() {
+        DBus.SessionBus.asyncCall({ service: "org.kde.klipper", path: "/klipper", iface: "org.kde.klipper.klipper",
+                                    member: "clearClipboardHistory", arguments: [], signature: "" })
+    }
     function configure() { klipper.configure() }
 }

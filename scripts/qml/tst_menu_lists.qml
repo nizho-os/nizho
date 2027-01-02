@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import org.kde.plasma.workspace.dbus as DBus
 import "../../desktop/plasma-quicksettings/contents/ui" as M
 import "../../desktop/plasma-quicksettings/contents/ui/parts" as P
 import "../../desktop/plasma-quicksettings/contents/ui/backend" as B
@@ -123,7 +124,11 @@ TestCase {
         compare(clear.text, "Clear all")
         mouseClick(clear)
         wait(600)
+        var calls = DBus.SessionBus.calls.length
         mouseClick(clear)
+        compare(menu.clips.model.asked, 0, "no second question from KDE")
+        compare(DBus.SessionBus.calls.slice(calls).map(function (c) { return c.service + " " + c.path + " " + c.member }), ["org.kde.klipper /klipper clearClipboardHistory"])
+        menu.clips.model.clear()
         compare(all(page, "clip").length, 0)
         verify(words(page).indexOf("The clipboard history is empty.") >= 0)
     }
