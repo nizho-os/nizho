@@ -75,6 +75,8 @@ struct Ui {
     /// The code, not the person, moves the switch and the choice.
     setting: Cell<bool>,
     last: Cell<Outcome>,
+    /// A number of minutes in use that MINUTES does not have.
+    other: Cell<u32>,
     times: RefCell<Times>,
 }
 
@@ -129,7 +131,7 @@ pub fn group(motion: &adw::SwitchRow) -> adw::PreferencesGroup {
     group.add(&crate::parts::section("", vec![crate::parts::folded("screen saver", "When the screen saver stays away", &[NOTE])]));
     let ui = Rc::new(Ui {
         group: group.clone(), switch, start, offer, changed, put_back, preview, preview_button,
-        setting: Cell::new(false), last: Cell::new(Outcome::Nothing), times: RefCell::default(),
+        setting: Cell::new(false), last: Cell::new(Outcome::Nothing), other: Cell::new(MINUTES[0]), times: RefCell::default(),
     });
 
     ui.switch.connect_active_notify(glib::clone!(#[weak] ui, move |row| {
@@ -181,7 +183,20 @@ async fn preview() -> &'static str {
 
 impl Ui {
     fn chosen(&self) -> u32 {
-        MINUTES.get(self.start.selected() as usize).copied().unwrap_or(MINUTES[0])
+        MINUTES.get(self.start.selected() as usize).copied().unwrap_or(self.other.get())
+    }
+
+    /// A time that is not in the list, set outside Settings, stands at its end while it is in use.
+    fn show_minutes(&self, minutes: u32) {
+        let Some(names) = self.start.model().and_downcast::<gtk4::StringList>() else { return };
+        let (list, at) = (MINUTES.len() as u32, MINUTES.iter().position(|m| *m == minutes));
+        let old = names.n_items() - list;
+        if at.is_none() { self.other.set(minutes); }
+        let other = at.is_none().then(|| format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" }));
+        if names.string(list).as_deref() != other.as_deref() {
+            names.splice(list, old, &other.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        self.start.set_selected(at.map_or(list, |i| i as u32));
     }
 
     fn reduced(&self) -> bool {
@@ -248,7 +263,7 @@ impl Ui {
             };
             ui.setting.set(true);
             ui.switch.set_active(on);
-            ui.start.set_selected(MINUTES.iter().position(|m| *m == minutes).unwrap_or(0) as u32);
+            ui.show_minutes(minutes);
             ui.setting.set(false);
             ui.times.replace(times);
             ui.busy(false);
