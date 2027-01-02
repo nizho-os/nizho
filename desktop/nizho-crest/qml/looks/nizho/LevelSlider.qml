@@ -31,8 +31,9 @@ Item {
     }
 
     readonly property real full: s(width * Math.max(0, Math.min(1, value / most)))
-    Rectangle { anchors.fill: parent; radius: 12; color: slider.look.track }
-    Rectangle {
+    Rect { shell: slider.shell; anchors.fill: parent; radius: 12; color: slider.look.track }
+    Rect {
+        shell: slider.shell
         width: slider.full; height: parent.height
         visible: width > 0
         topLeftRadius: Math.min(12, width / 2); bottomLeftRadius: topLeftRadius
@@ -40,17 +41,19 @@ Item {
         color: slider.faint ? slider.look.ink2 : slider.look.ink
     }
     Icon {
+        shell: slider.shell
         x: slider.s(12); y: slider.s((parent.height - 20) / 2)
         size: 20
         path: slider.path
         color: slider.full >= 36 ? slider.look.face : slider.look.ink
     }
-    Rectangle {
+    Rect {
+        shell: slider.shell
         x: -4; y: -4; width: parent.width + 8; height: parent.height + 8
         radius: 16
         color: "transparent"
-        border.width: slider.activeFocus && slider.shell.keyboardUsed ? 2 : 0
-        border.color: slider.look.accent
+        rim: slider.activeFocus && slider.shell.keyboardUsed ? 2 : 0
+        rimColor: slider.look.accent
     }
     MouseArea {
         anchors.fill: parent

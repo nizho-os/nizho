@@ -2,8 +2,8 @@
 // Crest contour maths. Pure functions, no colours, no look constants: everything comes in `look`
 // (see looks/<name>/Look.qml `geo`). Window coordinates: origin top-left, y grows down, y = 0 is
 // the bar's lower edge. Straight runs lie on whole device pixels (see shape()).
-// look: { tabHalfW, tideDepth, tideShoulder, tideCorner (left), tideCornerR (right), tideHill, tideHillAt, tideHillW,
-//         openHalfW, openDepth, openShoulder, openCorner, hillMax, hillFrom }: the tab's small hill becomes the
+// look: { tabHalfW, tideDepth, tideShoulder (left), tideShoulderR, tideCorner (left), tideCornerR (right), tideHill,
+//         tideHillAt, tideHillW, openHalfW, openDepth, openShoulder, openCorner, hillMax, hillW, hillFrom }: the tab's small hill becomes the
 //         panel's while the open morph goes from hillFrom to 1.
 
 function mix(a, b, t) { return a + (b - a) * t }
@@ -47,15 +47,15 @@ function shape(look, p, d, dpr, cx, raw, at) {
     var halfW = mix(look.tabHalfW, look.openHalfW, p)
     var q = smooth(6 * p), z = Math.min(1, d / look.tideDepth)      // how much of the panel's left side; how far the tab is out
     var xl = s(cx - halfW), xr = s(cx + halfW)
-    var fl = s(cx - halfW - mix(look.tideShoulder, look.openShoulder, q)), fr = s(cx + halfW + look.openShoulder)
+    var fl = s(cx - halfW - mix(look.tideShoulder, look.openShoulder, q)), fr = s(cx + halfW + mix(look.tideShoulderR, look.openShoulder, p))
     d = s(d)
     var rr = Math.min(mix(look.tideCornerR, look.openCorner, p), d / 2)
     var rl = mix(look.tideCorner * z, Math.min(look.openCorner, d / 2), q)
-    var f = 14
+    var f = mix(look.tideShoulderR, look.openShoulder, p)
     var sy = Math.max(0, Math.min(f, d - rr)), cy = 0.38
     var m = smooth(p)
     var hd = mix(look.tideHill * z, look.hillMax, smooth((p - look.hillFrom) / (1 - look.hillFrom)))
-    var hx = xl + mix(look.tideHillAt, at === undefined ? 44 : at, m), hw = mix(look.tideHillW, 52, m)
+    var hx = xl + mix(look.tideHillAt, at === undefined ? 44 : at, m), hw = mix(look.tideHillW, look.hillW, m)
     var hill = function (x) { return hd * bell(Math.max(0, Math.abs(x - hx) - 3) / hw) }
     // the straight parts left and right of the hill end here; a part with no length gives its
     // points to the hill, so the count never changes and no two points fall together

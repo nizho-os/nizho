@@ -22,7 +22,7 @@ PageCase {
         function convert(id) { calls = calls.concat("convert " + id) }
         function remove(id) { calls = calls.concat("remove " + id); files = files.filter(function (f) { return f.id !== id }) }
     }
-    stand: Stand { look: lk; shelf: box }
+    stand: Stand { inside: true; look: lk; shelf: box }
     Component { id: pageC; FilesPage { shell: tc.stand } }
     readonly property string dot: Qt.resolvedUrl("../../nizho-icons/small/apps/org.kde.ark.svg")
     function init() { reset(); box.files = []; box.why = ""; box.calls = []; box.answer = "" }
@@ -107,7 +107,7 @@ PageCase {
     function test_nothing(data) {
         box.why = data.why; make([]); verify(says(data.says)); verify(!page.focusFirst()); apart()
         compare(texts().map(function (t) { return t.text }).sort().join(), [data.says, data.why ? "Other files" : "Any file, up to 12", "Pages", "Pictures", "Videos"].sort().join())
-        var t = says(data.says), plus = find(page, function (c) { return c.border !== undefined && c.radius === 22 && seen(c) }); compare(plus.length, data.why ? 0 : 1, "nothing is to be dropped while it is hidden")
+        var t = says(data.says), plus = find(page, function (c) { return c.border !== undefined && c.topLeftRadius === 22 && seen(c) }); compare(plus.length, data.why ? 0 : 1, "nothing is to be dropped while it is hidden")
         if (data.why) { var r = t.mapToItem(page, 0, 0); fuzzyCompare(r.y + t.height / 2, 133, 1); fuzzyCompare(r.x + t.width / 2, 194 + 155, 1) }
     }
     // a disk that does not answer: nothing for a moment, then the places as plates; and gone with the answer

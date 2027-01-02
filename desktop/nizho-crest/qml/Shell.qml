@@ -15,6 +15,7 @@ Window {
     property string screenName: ""
     readonly property var look: Look
     readonly property var geo: Look.geoFor(Screen.width)   // the look's sizes, for this window's screen
+    onGeoChanged: if (wantOpen && !growing) Host.setMask(win, openPoly(), "screen")   // it became another size while open
     readonly property var tm: Look.timing
     readonly property var computer: typeof Computer !== "undefined" ? Computer : null   // computer.cpp
     readonly property var countdown: typeof Countdown !== "undefined" ? Countdown : null   // countdown.cpp

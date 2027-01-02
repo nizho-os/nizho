@@ -42,7 +42,7 @@ Item {
                 font.pixelSize: 12
                 Accessible.ignored: true
             }
-            Rectangle { visible: day.today; y: face.s(20); width: face.s(32); height: width; radius: width / 2; color: face.look.ink }
+            Rect { shell: face.shell; visible: day.today; y: face.s(20); width: face.s(32); height: width; radius: width / 2; color: face.look.ink }
             Text {
                 x: face.s((parent.width - width) / 2); y: face.s(36 - height / 2)
                 textFormat: Text.PlainText

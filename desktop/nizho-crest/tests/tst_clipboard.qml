@@ -17,7 +17,7 @@ PageCase {
         signal picked()
         function paste(id) { pasted = pasted.concat(id) }
     }
-    stand: Stand { look: lk; clips: box }
+    stand: Stand { inside: true; look: lk; clips: box }
     Component { id: pageC; ClipboardPage { shell: tc.stand } }
     readonly property string dot: Qt.resolvedUrl("../../nizho-icons/small/apps/org.kde.ark.svg")
     function init() { reset(); box.items = []; box.why = ""; box.pasted = [] }

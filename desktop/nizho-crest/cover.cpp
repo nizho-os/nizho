@@ -24,6 +24,13 @@ void PathIcon::setColor(const QColor &color)
     m_color = color;
     read();
 }
+void PathIcon::setBox(const QSizeF &box)
+{
+    if (box == m_box) return;
+    m_box = box;
+    emit changed();
+    update();
+}
 void PathIcon::read()
 {
     if (!m_path.isEmpty()) m_svg.load(svg(m_path, m_color));
@@ -34,7 +41,7 @@ void PathIcon::paint(QPainter *p)
 {
     if (m_path.isEmpty() || !m_svg.isValid()) return;
     p->setRenderHint(QPainter::Antialiasing);
-    m_svg.render(p, boundingRect());
+    m_svg.render(p, m_box.isEmpty() ? boundingRect() : QRectF(QPointF(), m_box));
 }
 
 Cover::Cover(QQuickItem *parent) : QQuickPaintedItem(parent) {}

@@ -30,8 +30,8 @@ TestCase {
     QtObject {
         id: stand
         readonly property var look: lk
-        property real room: 1920
-        readonly property var geo: lk.geoFor(room)
+        property real room: 2560
+        readonly property var geo: lk.geoFor(room).page
         property real dpr: 1
         property bool wantOpen: true
         property bool keyboardUsed: false
@@ -42,7 +42,7 @@ TestCase {
     Component { id: pageC; TimerPage { shell: stand } }
     property var page
     function init() {
-        stand.dpr = 1; stand.room = 1920; stand.keyboardUsed = false; stand.wantOpen = true
+        stand.dpr = 1; stand.room = 2560; stand.keyboardUsed = false; stand.wantOpen = true
         fake.running = false; fake.paused = false; fake.failed = false; fake.length = 1500; fake.rest = 0
         make()
     }
@@ -139,7 +139,7 @@ TestCase {
         fake.end = Date.now() + 1200000; fake.changed(); verify(!says("Over at"), "no room")
     }
     function says(t) { return find(page, function (c) { return c.textFormat !== undefined && c.text === t && c.visible })[0] }
-    function test_refused_data() { return [{ tag: "wide", room: 1920 }, { tag: "narrow", room: 640 }] }
+    function test_refused_data() { return [{ tag: "wide", room: 2560 }, { tag: "narrow", room: 640 }] }
     function test_refused(data) {
         stand.room = data.room; make()
         var t = "The timer could not be set." + (data.room > 1000 ? "\n" : " ") + "Press play to try again."
@@ -156,14 +156,14 @@ TestCase {
         keyClick(Qt.Key_Space); verify(fake.paused)
         keyClick(Qt.Key_Tab); keyClick(Qt.Key_Return); verify(!fake.paused && !fake.running); verify(button("Start").activeFocus)
     }
-    function test_places_data() { var out = []; [1920, 640].forEach(function (r) { [1, 1.25, 1.5, 1.75, 2].forEach(function (d) { [false, true].forEach(function (l) { out.push({ tag: r + " at " + d + (l ? " long" : ""), room: r, dpr: d, long: l }) }) }) }); return out }
+    function test_places_data() { var out = []; [2560, 640].forEach(function (r) { [1, 1.25, 1.5, 1.75, 2].forEach(function (d) { [false, true].forEach(function (l) { out.push({ tag: r + " at " + d + (l ? " long" : ""), room: r, dpr: d, long: l }) }) }) }); return out }
     function test_places(data) {
         stand.room = data.room; stand.dpr = data.dpr; fake.length = data.long ? 10740 : 1500
         make()
         find(page, function (c) { return c.visible && c.width > 0 && c.border !== undefined || c.textFormat !== undefined && c.visible }).forEach(function (c) {
             var v = c.mapToItem(page, 0, 0), k = data.dpr
             if (c.font === undefined || !c.parent.label) verify(Math.abs(v.x * k - Math.round(v.x * k)) < 1e-6 && Math.abs(v.y * k - Math.round(v.y * k)) < 1e-6, c + " " + (c.text || "") + v)
-            if (c.n === undefined && c.m === undefined) verify(v.x >= 0 && v.x + c.width <= page.width + 0.01 && v.y >= 0 && v.y + c.height <= page.height + 0.01, c + " sticks out " + v)
+            if (c.parent.n === undefined && c.m === undefined) verify(v.x >= 0 && v.x + c.width <= page.width + 0.01 && v.y >= 0 && v.y + c.height <= page.height + 0.01, c + " sticks out " + v)
         })
         var b = button("5 minutes").mapToItem(page, 0, 0)
         verify(24 + big().implicitWidth <= b.x, "digits " + big().implicitWidth + " next to " + b.x)

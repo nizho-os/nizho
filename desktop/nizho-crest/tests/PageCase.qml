@@ -9,9 +9,9 @@ TestCase {
     width: 948; height: 372
     property Stand stand
     property var page
-    readonly property var sizes: { var out = []; [1920, 640].forEach(function (r) { [1, 1.25, 1.5, 1.75, 2].forEach(function (d) { out.push({ tag: r + " at " + d, room: r, dpr: d }) }) }); return out }
+    readonly property var sizes: { var out = []; [2560, 640].forEach(function (r) { [1, 1.25, 1.5, 1.75, 2].forEach(function (d) { out.push({ tag: r + " at " + d, room: r, dpr: d }) }) }); return out }
 
-    function reset() { stand.dpr = 1; stand.room = 1920; stand.keyboardUsed = false; stand.wantOpen = true; stand.reduced = true; stand.calls = []; stand.dropped = ""; stand.dragged = "" }
+    function reset() { stand.dpr = 1; stand.room = 2560; stand.keyboardUsed = false; stand.wantOpen = true; stand.reduced = true; stand.calls = []; stand.dropped = ""; stand.dragged = "" }
     function find(item, test, out) {
         out = out || []
         for (var i = 0; i < item.children.length; i++) { var c = item.children[i]; if (test(c)) out.push(c); find(c, test, out) }

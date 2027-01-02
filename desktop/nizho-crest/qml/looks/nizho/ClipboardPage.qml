@@ -146,7 +146,7 @@ Page {
                                 color: page.look.ink
                                 font.family: page.look.serif; font.pixelSize: slot.first ? 32 : 24
                             }
-                            Icon { visible: parent.end === ""; size: 28; x: page.s((parent.width - size) / 2); y: page.s((parent.height - size) / 2); path: Icons.things.files; color: page.look.ink2 }
+                            Icon { shell: page.shell; visible: parent.end === ""; size: 28; x: page.s((parent.width - size) / 2); y: page.s((parent.height - size) / 2); path: Icons.things.files; color: page.look.ink2 }
                         }
                     }
                     Component {
@@ -178,7 +178,7 @@ Page {
                         }
                     }
                 }
-                Icon { id: sign; x: 0; y: page.s(244); size: 18; path: Icons.things[slot.it.kind] || ""; color: page.look.ink2 }
+                Icon { shell: page.shell; id: sign; x: 0; y: page.s(244); size: 18; path: Icons.things[slot.it.kind] || ""; color: page.look.ink2 }
                 Text {
                     x: page.s(26); y: page.s(244 + 9 - height / 2)
                     width: Math.min(implicitWidth, parent.width - x - (slot.first ? paste.width + 12 : 0))

@@ -37,7 +37,7 @@ TestCase {
         failOnWarning(/TypeError|ReferenceError|Binding loop/)
         player.available = false; player.hidden = false; player.hiddenWhy = ""; player.uses = undefined; player.title = "La mer"
         clockwork.running = false; clockwork.paused = false; clockwork.length = 1500; copied.last = {}; copied.homeOpen = false
-        stand.dpr = 1; stand.room = 1920; stand.reduced = true; stand.openPage = 0; stand.calls = []; stand.keyboardUsed = false; stand.barButton = false
+        stand.dpr = 1; stand.room = 2560; stand.reduced = true; stand.openPage = 0; stand.calls = []; stand.keyboardUsed = false; stand.barButton = false
         stand.host = { homeClipboard: false, menuDir: Qt.resolvedUrl("menu"), open: function (w) { stand.calls.push("open " + w) }, keepBar: function () {} }
         frame = show()
     }

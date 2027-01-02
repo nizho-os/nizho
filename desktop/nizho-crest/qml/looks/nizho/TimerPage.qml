@@ -46,7 +46,7 @@ Page {
         font.pixelSize: 15
         Accessible.ignored: true
     }
-    Icon { visible: page.failed; x: failure.x - page.s(26); y: failure.y + page.s(failure.wide ? 1 : -1); size: failure.wide ? 20 : 18; path: Icons.warning; color: page.look.warn }
+    Icon { shell: page.shell; visible: page.failed; x: failure.x - page.s(26); y: failure.y + page.s(failure.wide ? 1 : -1); size: failure.wide ? 20 : 18; path: Icons.warning; color: page.look.warn }
     Text {
         id: failure
         readonly property bool wide: presets.x - 24 - page.beside - 26 >= 180
@@ -114,7 +114,7 @@ Page {
     Item {
         visible: page.running && tape.middle - tape.at * tape.minute >= over.width + 24 + 34 + 24
         x: page.s(24); y: page.s(163)
-        Icon { y: page.s(8); size: 22; path: Icons.timerLine; color: page.look.ink2 }
+        Icon { shell: page.shell; y: page.s(8); size: 22; path: Icons.timerLine; color: page.look.ink2 }
         Text { x: page.s(36); textFormat: Text.PlainText; text: "Over at"; color: page.look.ink2; font.pixelSize: 13 }
         Text {
             id: over
@@ -152,7 +152,8 @@ Page {
         }
         Repeater {
             model: Math.ceil(page.width / 6) + 1
-            Rectangle {
+            Rect {
+                shell: page.shell
                 required property int index
                 readonly property int n: tape.first + index
                 readonly property bool five: n % 25 === 0
@@ -191,12 +192,13 @@ Page {
             onWheel: (e) => page.choose(page.chosen + (e.angleDelta.y > 0 ? 1 : -1))
         }
     }
-    Rectangle { x: tape.middle - page.s(1); y: page.s(148); width: page.s(2); height: page.s(88); color: page.look.ink }
-    Rectangle {
+    Rect { shell: page.shell; x: tape.middle - page.s(1); y: page.s(148); width: page.s(2); height: page.s(88); color: page.look.ink }
+    Rect {
+        shell: page.shell
         readonly property bool ring: tape.activeFocus && page.shell.keyboardUsed
         x: tape.middle - page.s(width / 2); y: page.s(146 - height / 2); width: page.s(ring ? 18 : 12); height: width; radius: width / 2
         color: page.look.ink
-        border.width: ring ? 3 : 0
-        border.color: page.look.accent
+        rim: ring ? 3 : 0
+        rimColor: page.look.accent
     }
 }

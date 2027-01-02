@@ -19,7 +19,7 @@ PageCase {
         function open(id) { calls = calls.concat("open " + id) }
         function remove(id) { calls = calls.concat("remove " + id); rows = rows.filter(function (r) { return r.id !== id }) }
     }
-    stand: Stand { look: lk; projects: box }
+    stand: Stand { inside: true; look: lk; projects: box }
     Component { id: pageC; ProjectsPage { shell: tc.stand } }
     function init() { reset(); box.rows = []; box.why = ""; box.calls = [] }
     function make(rows) { box.rows = rows; page = createTemporaryObject(pageC, tc) }
@@ -91,7 +91,7 @@ PageCase {
     }
     function test_long_names() {
         make([row("a-very-long-name-for-a-project-that-has-no-end", { branch: "feature/with-a-very-long-name-indeed", files: 999, more: true })])
-        ;[1920, 640].forEach(function (r) { stand.room = r; wait(0); apart(); var n = texts().filter(function (t) { return /^a-very/.test(t.text) })[0]; verify(n.truncated); compare(n.elide, Text.ElideMiddle)
+        ;[2560, 640].forEach(function (r) { stand.room = r; wait(0); apart(); var n = texts().filter(function (t) { return /^a-very/.test(t.text) })[0]; verify(n.truncated); compare(n.elide, Text.ElideMiddle)
             var b = texts().filter(function (t) { return /^feature/.test(t.text) })[0]; verify(b.truncated); compare(b.elide, Text.ElideRight); if (r === 1920) { compare(n.width, 186); compare(b.width, 167) } })
     }
     function test_places_data() { return sizes }

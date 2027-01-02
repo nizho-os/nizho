@@ -42,14 +42,15 @@ Item {
                 // The keyboard stands on the row of tabs, never on one: a focus action here would come before the press.
                 Accessible.focusable: false
                 Accessible.onPressAction: strip.shell.showPage(index)
-                Rectangle {
+                Rect {
+                    shell: strip.shell
                     visible: tab.open && tabs.activeFocus && strip.shell.keyboardUsed
                     x: strip.s(6); y: strip.s(4 + 13 * tab.down); width: strip.s(36); height: strip.s(34); radius: 8
                     color: "transparent"
-                    border.width: 2; border.color: strip.look.accent
+                    rim: 2; rimColor: strip.look.accent
                 }
-                Icon { x: strip.s(13); y: strip.s(10 + 13 * tab.down); size: 22; path: tab.modelData.off; opacity: 1 - tab.down; visible: opacity > 0.01; color: area.containsMouse ? strip.look.ink : strip.look.ink2 }
-                Icon { x: strip.s(13); y: strip.s(10 + 13 * tab.down); size: 22; path: tab.modelData.on; opacity: tab.down; visible: opacity > 0.01; color: strip.look.ink }
+                Icon { shell: strip.shell; x: strip.s(13); y: strip.s(10 + 13 * tab.down); size: 22; path: tab.modelData.off; opacity: 1 - tab.down; visible: opacity > 0.01; color: area.containsMouse ? strip.look.ink : strip.look.ink2 }
+                Icon { shell: strip.shell; x: strip.s(13); y: strip.s(10 + 13 * tab.down); size: 22; path: tab.modelData.on; opacity: tab.down; visible: opacity > 0.01; color: strip.look.ink }
                 Text {
                     visible: area.containsMouse && !tab.open
                     x: strip.s((parent.width - width) / 2); y: strip.s(38)
@@ -82,7 +83,7 @@ Item {
         text: words ? label : ""
         path: words ? "" : Icons.alignTop
         iconColor: strip.look.ink2
-        onActivated: { strip.shell.host.keepBar(strip.shell, !asked); strip.shell.barKept = !asked }
+        onActivated: { strip.shell.host.keepBar(strip.shell.win, !asked); strip.shell.win.barKept = !asked }
     }
     Button {
         shell: strip.shell

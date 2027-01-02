@@ -15,7 +15,7 @@ TestCase {
     Look { id: lk }
 
     Player { id: fake }
-    Stand { id: host; look: lk; media: fake; wantOpen: true; p: 1; td: 32; playing.seen: false }
+    Stand { id: host; inside: true; look: lk; media: fake; wantOpen: true; p: 1; td: 32; playing.seen: false }
     Component { id: pageC; MediaPage { id: aPage; shell: host; frame: StandFrame { shell: host } } }
     Component { id: tabC; MediaTab { shell: host; frame: StandFrame { shell: host; p: 0 } } }
     function settle() { wait(60) }      // the words follow a moment later
@@ -24,7 +24,7 @@ TestCase {
         fake.available = true; fake.hidden = false; fake.hiddenWhy = ""; fake.playing = true; fake.art = ""; fake.icon = ""; fake.title = "La mer"; fake.artist = "Claude Debussy"
         fake.length = 538000000; fake.hasPosition = true
         fake.canPrevious = true; fake.canNext = true; fake.canToggle = true; fake.canSeek = true; fake.place = 106000000; fake.players = []; fake.calls = []
-        host.dpr = 1; host.room = 1920; host.keyboardUsed = false; host.wantOpen = true; host.resting = false; host.countdown = null
+        host.dpr = 1; host.room = 2560; host.keyboardUsed = false; host.wantOpen = true; host.resting = false; host.countdown = null
     }
 
     // every item below `item` that passes `test`
@@ -60,18 +60,19 @@ TestCase {
 
     // A screen narrower than the full panel, such as 1440 x 900 at 200 % or 1366 x 768 at 150 %.
     function test_the_panel_fits_a_narrow_screen_data() {
-        return [{ tag: "1920", room: 1920, half: 460 }, { tag: "960", room: 960, half: 460 }, { tag: "948", room: 948, half: 460 },
-                { tag: "911", room: 911, half: 429 }, { tag: "720", room: 720, half: 334 }, { tag: "640", room: 640, half: 294 }]
+        return [{ tag: "2560", room: 2560, half: 460 }, { tag: "1920", room: 1920, half: 421.5 }, { tag: "869", room: 869, half: 421.5 },
+                { tag: "820", room: 820, half: 385 }, { tag: "720", room: 720, half: 335 }, { tag: "640", room: 640, half: 295 }]
     }
     function test_the_panel_fits_a_narrow_screen(data) {
         host.room = data.room
-        compare(host.geo.openHalfW, data.half)
-        verify(2 * (host.geo.openHalfW + host.geo.openShoulder) <= data.room, "wider than the screen")
+        var g = lk.geoFor(data.room)
+        compare(g.openHalfW, data.half)
+        verify(2 * (g.openHalfW + g.openShoulder) <= data.room, "wider than the screen")
         var states = [["", false], ["shared", true], ["off", true], ["unread", true]]
         for (var k = 0; k < states.length; k++) {
             fake.hiddenWhy = states[k][0]; fake.hidden = states[k][1]
             var page = createTemporaryObject(pageC, tc)
-            compare(page.width, 2 * data.half)
+            compare(page.width, 2 * host.geo.openHalfW); fuzzyCompare(page.width * g.unit, 2 * data.half, 0.5)
             var seen = find(page, function (c) { return c.visible && c.width > 0 })
             verify(seen.length > 5)
             for (var i = 0; i < seen.length; i++) {

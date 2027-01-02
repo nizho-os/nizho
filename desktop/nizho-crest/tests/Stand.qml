@@ -7,8 +7,11 @@ QtObject {
     id: shell
     property var look
     property var media
-    property real room: 1920          // how wide the screen is
-    readonly property var geo: look.geoFor(room)
+    property real room: 2560          // how wide the screen is
+    property bool inside: false       // stands in for PageShell.qml: the sizes a page sees
+    readonly property var geo: inside ? look.geoFor(room).page : look.geoFor(room)
+    readonly property var win: shell
+    readonly property bool small: false
     property real dpr: 1
     property real frameS: 1 / 60
     property real slow: 1

@@ -44,14 +44,16 @@ Item {
     }
     readonly property real grown: 1 - 0.1 * pressing.at
 
-    Rectangle {
+    Rect {
+        shell: button.shell
         anchors.fill: parent
         radius: button.radius
         color: button.current ? button.look.ink : area.containsMouse && button.fill === button.look.face ? button.look.hover : button.fill
-        border.width: button.activeFocus && button.shell.keyboardUsed ? 2 : 0
-        border.color: button.look.accent
+        rim: button.activeFocus && button.shell.keyboardUsed ? 2 : 0
+        rimColor: button.look.accent
     }
     Icon {
+        shell: button.shell
         visible: button.path !== ""
         x: Math.round((button.width - size) / 2 * button.shell.dpr) / button.shell.dpr
         y: Math.round((button.height - size) / 2 * button.shell.dpr) / button.shell.dpr
@@ -61,6 +63,7 @@ Item {
         color: area.containsMouse && !button.current ? button.look.ink : button.iconColor
     }
     PlayPause {
+        shell: button.shell
         visible: button.q >= 0
         x: Math.round(button.width / 2 * button.shell.dpr) / button.shell.dpr
         y: Math.round(button.height / 2 * button.shell.dpr) / button.shell.dpr

@@ -244,6 +244,11 @@ class Desk(live.Session):
         time.sleep(0.15)
 
 
+def seen(x, y):
+    """A place in the drawing of the open panel (920 x 352), on these screens of 1920 px, where it is 11/12 of that."""
+    return 960 + (x - 460) * 11 / 12, y * 11 / 12
+
+
 def edge_checks(edge):
     """The proof of the plugin: a hidden Plasma panel, with stand-ins for Crest and the dots."""
     s = Desk(edge)
@@ -529,7 +534,7 @@ def crest_checks(edge, crest, dots):
         check(bool(s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 6)), "the panel closes: nothing but the line is left")
         # the gear: 44 px from the right wall, 313 down (the bar is hidden, so the panel hangs from the top edge)
         s.toggle_and_settle()
-        s.hand("Move", 960 + 460 - 44, 313)
+        s.hand("Move", *seen(920 - 44, 313))
         s.hand("Button", "true")
         s.hand("Button", "false")
         check(bool(s.until(lambda: last(s, "open"), 2)) and last(s, "open").get("what") == "settings" and last(s, "open").get("known")
@@ -543,7 +548,7 @@ def crest_checks(edge, crest, dots):
             except (OSError, ValueError):
                 return {}
         s.toggle_and_settle()
-        for x, y in ((960 - 460 + 44 + 48 * re.findall(r'{ id: "(\w+)"', (ROOT / "desktop/nizho-crest/qml/looks/nizho/pages.js").read_text()).index("timer"), 313), (960 - 460 + 582 + 62 + 26, 66)):
+        for x, y in (seen(44 + 48 * re.findall(r'{ id: "(\w+)"', (ROOT / "desktop/nizho-crest/qml/looks/nizho/pages.js").read_text()).index("timer"), 313), seen(582 + 62 + 26, 66)):
             s.hand("Move", x, y)
             s.hand("Button", "true")
             s.hand("Button", "false")
@@ -558,14 +563,14 @@ def crest_checks(edge, crest, dots):
         for odd in (False, True):
             song = live.player(s, "seek%d" % odd, length=212000000, status="Paused", oddtrack=odd)
             time.sleep(1)
-            s.hand("Move", 960 - 460 + 44, 313)
+            s.hand("Move", *seen(44, 313))
             s.hand("Button", "true")
             s.hand("Button", "false")
             time.sleep(1)
-            s.hand("Move", 960 - 460 + 437 + 40, 147)
+            s.hand("Move", *seen(437 + 40, 147))
             s.hand("Button", "true")
-            s.hand("Move", 960 - 460 + 437 + 90, 150)
-            s.hand("Move", 960 - 460 + 437 + 60, 150)
+            s.hand("Move", *seen(437 + 90, 150))
+            s.hand("Move", *seen(437 + 60, 150))
             time.sleep(0.3)
             early = select.select([song.stdout], [], [], 0)[0]
             s.hand("Button", "false")
@@ -678,12 +683,12 @@ def crest_checks(edge, crest, dots):
         # ---- the bar comes back and goes again with the button in the panel ----
         hiding = lambda: s.script("panels().forEach(function(p){if(p.location=='top')print(p.hiding)})")
         time.sleep(1)
-        s.hand("Move", 1288, 315)
+        s.hand("Move", *seen(788, 315))
         s.hand("Button", "true")
         s.hand("Button", "false")
         check(bool(s.until(lambda: not s.hidden()[0] and "none" in hiding(), 3)), "Show top bar: the bar is there and stays (%s, %s)" % (s.hidden(), hiding()))
         time.sleep(0.6)
-        s.hand("Move", 1288, 315 + 36)
+        s.hand("Move", seen(788, 315)[0], seen(788, 315)[1] + 36)
         s.hand("Button", "true")
         s.hand("Button", "false")
         check(bool(s.until(lambda: s.hidden()[0] and "dodgewindows" in hiding(), 5)), "Hide top bar: it hides the way it did before (%s, %s)" % (s.hidden(), hiding()))

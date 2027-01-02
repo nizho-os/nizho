@@ -15,11 +15,13 @@ class PathIcon : public QQuickPaintedItem
     Q_OBJECT
     Q_PROPERTY(QString path MEMBER m_path WRITE setPath NOTIFY changed)
     Q_PROPERTY(QColor color MEMBER m_color WRITE setColor NOTIFY changed)
+    Q_PROPERTY(QSizeF box MEMBER m_box WRITE setBox NOTIFY changed)   // the path fills this much of the item; empty: all of it
 
 public:
     explicit PathIcon(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {}
     void setPath(const QString &path);
     void setColor(const QColor &color);
+    void setBox(const QSizeF &box);
     void paint(QPainter *p) override;
     static QByteArray svg(const QString &path, const QColor &color);
 
@@ -30,6 +32,7 @@ private:
     void read();
     QString m_path;
     QColor m_color;
+    QSizeF m_box;
     QSvgRenderer m_svg;
 };
 

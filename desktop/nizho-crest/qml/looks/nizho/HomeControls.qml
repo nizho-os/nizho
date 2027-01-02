@@ -27,7 +27,7 @@ Item {
     component Small: Text { textFormat: Text.PlainText; color: side.look.ink2; font.pixelSize: 12; font.features: { "tnum": 1 }; elide: Text.ElideRight; Accessible.ignored: true }
     component Big: Text { textFormat: Text.PlainText; color: side.look.ink; font.family: side.look.serif; font.pixelSize: 20; font.features: { "lnum": 1, "tnum": 1 }; elide: Text.ElideRight; Accessible.ignored: true }
     component Way: Button { shell: side.shell; fill: side.look.face }
-    component Caret: Icon { size: 16; path: Icons.caretRight; color: side.look.ink2 }
+    component Caret: Icon { shell: side.shell; size: 16; path: Icons.caretRight; color: side.look.ink2 }
 
     // ---- the radios ----
     Item {
@@ -44,11 +44,12 @@ Item {
             onActivated: info.switchNet()
         }
         // nothing to switch here (a cable, or a switch on the computer itself): a mark, not a button
-        Rectangle {
+        Rect {
+            shell: side.shell
             visible: !info.netSwitch
             width: side.s(48); height: width; radius: width / 2
             color: side.look.track
-            Icon { x: side.s(13); y: side.s(13); size: 22; path: info.netPath; color: side.look.ink }
+            Icon { shell: side.shell; x: side.s(13); y: side.s(13); size: 22; path: info.netPath; color: side.look.ink }
         }
         Way {
             id: netArrow
@@ -95,7 +96,7 @@ Item {
         screen: info.sys.screen
         y: side.s(side.hasSound ? 156 : 128); width: side.width; height: side.s(48)
     }
-    Rectangle { y: side.s(220); width: side.width; height: 1 / side.shell.dpr; color: side.look.hair }
+    Rect { shell: side.shell; y: side.s(220); width: side.width; height: 1 / side.shell.dpr; color: side.look.hair }
 
     // ---- battery, timer, notifications, and the copied item when that is switched on ----
     readonly property bool hasBattery: info.sys.hasBattery
@@ -144,7 +145,7 @@ Item {
             label: "Battery " + info.percent + ", " + info.batteryNote
             onActivated: side.open("system")
         }
-        Icon { x: side.s(2); y: side.s(5); size: 34; path: info.batteryPath; color: info.sys.low ? side.look.warn : side.look.ink }
+        Icon { shell: side.shell; x: side.s(2); y: side.s(5); size: 34; path: info.batteryPath; color: info.sys.low ? side.look.warn : side.look.ink }
         Big { x: side.s(48); y: side.s(20 - baselineOffset); width: side.s(parent.width - 56); text: info.percent; color: info.sys.low ? side.look.warn : side.look.ink }
         Small { x: side.s(48); y: side.s(35 - height / 2); width: side.s(parent.width - 48); text: info.batteryNote }
     }
@@ -194,7 +195,7 @@ Item {
             label: info.notesSaid
             onActivated: info.openNotes()
         }
-        Icon { x: side.s(2); y: side.s(5); size: 34; path: Icons.bellLine; color: side.look.ink }
+        Icon { shell: side.shell; x: side.s(2); y: side.s(5); size: 34; path: Icons.bellLine; color: side.look.ink }
         Big { x: side.s(48); y: side.s(20 - baselineOffset); width: side.s(parent.width - 48); text: info.notesText }
         Small { x: side.s(48); y: side.s(35 - height / 2); width: side.s(parent.width - 48); text: info.notesNote }
         Caret { visible: side.count === 2; x: side.s(parent.width - size); y: side.s(14) }
@@ -208,7 +209,7 @@ Item {
             label: info.clipNote + ", " + info.clipText
             onActivated: side.open("clipboard")
         }
-        Icon { x: side.s(2); y: side.s(7); size: 30; path: Icons.clipboardLine; color: side.look.ink }
+        Icon { shell: side.shell; x: side.s(2); y: side.s(7); size: 30; path: Icons.clipboardLine; color: side.look.ink }
         Big { x: side.s(40); y: side.s(20 - baselineOffset); width: side.s(parent.width - 40); text: info.clipText }
         Small { x: side.s(40); y: side.s(35 - height / 2); width: side.s(parent.width - 40); text: info.clipNote }
     }

@@ -49,20 +49,22 @@ Item {
     // the two parts end at the knob, so nothing shows through it while the page fades
     readonly property real cutL: can ? Math.max(0, knob.x) : s(width * share)
     readonly property real cutR: can ? Math.min(width, knob.x + knob.width) : cutL
-    Rectangle { x: line.cutR; y: line.upper; width: parent.width - x; height: line.thick; topRightRadius: height / 2; bottomRightRadius: height / 2; color: line.look.rail }
-    Rectangle { y: line.upper; width: line.cutL; height: line.thick; topLeftRadius: Math.min(width, height / 2); bottomLeftRadius: topLeftRadius; color: line.look.accent }
-    Rectangle {
+    Rect { shell: line.shell; x: line.cutR; y: line.upper; width: parent.width - x; height: line.thick; topRightRadius: height / 2; bottomRightRadius: height / 2; color: line.look.rail }
+    Rect { shell: line.shell; y: line.upper; width: line.cutL; height: line.thick; topLeftRadius: Math.min(width, height / 2); bottomLeftRadius: topLeftRadius; color: line.look.accent }
+    Rect {
+        shell: line.shell
         id: knob
         visible: line.can
         width: line.s(12); height: width; radius: width / 2
         x: line.s(line.width * line.share - width / 2); y: line.middle - line.s(width / 2)
         color: line.look.accent
     }
-    Rectangle {
+    Rect {
+        shell: line.shell
         x: knob.x - 4; y: knob.y - 4; width: knob.width + 8; height: width; radius: width / 2
         color: "transparent"
-        border.width: line.activeFocus && line.shell.keyboardUsed ? 2 : 0
-        border.color: line.look.accent
+        rim: line.activeFocus && line.shell.keyboardUsed ? 2 : 0
+        rimColor: line.look.accent
     }
     component Small: Text { textFormat: Text.PlainText; color: line.look.ink2; font.pixelSize: 12; font.features: { "tnum": 1 }; Accessible.ignored: true }
     Small { y: line.s(line.timesY); text: line.clock(line.held ? line.want : line.song.at) }
@@ -81,7 +83,8 @@ Item {
         onCanceled: line.drop()
     }
     // the time under the pointer, on a plate: a long title may stand behind it
-    Rectangle {
+    Rect {
+        shell: line.shell
         readonly property real at: line.held ? line.width * line.share : Math.max(0, Math.min(line.width, pointer.mouseX))
         visible: line.can && (pointer.containsMouse || pointer.down)
         width: line.s(there.width + 12); height: line.s(20); radius: 4

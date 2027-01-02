@@ -1,5 +1,4 @@
 import QtQuick
-import Crest
 import "Icons.js" as Icons
 
 // The user's projects on one calendar: a dot for each day with commits, in the accent while the remote branch does not
@@ -58,15 +57,15 @@ Page {
     }
 
     component Words: Text { textFormat: Text.PlainText; color: page.look.ink2; font.pixelSize: 13; Accessible.ignored: true }
-    component Hair: Box { dpr: page.shell.dpr; color: page.look.hair }
-    component Bar: Box { dpr: page.shell.dpr; height: page.s(8); color: page.look.track }
+    component Hair: Box { dpr: page.shell.dpr; small: page.shell.small; color: page.look.hair }
+    component Bar: Box { dpr: page.shell.dpr; small: page.shell.small; height: page.s(8); color: page.look.track }
     // the line of a row that has nothing to tell
     component DashLine: Row {
         id: dashes
         readonly property real end: page.s(page.todayX + 26)
         property real line: 1.5
         x: page.s(page.x0 - 14); spacing: page.s(4)
-        Repeater { model: dashes.visible ? Math.floor((dashes.end - dashes.x + 4) / 9) : 0; Box { dpr: page.shell.dpr; width: page.s(5); height: page.s(dashes.line); color: page.look.rail } }
+        Repeater { model: dashes.visible ? Math.floor((dashes.end - dashes.x + 4) / 9) : 0; Box { dpr: page.shell.dpr; small: page.shell.small; width: page.s(5); height: page.s(dashes.line); color: page.look.rail } }
     }
 
     // the row under the pointer: from line to line, under everything else
@@ -74,7 +73,7 @@ Page {
     Box {
         readonly property var it: page.rows[page.upper + page.over]
         visible: page.over >= 0 && !!it && !page.failures[it.state]
-        dpr: page.shell.dpr
+        dpr: page.shell.dpr; small: page.shell.small
         x: 1 / dpr; width: page.width - 2 / dpr
         y: page.over > 0 ? page.s(page.rowY(page.over - 1) + 56) + 1 / dpr : 0; height: page.s(page.rowY(Math.max(0, page.over)) + 56) - y
         color: page.look.blend(0.04)
@@ -124,10 +123,11 @@ Page {
                     onContainsMouseChanged: if (containsMouse) page.over = one.index; else if (page.over === one.index) page.over = -1
                     onClicked: { page.shell.keyboardUsed = false; page.current = one.n; if (one.failed === "") page.projects.open(one.it.id) }
                 }
-                Rectangle {
+                Rect {
+                    shell: page.shell
                     visible: one.ringed
                     x: page.s(14); y: page.s(-8); width: page.s(page.width - 28); height: page.s(58)
-                    color: "transparent"; border.width: 2; border.color: page.look.ink
+                    color: "transparent"; rim: 2; rimColor: page.look.ink
                 }
                 Text {
                     x: page.s(24); y: 0
@@ -139,7 +139,7 @@ Page {
                     font.family: page.look.serif; font.pixelSize: 18
                     Accessible.ignored: true
                 }
-                Icon { visible: branch.visible; x: page.s(24); y: page.s(27); size: 14; path: Icons.gitBranchLine; color: page.look.ink2 }
+                Icon { shell: page.shell; visible: branch.visible; x: page.s(24); y: page.s(27); size: 14; path: Icons.gitBranchLine; color: page.look.ink2 }
                 Words {
                     id: branch
                     visible: one.it.state === "ok"
@@ -149,7 +149,7 @@ Page {
                     font.pixelSize: 12
                 }
                 // why it cannot be read, where its branch would be; on a narrow screen it needs the line's room too
-                Icon { readonly property bool warns: ["missing", "unreadable"].indexOf(one.it.state) >= 0; visible: one.failed !== ""; x: page.s(24); y: page.s(27); size: 14; path: warns ? Icons.warningFill : Icons.folderLine; color: warns ? page.look.warn : page.look.ink2 }
+                Icon { shell: page.shell; readonly property bool warns: ["missing", "unreadable"].indexOf(one.it.state) >= 0; visible: one.failed !== ""; x: page.s(24); y: page.s(27); size: 14; path: warns ? Icons.warningFill : Icons.folderLine; color: warns ? page.look.warn : page.look.ink2 }
                 Words {
                     visible: one.failed !== ""
                     x: page.s(43); y: page.s(27 + 7 - height / 2); width: (page.narrow ? remove.x : page.s(page.x0 - 14)) - 12 - x
@@ -163,16 +163,17 @@ Page {
                 // still being read
                 Bar { visible: one.waiting; x: page.s(24); y: page.s(33); width: page.s(58) }
                 DashLine { visible: one.waiting; line: 1; y: page.s(30) }
-                Icon { visible: one.waiting; x: page.s(page.wordsX); y: page.s(20); size: 16; path: Icons.hourglassLine; color: page.look.ink2 }
+                Icon { shell: page.shell; visible: one.waiting; x: page.s(page.wordsX); y: page.s(20); size: 16; path: Icons.hourglassLine; color: page.look.ink2 }
                 Words { visible: one.waiting; x: page.s(page.wordsX + 22); y: page.s(20); text: "Reading" }
 
                 Item {
                     visible: one.failed === "" && !one.waiting
                     readonly property bool waits: one.it.files > 0          // files to commit: the line ends at their ring
-                    Box { dpr: page.shell.dpr; x: page.s(page.x0 - 14); y: page.s(29); height: page.s(2); width: page.s(page.todayX + (parent.waits ? 17 : 26)) - x; color: page.look.blend(0.33); topLeftRadius: 1; bottomLeftRadius: 1; topRightRadius: 1; bottomRightRadius: 1 }
+                    Box { dpr: page.shell.dpr; small: page.shell.small; x: page.s(page.x0 - 14); y: page.s(29); height: page.s(2); width: page.s(page.todayX + (parent.waits ? 17 : 26)) - x; color: page.look.blend(0.33); topLeftRadius: 1; bottomLeftRadius: 1; topRightRadius: 1; bottomRightRadius: 1 }
                     Repeater {
                         model: 14
-                        PathIcon {
+                        Painted {
+                            shell: page.shell
                             required property int index
                             readonly property int n: one.it.days[index] || 0
                             readonly property bool fresh: (one.it.fresh[index] || 0) > 0
@@ -184,7 +185,7 @@ Page {
                             color: fresh ? page.look.accent : page.look.ink2
                         }
                     }
-                    Dashes { visible: parent.waits; dpr: page.shell.dpr; x: page.s(page.todayX + 24) - width / 2; y: page.s(30) - height / 2; width: 2 * page.s(6.75); height: width; radius: width / 2; line: 1.5; dash: 4.4; gap: 2.8; color: page.look.ink }
+                    Dashes { visible: parent.waits; shell: page.shell; x: page.s(page.todayX + 24) - width / 2; y: page.s(30) - height / 2; width: 2 * page.s(6.75); height: width; radius: width / 2; line: 1.5; dash: 4.4; gap: 2.8; color: page.look.ink }
                 }
                 Words {
                     id: todo
@@ -256,37 +257,38 @@ Page {
             required property int modelData
             readonly property bool waits: modelData === 1
             y: page.s(page.rowY(modelData)); width: page.width
-            Icon { x: page.s(24); y: page.s(1); size: 20; path: Icons.folderLine; color: page.look.ink2 }
+            Icon { shell: page.shell; x: page.s(24); y: page.s(1); size: 20; path: Icons.folderLine; color: page.look.ink2 }
             Words { x: page.s(52); y: page.s(2); text: "Folder" }
-            Icon { x: page.s(27); y: page.s(28); size: 14; path: Icons.gitBranchLine; color: page.look.ink2 }
+            Icon { shell: page.shell; x: page.s(27); y: page.s(28); size: 14; path: Icons.gitBranchLine; color: page.look.ink2 }
             Words { x: page.s(52); y: page.s(27); text: "Branch"; font.pixelSize: 12 }
-            Box { dpr: page.shell.dpr; x: page.s(page.x0 - 14); y: page.s(29); height: page.s(2); width: page.s(page.todayX + (blank.waits ? 17 : 26)) - x; color: page.look.blend(0.33) }
+            Box { dpr: page.shell.dpr; small: page.shell.small; x: page.s(page.x0 - 14); y: page.s(29); height: page.s(2); width: page.s(page.todayX + (blank.waits ? 17 : 26)) - x; color: page.look.blend(0.33) }
             Repeater {
                 model: 14
-                PathIcon {
+                Painted {
+                    shell: page.shell
                     required property int index
                     readonly property bool blank: true
                     width: 2 * page.s(4.75); height: width
                     path: "M128,0a128,128,0,1,0,.01,0Z"
                     x: page.s(page.x0 + index * page.step) - width / 2; y: page.s(30) - height / 2
                     color: page.look.ink2
-                    PathIcon { width: 2 * page.s(3.25); height: width; x: (parent.width - width) / 2; y: x; path: parent.path; color: page.look.face }
+                    Painted { shell: page.shell; width: 2 * page.s(3.25); height: width; x: (parent.width - width) / 2; y: x; path: parent.path; color: page.look.face }
                 }
             }
-            Dashes { visible: blank.waits; dpr: page.shell.dpr; x: page.s(page.todayX + 24) - width / 2; y: page.s(30) - height / 2; width: 2 * page.s(6.75); height: width; radius: width / 2; line: 1.5; dash: 3; gap: 3; color: page.look.ink2 }
+            Dashes { visible: blank.waits; shell: page.shell; x: page.s(page.todayX + 24) - width / 2; y: page.s(30) - height / 2; width: 2 * page.s(6.75); height: width; radius: width / 2; line: 1.5; dash: 3; gap: 3; color: page.look.ink2 }
             Words { x: page.s(page.wordsX); y: page.s(20); text: blank.waits ? "Files to commit" : "Commits to push" }
         }
     }
     // hidden: the page's own shape as bars, and nothing of the projects, not even how many there are
-    Icon { visible: page.hidden; size: 20; x: page.s(page.width - 24) - size; y: page.s(46); path: Icons.eyeSlashLine; color: page.look.ink2 }
+    Icon { shell: page.shell; visible: page.hidden; size: 20; x: page.s(page.width - 24) - size; y: page.s(46); path: Icons.eyeSlashLine; color: page.look.ink2 }
     Repeater {
         model: page.hidden ? [1, 2] : []
         Item {
             required property int modelData
             y: page.s(page.rowY(modelData)); width: page.width
-            Icon { x: page.s(24); y: page.s(1); size: 20; path: Icons.folderLine; color: page.look.ink2 }
+            Icon { shell: page.shell; x: page.s(24); y: page.s(1); size: 20; path: Icons.folderLine; color: page.look.ink2 }
             Bar { x: page.s(52); y: page.s(6); width: page.s(Math.min(104, page.x0 - 14 - 12 - 52)); height: page.s(10) }
-            Icon { x: page.s(27); y: page.s(28); size: 14; path: Icons.gitBranchLine; color: page.look.ink2 }
+            Icon { shell: page.shell; x: page.s(27); y: page.s(28); size: 14; path: Icons.gitBranchLine; color: page.look.ink2 }
             Bar { x: page.s(52); y: page.s(31); width: page.s(58) }
             Bar { x: page.s(page.x0 - 14); y: page.s(29); width: page.s(page.todayX + 26) - x; height: page.s(2) }
             Bar { x: page.s(page.wordsX); y: page.s(25); width: page.s(page.width - 24) - x }

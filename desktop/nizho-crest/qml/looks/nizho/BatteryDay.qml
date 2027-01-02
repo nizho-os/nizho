@@ -65,7 +65,7 @@ Item {
     // hair, as ink over whatever lies under it: the line in the middle also crosses the filled hours
     Repeater {
         model: [0, 50, 100]
-        Rectangle { required property int modelData; y: day.s(day.py(modelData)); width: day.width; height: 1 / day.shell.dpr; color: Qt.alpha(day.look.ink, day.look.hairInk) }
+        Rect { shell: day.shell; required property int modelData; y: day.s(day.py(modelData)); width: day.width; height: 1 / day.shell.dpr; color: Qt.alpha(day.look.ink, day.look.hairInk) }
     }
     Repeater {
         model: day.there ? day.pieces : []
@@ -89,7 +89,8 @@ Item {
         model: [50, 100]
         Words { required property int modelData; x: day.s(day.width - 4 - width); y: day.s(day.py(modelData) - 4 - height); text: modelData + " %" }
     }
-    Rectangle {
+    Rect {
+        shell: day.shell
         visible: day.there
         x: day.s(day.end - 5); y: day.s(day.py(day.level) - 5); width: day.s(10); height: day.s(10); radius: width / 2
         color: day.charging ? day.look.accent : day.look.ink

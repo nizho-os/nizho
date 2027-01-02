@@ -27,7 +27,7 @@ Item {
     // "100 %" and "24:59" may stand a little past the edge, where the panel keeps 24 px free. What is longer still, a
     // timer of hours, goes without the sign: the ring beside it says what it is.
     readonly property bool signed: 24 + Math.ceil(words.implicitWidth) <= width + 10
-    Icon { visible: line.signed; size: 20; path: line.path; color: line.ink }
+    Icon { shell: line.shell; visible: line.signed; size: 20; path: line.path; color: line.ink }
     Text {
         id: words
         x: line.s(line.signed ? 24 : 0); y: line.s(10 - height / 2)

@@ -77,7 +77,7 @@ Item {
     readonly property real ride: (1 - p) * (shell.td - geo.tideDepth + (shell.lean ? look.timing.leanPx * shell.lean.at * pull : 0))
     readonly property real low: depth - geo.openDepth
     // the text column of the tab and of Home; `from` is the left wall as the open panel sees it
-    readonly property real column: look.column(p, 2 * geo.openHalfW)
+    readonly property real column: look.column(p, 2 * geo.page.openHalfW, geo.unit)
     readonly property real from: leftWall - s(cx - geo.openHalfW)
     readonly property real tabShown: 1 - ramp(p, 0.02, 0.30)
     readonly property real rowShown: ramp(p, 0.80, 0.97)
@@ -103,7 +103,7 @@ Item {
         seconds: frame.look.timing.pageS
         hurryS: frame.look.timing.pressS
         waitMs: frame.look.timing.coverWaitMs
-        lineDevicePx: (frame.shell.wantOpen ? 212 : 263) * frame.shell.dpr
+        lineDevicePx: (frame.shell.wantOpen ? 212 * frame.geo.unit : 263) * frame.shell.dpr
         counts: !!frame.shell.wantOpen
     }
 
@@ -180,7 +180,7 @@ Item {
         // where the picture is; its edges are on whole device pixels
         readonly property rect pictureAt: {
             var wide = cover.wide, x = frame.s(frame.mix(13, frame.px, frame.p)), y = frame.s(frame.mix(5, 0, frame.p) + frame.ride)
-            return Qt.rect(x, y, frame.s(frame.mix(35, frame.px + wide, frame.p)) - x, frame.s(frame.mix(27, 284, frame.p) + frame.ride) - y)
+            return Qt.rect(x, y, frame.s(frame.mix(35, frame.px + wide, frame.p)) - x, frame.s(frame.mix(27, frame.geo.pageDepth, frame.p) + frame.ride) - y)
         }
         readonly property point pictureCorner: Qt.point(frame.px, frame.depth - frame.px)
         readonly property real pictureCut: Math.max(0, Math.min(frame.mix(frame.geo.tideCornerR, frame.geo.openCorner, frame.p), frame.depth / 2) - frame.px)
@@ -188,25 +188,26 @@ Item {
         // The picture: 22 px in the tab, the left side of Home in the panel, one and the same all the way.
         Cover {
             id: cover
-            readonly property real wide: frame.look.pictureW(2 * frame.geo.openHalfW)
+            readonly property real unit: frame.geo.unit
+            readonly property real wide: frame.look.pictureW(2 * frame.geo.page.openHalfW) * unit
             readonly property Item home: pages.count > 0 && frame.look.pages[0].id === "home" ? pages.itemAt(0) : null
-            width: frame.panelUp ? wide + 2 : 40; height: frame.panelUp ? 286 : 32
-            x: home ? frame.s(home.side * frame.p) : 0
+            width: frame.panelUp ? wide + 2 : 40; height: frame.panelUp ? frame.geo.pageDepth + 2 : 32
+            x: home ? frame.s(home.side * unit * frame.p) : 0
             opacity: frame.mix(frame.tabMusic ? 1 : 0, home ? home.fade * (home.item ? home.item.picture : 1) : 0, frame.p)
             visible: opacity > 0.003 && frame.hasMedia
-            box: Qt.size(Math.ceil(wide * frame.shell.dpr), Math.ceil(284 * frame.shell.dpr))
+            box: Qt.size(Math.ceil(wide * frame.shell.dpr), Math.ceil(frame.geo.pageDepth * frame.shell.dpr))
             icon: frame.hasMedia && !frame.song.hidden ? frame.media.icon : ""
             note: Icons.musicNote
             ink: frame.look.ink2
             tile: frame.look.hover
             tileShown: frame.ramp(frame.p, 0, 0.5)
-            iconSize: frame.mix(22, 128, frame.p)
-            noteSize: frame.mix(20, 96, frame.p)
+            iconSize: frame.mix(22, 128 * unit, frame.p)
+            noteSize: frame.mix(20, 96 * unit, frame.p)
             r: inside.pictureAt
             corner: inside.pictureCorner
             cut: inside.pictureCut
             k: frame.ramp(frame.song.cross.at, 0.05, 0.95)
-            shift: frame.shell.reduced ? 0 : frame.song.dir * frame.mix(3, 14, frame.p) * (1 - frame.song.cross.at)
+            shift: frame.shell.reduced ? 0 : frame.song.dir * frame.mix(3, 14 * unit, frame.p) * (1 - frame.song.cross.at)
             Accessible.role: Accessible.Graphic
             Accessible.name: "Cover picture"
             Accessible.ignored: !pictured
@@ -226,11 +227,28 @@ Item {
             Component { id: timeTab; Glance { shell: tabFace.shell } }
         }
 
+        // The pages, and the strip below: laid out in the sizes of the drawing and drawn `unit` times as large.
+        PageShell { id: inner; win: frame.shell }
+        // Home comes out of the tab, so it follows the frame; the same numbers as the page sees them
+        QtObject {
+            id: outside
+            readonly property real p: frame.p
+            readonly property real column: frame.column / inner.unit
+            readonly property real from: frame.from / inner.unit
+            readonly property real wall: frame.wall / inner.unit
+            readonly property real low: frame.low / inner.unit
+            readonly property real rowShown: frame.rowShown
+            readonly property var song: frame.song
+            function ramp(v, a, b) { return Motion.ramp(v, a, b) }
+        }
         Item {
             id: panel
             x: -frame.from
-            width: 2 * frame.geo.openHalfW
-            height: frame.geo.openDepth + frame.geo.hillMax
+            width: 2 * inner.geo.openHalfW
+            height: inner.geo.openDepth + inner.geo.hillMax
+            scale: inner.unit
+            transformOrigin: Item.TopLeft
+            function s(v) { return Math.round(v * inner.dpr) / inner.dpr }
 
             // Each page is there while it is open, and while it goes: to the side the next one does not come from.
             // Home comes with the panel part by part (MediaPage.qml), any other page as a whole.
@@ -254,13 +272,13 @@ Item {
                     }
                     readonly property real side: (index < frame.shell.openPage ? -1 : 1) * 36 * (1 - shown.place)
                     readonly property real fade: Math.max(0, 2 * shown.at - 1)
-                    x: frame.s(side)
-                    y: parts ? 0 : frame.s(-40 * (1 - frame.p))
+                    x: panel.s(side)
+                    y: parts ? 0 : panel.s(-40 * (1 - frame.p))
                     opacity: fade * (parts ? 1 : frame.ramp(frame.p, 0.50, 0.95))
                     visible: opacity > 0.01
                     enabled: open
                     readonly property bool wanted: out && (open || shown.at > 0.01)
-                    function fill() { if (wanted) setSource(modelData.file, parts ? { shell: frame.shell, frame: frame } : { shell: frame.shell }); else source = "" }
+                    function fill() { if (wanted) setSource(modelData.file, parts ? { shell: inner, frame: outside } : { shell: inner }); else source = "" }
                     onWantedChanged: fill()
                     Component.onCompleted: if (wanted) fill()
                 }
@@ -278,9 +296,11 @@ Item {
             id: strip
             active: frame.hasMedia && frame.shell.mapped && frame.panelUp
             y: frame.s(frame.low)
+            scale: inner.unit
+            transformOrigin: Item.TopLeft
             opacity: frame.rowShown
             visible: opacity > 0.01
-            sourceComponent: Strip { shell: frame.shell; width: frame.wall }
+            sourceComponent: Strip { shell: inner; width: outside.wall }
         }
     }
 
@@ -313,8 +333,8 @@ Item {
     // a little on, and never up a corner. `pts` is the path of the 1 device px edge, the line lies on its inner side.
     readonly property real hillThick: Math.round(1.5 * shell.dpr) / shell.dpr
     function hillLine(pts, left) {
-        var g = shell.geo, look = shell.look, at = left + look.tabFirst + look.tabStep * shell.page.place
-        var a = Math.max(left + g.openCorner, at - 60), b = Math.min(left + wall - g.openCorner, at + 60)
+        var g = shell.geo, look = shell.look, at = left + (look.tabFirst + look.tabStep * shell.page.place) * g.unit, far = 60 * g.unit
+        var a = Math.max(left + g.openCorner, at - far), b = Math.min(left + wall - g.openCorner, at + far)
         var up = (hillThick - 1 / shell.dpr) / 2
         return along(Contour.lowerEdge(pts), a, b).map(function (c) { return Qt.point(c.x, c.y - up) })
     }
@@ -330,12 +350,12 @@ Item {
         }
         return out
     }
-    // Where it fades: over 24 px at each end, and never past the icon it stands under: the left end, the right
+    // Where it fades: over 24 px (of the drawing) at each end, and never past the icon it stands under: the left end, the right
     // end, and the parts of the way between them where the full colour starts and stops.
     function hillFade(line, left) {
         if (line.length < 2) return Qt.vector4d(0, 1, 0, 1)
-        var a = line[line.length - 1].x, b = line[0].x, at = left + look.tabFirst + look.tabStep * shell.page.place
-        return Qt.vector4d(a, b, Math.min(24, Math.max(1, at - a)) / (b - a), 1 - Math.min(24, Math.max(1, b - at)) / (b - a))
+        var a = line[line.length - 1].x, b = line[0].x, u = geo.unit, at = left + (look.tabFirst + look.tabStep * shell.page.place) * u
+        return Qt.vector4d(a, b, Math.min(24 * u, Math.max(1, at - a)) / (b - a), 1 - Math.min(24 * u, Math.max(1, b - at)) / (b - a))
     }
     // a line of this thickness as an area: a stroke cannot carry a gradient
     function band(line, thick) {

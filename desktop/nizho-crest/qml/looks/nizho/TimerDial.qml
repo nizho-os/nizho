@@ -40,11 +40,12 @@ Item {
     Keys.onReturnPressed: act()
     Keys.onEnterPressed: act()
     Keys.onSpacePressed: act()
-    Rectangle {
+    Rect {
+        shell: dial.shell
         anchors.centerIn: parent; width: dial.width + 4; height: width; radius: width / 2
         color: "transparent"
-        border.width: dial.activeFocus && dial.shell.keyboardUsed || area.containsMouse ? 2 : 0
-        border.color: dial.activeFocus && dial.shell.keyboardUsed ? dial.look.accent : dial.look.track
+        rim: dial.activeFocus && dial.shell.keyboardUsed || area.containsMouse ? 2 : 0
+        rimColor: dial.activeFocus && dial.shell.keyboardUsed ? dial.look.accent : dial.look.track
     }
     Shape {
         anchors.fill: parent
@@ -53,6 +54,7 @@ Item {
         ShapePath { strokeWidth: dial.lit > 0 ? 2 : -1; capStyle: ShapePath.RoundCap; fillColor: "transparent"; strokeColor: dial.now.paused ? dial.look.ink2 : dial.look.ink; PathMultiline { paths: dial.ticks(0, dial.lit) } }
     }
     Icon {
+        shell: dial.shell
         size: dial.now.running ? 18 : 16
         x: dial.s((parent.width - size) / 2); y: dial.s((parent.height - size) / 2)
         path: dial.now.running ? Icons.pause : Icons.play

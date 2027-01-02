@@ -26,7 +26,7 @@ TestCase {
 
     function init() {
         lk.pages = three
-        stand.dpr = 1; stand.room = 1920; stand.reduced = false; stand.keyboardUsed = false; stand.calls = []; stand.wantOpen = true; stand.p = 1; stand.mapped = true
+        stand.dpr = 1; stand.room = 2560; stand.reduced = false; stand.keyboardUsed = false; stand.calls = []; stand.wantOpen = true; stand.p = 1; stand.mapped = true
         stand.openPage = 0; stand.page.land(); stand.barButton = false; stand.barKept = false
         frame = createTemporaryObject(frameC, tc)
     }
@@ -157,7 +157,7 @@ TestCase {
         lk.pages = seven
         nothing.available = true
         nothing.players = ["A player with a long name", "Another player with a long name", "Third"].map(function (n, i) { return { name: n, service: n, current: !i } });
-        [[1920, false], [1920, true], [640, false], [640, true]].forEach(function (k) {
+        [[2560, false], [2560, true], [640, false], [640, true]].forEach(function (k) {
             var room = k[0]
             stand.room = room; stand.barButton = k[1]
             var end = tabs().map(function (t) { return inPanel(t).x + t.width }).reduce(function (a, b) { return Math.max(a, b) })

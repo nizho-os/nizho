@@ -1172,7 +1172,7 @@ jobs:
           done
       - name: Test Crest's contour and motion maths, and that the shared core matches its manifest
         run: |
-          for t in contour motion moves frame media line strip glance system timer privacy home clipboard files projects; do
+          for t in contour motion moves frame media line strip glance system timer privacy home clipboard files projects size; do
               QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -import scripts/qml/fakes -import desktop/nizho-crest/tests/fakes -input "desktop/nizho-crest/tests/tst_$t.qml"
           done
           python3 -I scripts/test-crest-shared.py

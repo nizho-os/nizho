@@ -62,7 +62,7 @@ Page {
     readonly property bool full: !!shelf && shelf.full
     readonly property bool longer: full ? after + 24 > width : after + 28 + 112 + 24 > width
 
-    Box { y: page.s(220); width: page.width; height: 1 / page.shell.dpr; dpr: page.shell.dpr; color: page.look.hair }
+    Box { y: page.s(220); width: page.width; height: 1 / page.shell.dpr; dpr: page.shell.dpr; small: page.shell.small; color: page.look.hair }
     Shelves {
         id: row
         visible: page.files.length > 0
@@ -142,11 +142,12 @@ Page {
                         source: asks ? "image://app-icon/" + slot.it.icon : ""
                     }
                     Icon {
+                        shell: page.shell
                         visible: !slot.it.preview && slot.it.ending === "" && !themed.visible
                         size: 48; x: page.s((parent.width - size) / 2); y: page.s((parent.height - size) / 2)
                         path: Icons.things.files; color: page.look.ink2
                     }
-                    Icon { visible: slot.it.kind === "video" && tile.pictured; x: page.s(14); y: page.s(136); size: 24; path: Icons.play; color: "#ffffff" }
+                    Icon { shell: page.shell; visible: slot.it.kind === "video" && tile.pictured; x: page.s(14); y: page.s(136); size: 24; path: Icons.play; color: "#ffffff" }
                 }
                 Text {
                     x: slot.inset; y: page.s(236)
@@ -196,12 +197,13 @@ Page {
             readonly property bool over: !!page.shell.dragged
             x: page.longer ? page.s(page.after + 32) : page.s(page.after + 28); y: page.s(36)
             width: page.longer ? page.s(112) : page.s(page.width - 24) - x; height: page.s(184)
-            Dashes { visible: !more.over; anchors.fill: parent; dpr: page.shell.dpr; radius: 16; line: 1.5; dash: 7.5; gap: 6; color: page.look.rail }
-            Rectangle { visible: more.over; anchors.fill: parent; radius: 16; color: "transparent"; border.width: 2; border.color: page.look.accent }
-            Rectangle {
+            Dashes { visible: !more.over; anchors.fill: parent; shell: page.shell; radius: 16; line: 1.5; dash: 7.5; gap: 6; color: page.look.rail }
+            Rect { shell: page.shell; visible: more.over; anchors.fill: parent; radius: 16; color: "transparent"; rim: 2; rimColor: page.look.accent }
+            Rect {
+                shell: page.shell
                 x: page.s((parent.width - width) / 2); y: page.s(52); width: page.s(48); height: width; radius: width / 2
                 color: page.look.track
-                Icon { size: 22; x: page.s((parent.width - size) / 2); y: x; path: Icons.plus; color: page.look.ink }
+                Icon { shell: page.shell; size: 22; x: page.s((parent.width - size) / 2); y: x; path: Icons.plus; color: page.look.ink }
             }
             Text {
                 x: page.s(8); y: page.s(116); width: parent.width - 2 * x
@@ -231,7 +233,7 @@ Page {
             icon: Icons.things[modelData[3]] || ""
             words: index === 1 ? page.note : ""
             name: modelData[4]
-            Rectangle { visible: place.adds && !!page.shell.dragged; anchors.fill: parent; color: "transparent"; border.width: 2; border.color: page.look.accent }
+            Rect { shell: page.shell; visible: place.adds && !!page.shell.dragged; anchors.fill: parent; color: "transparent"; rim: 2; rimColor: page.look.accent }
         }
     }
     // files on a disk that has not answered yet: their places as plates, not dashed. Nothing for the first moment,
@@ -247,18 +249,19 @@ Page {
             shell: page.shell
             visible: modelData[0] + modelData[1] <= reads.x
             x: page.s(modelData[0]); width: page.s(modelData[1]); height: page.s(modelData[2]); y: page.s(220) - height
-            Icon { size: 28; x: page.s((parent.width - size) / 2); y: page.s((parent.height - size) / 2); path: Icons.things[modelData[3]]; color: page.look.ink2 }
-            Box { dpr: page.shell.dpr; y: page.s(240) - parent.y; width: page.s(modelData[4]); height: page.s(8); color: page.look.track }
+            Icon { shell: page.shell; size: 28; x: page.s((parent.width - size) / 2); y: page.s((parent.height - size) / 2); path: Icons.things[modelData[3]]; color: page.look.ink2 }
+            Box { dpr: page.shell.dpr; small: page.shell.small; y: page.s(240) - parent.y; width: page.s(modelData[4]); height: page.s(8); color: page.look.track }
         }
     }
-    Rectangle {
+    Rect {
+        shell: page.shell
         id: reads
         visible: page.slow
         x: page.s(page.width - 24) - width; y: page.s(36); width: page.s(112); height: page.s(184); radius: 16
-        color: page.look.blend(0.05); border.width: 1; border.color: page.look.hair
+        color: page.look.blend(0.05); rim: 1; rimColor: page.look.hair
         Accessible.role: Accessible.StaticText
         Accessible.name: "Reading files"
-        Icon { size: 32; x: page.s((parent.width - size) / 2); y: page.s(60); path: Icons.hourglassLine; color: page.look.ink2 }
+        Icon { shell: page.shell; size: 32; x: page.s((parent.width - size) / 2); y: page.s(60); path: Icons.hourglassLine; color: page.look.ink2 }
         Text {
             y: page.s(116); width: parent.width
             horizontalAlignment: Text.AlignHCenter

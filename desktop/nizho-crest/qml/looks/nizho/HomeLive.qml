@@ -32,6 +32,7 @@ Button {
     label: words
     TextMetrics { id: ruler; text: live.words; font.pixelSize: 13; font.weight: Font.Medium }
     Icon {
+        shell: live.shell
         x: live.s(8); y: live.s(6); size: 18
         path: Icons.kinds[live.why === "shared" ? "screen" : live.why !== "" ? "screen" : live.camera && !live.mic ? "camera" : "microphone"]
         color: live.why === "off" || live.why === "unread" ? live.look.ink2 : live.why !== "shared" && live.camera && !live.mic ? tones.tone("camera") : live.look.live

@@ -16,19 +16,21 @@ Item {
     Accessible.name: words.replace("\n", " ")
     Accessible.ignored: words === ""
 
-    Dashes { anchors.fill: parent; dpr: place.shell.dpr; color: place.look.rail }
+    Dashes { anchors.fill: parent; shell: place.shell; color: place.look.rail }
     Icon {
+        shell: place.shell
         visible: !place.adds && place.icon !== ""
         size: place.words !== "" ? 36 : 28
         x: place.s((place.width - size) / 2); y: place.s((place.height - size) / 2 - (place.words !== "" ? 34 : 0))
         path: place.icon
         color: place.look.ink2
     }
-    Rectangle {
+    Rect {
+        shell: place.shell
         visible: place.adds
         x: place.s((place.width - width) / 2); y: place.s(28); width: place.s(44); height: width; radius: width / 2
         color: place.look.track
-        Icon { size: 20; x: place.s((parent.width - size) / 2); y: x; path: Icons.plus; color: place.look.ink }
+        Icon { shell: place.shell; size: 20; x: place.s((parent.width - size) / 2); y: x; path: Icons.plus; color: place.look.ink }
     }
     Text {
         visible: place.words !== ""

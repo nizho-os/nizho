@@ -51,7 +51,7 @@ Item {
     readonly property string notesText: notes > 99 ? "99+" : "" + notes
     readonly property string notesNote: notes === 1 ? "Notification" : "Notifications"
     readonly property string notesSaid: notesNote + ", " + (notes > 0 ? notes + " new" : "none new")
-    function openNotes() { shell.host.showNotes(shell); shell.closePanel() }
+    function openNotes() { shell.host.showNotes(shell.win); shell.closePanel() }
 
     // ---- the last thing that was copied (off unless switched on) ----
     readonly property bool wantsClip: !!shell.host && shell.host.homeClipboard === true && !!shell.clips

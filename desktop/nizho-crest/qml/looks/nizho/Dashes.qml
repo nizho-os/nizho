@@ -1,12 +1,11 @@
 import QtQuick
-import Crest
 
 // A dashed outline, for a place that waits for something. Every line begins and ends with a dash, and straight
 // ones lie on whole device pixels. One filled path, not a Shape: Qt's software renderer draws a Shape that lies
 // outside its clip as if there were none, and these can be scrolled out of the panel.
-PathIcon {
+Painted {
     id: dashes
-    property real dpr: 1
+    readonly property real dpr: shell.dpr
     property real line: 1          // how thick, in logical px
     property real radius: 0
     property real dash: 5

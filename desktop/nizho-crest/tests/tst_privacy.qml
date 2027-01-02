@@ -17,8 +17,8 @@ TestCase {
     QtObject {
         id: stand
         readonly property var look: lk
-        property real room: 1920
-        readonly property var geo: lk.geoFor(room)
+        property real room: 2560
+        readonly property var geo: lk.geoFor(room).page
         property real dpr: 1
         property bool wantOpen: true
         property bool keyboardUsed: false
@@ -32,7 +32,7 @@ TestCase {
     Component { id: pageC; PrivacyPage { shell: stand } }
     property var page
     readonly property double n: Math.floor(Date.now() / 1000)
-    function init() { stand.dpr = 1; stand.room = 1920; stand.keyboardUsed = false; stand.calls = []; memory.hidden = false; memory.hiddenWhy = "" }
+    function init() { stand.dpr = 1; stand.room = 2560; stand.keyboardUsed = false; stand.calls = []; memory.hidden = false; memory.hiddenWhy = "" }
     function use(kind, name, from, to) { return { kind: kind, name: name, own: name === "Zoom", icon: "", from: n - from * 3600, to: to === 0 ? 0 : n - to * 3600 } }
     function make(uses, since, unchecked) {
         memory.uses = uses ? { since: n - since * 3600, uses: uses, unchecked: unchecked || [] } : {}
@@ -62,7 +62,7 @@ TestCase {
         make([use("microphone", "Firefox", 5, 4)], 6)
         var lines = find(page, function (c) { return c.visible && c.border !== undefined && c.height === 1 && c.width > 600 })
         compare(lines.length, 4)
-        lines = lines.concat(find(page, function (c) { return c.visible && c.border !== undefined && c.width === 1 && c.height > 100 && c.x === 176 }))
+        lines = lines.concat(find(page, function (c) { return c.visible && c.border !== undefined && c.width === 1 && c.height > 100 && c.mapToItem(page, 0, 0).x === 176 }))
         compare(lines.length, 5, "and the one where the record starts")
         lines.forEach(function (l) { compare(String(l.color), String(lk.hair)) })
     }
@@ -162,14 +162,14 @@ TestCase {
         verify(/ Program names are hidden while the screen is shared\.$/.test(page.note)); verify(says(page.note))
         make([use("microphone", "", 5, 4), use("screen", "", 0.5, 0)], 6)
         verify(says("The screen is shared or recorded")); verify(/^Since .* Program names are hidden until it ends\.$/.test(page.note.replace(" Microphone and camera: no use detected.", "")), page.note)
-        compare(find(page, function (c) { return c.path !== undefined && c.visible && c.path === Icons.appWindow }).length, 3, "a window for each program, no name")
+        compare(find(page, function (c) { return c.size !== undefined && c.visible && c.path === Icons.appWindow }).length, 3, "a window for each program, no name")
     }
     function test_nobody_looked() {
         make([], 6, [{ from: n - 4 * 3600, to: n - 2 * 3600 }, { from: n - 60, to: 0 }])
         var g = says("Not checked").parent
         fuzzyCompare(g.x, 176 + 240, 2); fuzzyCompare(g.width, 240, 2)
     }
-    function test_places_data() { var out = []; [1920, 640].forEach(function (r) { [1, 1.25, 1.5, 1.75, 2].forEach(function (d) { out.push({ tag: r + " at " + d, room: r, dpr: d }) }) }); return out }
+    function test_places_data() { var out = []; [2560, 640].forEach(function (r) { [1, 1.25, 1.5, 1.75, 2].forEach(function (d) { out.push({ tag: r + " at " + d, room: r, dpr: d }) }) }); return out }
     function test_places(data) {
         stand.room = data.room; stand.dpr = data.dpr
         make([use("microphone", "Firefox", 5, 2), use("microphone", "Zoom", 4, 3), use("microphone", "Rec", 3.9, 0), use("camera", "A program with a very long name indeed", 2, 1.7)], 6, [{ from: n - 5.6 * 3600, to: n - 5.2 * 3600 }])

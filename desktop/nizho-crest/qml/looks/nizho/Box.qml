@@ -6,6 +6,7 @@ import QtQuick
 Item {
     id: box
     property real dpr: 1
+    property bool small: false      // on a page of the smaller panel, where dpr has the scale of the page in it (Rect.qml)
     property color color
     property real topLeftRadius: 0
     property real topRightRadius: 0
@@ -16,6 +17,7 @@ Item {
         scale: 1 / box.dpr
         transformOrigin: Item.TopLeft
         color: box.color
+        radius: box.small ? 0.01 : 0        // as in Rect.qml: nothing under it may be left out
         topLeftRadius: box.topLeftRadius * box.dpr; topRightRadius: box.topRightRadius * box.dpr
         bottomLeftRadius: box.bottomLeftRadius * box.dpr; bottomRightRadius: box.bottomRightRadius * box.dpr
     }

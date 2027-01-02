@@ -32,8 +32,8 @@ Item {
             PathPolyline { path: graph.points }
         }
     }
-    Rectangle { y: graph.base; width: graph.width; height: 1 / graph.shell.dpr; color: graph.look.rail }
-    component Words: Text { y: graph.height + 4; textFormat: Text.PlainText; color: graph.look.ink2; font.pixelSize: 11 }
+    Rect { shell: graph.shell; y: graph.base; width: graph.width; height: 1 / graph.shell.dpr; color: graph.look.rail }
+    component Words: Text { y: Math.round((graph.height + 4) * graph.shell.dpr) / graph.shell.dpr; textFormat: Text.PlainText; color: graph.look.ink2; font.pixelSize: graph.shell.small ? 12 : 11 }
     Words { text: graph.seconds + " s ago" }
     Words { x: Math.round((graph.width - width) * graph.shell.dpr) / graph.shell.dpr; text: "Now" }
 }

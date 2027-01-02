@@ -33,11 +33,12 @@ Item {
         e.accepted = true
     }
     // the ring: ink, 2 px wide, 2 px away
-    Rectangle {
+    Rect {
+        shell: tile.shell
         visible: tile.ringed
         anchors.fill: parent; anchors.margins: -4
         color: "transparent"
-        border.width: 2; border.color: tile.look.ink
+        rim: 2; rimColor: tile.look.ink
     }
     MouseArea {
         id: area

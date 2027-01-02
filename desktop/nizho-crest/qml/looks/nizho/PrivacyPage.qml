@@ -122,7 +122,7 @@ Page {
     function focusFirst() { chart.forceActiveFocus(Qt.TabFocusReason); return true }
 
     component Words: Text { textFormat: Text.PlainText; color: page.look.ink2; font.pixelSize: 12; font.features: { "tnum": 1 } }
-    component Hair: Rectangle { width: page.width; height: 1 / page.shell.dpr; color: page.look.hair }
+    component Hair: Rect { shell: page.shell; width: page.width; height: 1 / page.shell.dpr; color: page.look.hair }
 
     Item {
         id: head
@@ -137,6 +137,7 @@ Page {
         }
         // no icon of a program: a window for it, or the shield of this page while there is nothing to see
         Icon {
+            shell: page.shell
             readonly property bool stands: !page.newest && page.bars.length === 0
             visible: page.newest && !face.visible || stands
             x: page.s(26); y: page.s(18); size: 40
@@ -169,9 +170,9 @@ Page {
             width: page.newest ? page.s(38 * those.length - 8) : 44
             x: page.s(Math.min(time.x, under.x) - (page.newest ? 10 : 12) - width); y: page.s(13)
             spacing: page.s(8)
-            Repeater { model: sign.those; Icon { required property string modelData; size: 30; path: Icons.kinds[modelData]; color: page.tone(modelData) } }
+            Repeater { model: sign.those; Icon { shell: page.shell; required property string modelData; size: 30; path: Icons.kinds[modelData]; color: page.tone(modelData) } }
         }
-        Icon { visible: !page.newest && !!page.last && !face.visible; x: sign.x + page.s(2); y: page.s(18); size: 40; path: Icons.appWindow; color: page.look.ink2 }
+        Icon { shell: page.shell; visible: !page.newest && !!page.last && !face.visible; x: sign.x + page.s(2); y: page.s(18); size: 40; path: Icons.appWindow; color: page.look.ink2 }
         Button {
             id: settings
             shell: page.shell
@@ -197,7 +198,7 @@ Page {
         Words { id: under; visible: time.visible; x: page.s(page.x1 - width); y: page.s(45); font.pixelSize: 13; text: page.newest ? (page.start <= 0 ? "at least" : page.together.length > 1 ? "in all" : "this time") : page.last && page.dayOf(page.last.to) ? "last use, yesterday" : "last use" }
     }
     Hair { y: page.s(78) }
-    Rectangle { x: page.s(page.x0); y: page.s(page.laneY); width: 1 / page.shell.dpr; height: page.s(3 * page.laneH); color: page.look.hair }
+    Rect { shell: page.shell; x: page.s(page.x0); y: page.s(page.laneY); width: 1 / page.shell.dpr; height: page.s(3 * page.laneH); color: page.look.hair }
     Repeater {
         model: page.lanes
         Item {
@@ -206,7 +207,7 @@ Page {
             required property var modelData
             readonly property bool live: page.bars.some(function (b) { return b.live && b.lane === lane.index })
             y: page.s(page.laneY + page.laneH * index); width: page.width; height: page.s(page.laneH)
-            Icon { x: page.s(24); y: page.s(17); size: 20; path: Icons.kinds[lane.modelData.kind]; color: lane.live ? page.tone(lane.modelData.kind) : page.look.ink2 }
+            Icon { shell: page.shell; x: page.s(24); y: page.s(17); size: 20; path: Icons.kinds[lane.modelData.kind]; color: lane.live ? page.tone(lane.modelData.kind) : page.look.ink2 }
             Words { x: page.s(56); y: page.s((page.laneH - height) / 2); text: lane.modelData.name; font.pixelSize: 13; color: lane.live ? page.look.ink : page.look.ink2 }
             Hair { y: parent.height - height }
         }
@@ -214,7 +215,8 @@ Page {
     // when nobody looked: a read that failed, or the computer was asleep
     Repeater {
         model: page.known && page.told.unchecked ? page.told.unchecked : []
-        Rectangle {
+        Rect {
+            shell: page.shell
             required property var modelData
             readonly property real a: page.s(page.px(modelData.from))
             readonly property real b: page.s(page.px(modelData.to > 0 ? modelData.to : page.now))
@@ -263,7 +265,8 @@ Page {
         onActiveFocusChanged: if (!activeFocus) page.picked = -1
         Repeater {
             model: page.bars
-            Rectangle {
+            Rect {
+                shell: page.shell
                 id: bar
                 required property int index
                 required property var modelData
@@ -272,8 +275,8 @@ Page {
                 x: Math.min(page.s(page.px(modelData.from)), end - page.s(4)); width: end - x
                 y: page.s(page.laneH * modelData.lane + 7 + modelData.row * (high + 2)); height: page.s(high)
                 color: page.picked === index ? page.look.blend(0.3) : modelData.live ? page.look.mix(page.tone(page.lanes[modelData.lane].kind), 0.28) : page.look.track
-                Rectangle { visible: page.startKnown(bar.modelData); width: page.s(2); height: parent.height; color: bar.modelData.live ? page.tone(page.lanes[bar.modelData.lane].kind) : page.look.rail }
-                Rectangle { visible: chart.activeFocus && page.shell.keyboardUsed && page.picked === bar.index; anchors.fill: parent; anchors.margins: -3; color: "transparent"; border.width: 2; border.color: page.look.accent }
+                Rect { shell: page.shell; visible: page.startKnown(bar.modelData); width: page.s(2); height: parent.height; color: bar.modelData.live ? page.tone(page.lanes[bar.modelData.lane].kind) : page.look.rail }
+                Rect { shell: page.shell; visible: chart.activeFocus && page.shell.keyboardUsed && page.picked === bar.index; anchors.fill: parent; anchors.margins: -3; color: "transparent"; rim: 2; rimColor: page.look.accent }
                 Image {
                     id: picture
                     readonly property real side: page.s(Math.min(24, bar.high - 2))
@@ -283,6 +286,7 @@ Page {
                     source: bar.modelData.icon !== "" ? "image://app-icon/" + bar.modelData.icon : ""
                 }
                 Icon {
+                    shell: page.shell
                     id: stand
                     visible: !picture.visible && !called.fits && bar.width >= size + 16
                     x: page.s(10); y: page.s((bar.height - size) / 2); size: Math.min(20, bar.high - 3)
@@ -301,7 +305,7 @@ Page {
             }
         }
     }
-    Rectangle { visible: page.known; x: page.s(page.x1 - 1); y: page.s(page.laneY); width: 1 / page.shell.dpr; height: page.s(3 * page.laneH); color: page.look.ink2 }
+    Rect { shell: page.shell; visible: page.known; x: page.s(page.x1 - 1); y: page.s(page.laneY); width: 1 / page.shell.dpr; height: page.s(3 * page.laneH); color: page.look.ink2 }
 
     Words { visible: page.known; x: page.s(page.x0); y: page.s(254); text: "Since " + page.clockAt(page.from) }
     Repeater { model: page.known ? page.marks : []; Words { required property double modelData; x: page.s(page.px(modelData) - width / 2); y: page.s(254); text: page.clockAt(modelData) } }

@@ -61,15 +61,29 @@ QtObject {
 
     // startHalfW: the tab grows out of a place this wide, the line at rest while something plays.
     readonly property var geo: ({
-        tabHalfW: 150, startHalfW: 100, tideDepth: 32, tideShoulder: 34, tideCorner: 22, tideCornerR: 15,
+        tabHalfW: 150, startHalfW: 100, tideDepth: 32, tideShoulder: 34, tideShoulderR: 14, tideCorner: 22, tideCornerR: 15,
         tideHill: 6, tideHillAt: 22, tideHillW: 36,
-        openHalfW: 460, openDepth: 352, openShoulder: 14, openCorner: 26, hillMax: 15, hillFrom: 0.72, pageDepth: 284
+        openHalfW: 460, openDepth: 352, openShoulder: 14, openCorner: 26, hillMax: 15, hillW: 52, hillFrom: 0.72, pageDepth: 284,
+        unit: 1
     })
-    // The sizes for a screen `room` logical px wide. The open panel keeps its size while it fits; on a
-    // narrower screen (a small one at 150 or 200 %) it takes the width less 12 px at each side.
+    // The open panel is as in the drawing, 920 x 352, on a screen it takes at most this share of; on any other it is
+    // 11/12 of that in every part, 843 x 323. The tab is the same on both.
+    readonly property real openShare: 0.44
+    readonly property var smaller: {
+        var u = 11 / 12, g = Object.assign({}, geo, { unit: u, openHalfW: 421.5, openDepth: 323 })
+        ;["openShoulder", "openCorner", "hillMax", "hillW", "pageDepth"].forEach(function (k) { g[k] = geo[k] * u })
+        return g
+    }
+    // The sizes for a screen `room` logical px wide, and in `page` those its pages are laid out in before they are drawn
+    // `unit` times as large. The panel keeps its size while it fits; on a narrower screen (a small one at 200 %) it takes
+    // the width less 12 px at each side.
     function geoFor(room) {
-        if (!(room > 0) || room >= 2 * (geo.openHalfW + geo.openShoulder)) return geo
-        return Object.assign({}, geo, { openHalfW: Math.max(geo.tabHalfW, Math.floor(room / 2) - 12 - geo.openShoulder) })
+        var g = room > 0 && 2 * geo.openHalfW > openShare * room ? smaller : geo, half = g.openHalfW, wide = geo.openHalfW
+        if (room > 0 && room < 2 * (half + g.openShoulder)) {
+            half = Math.max(g.tabHalfW, Math.floor(room / 2 - 12 - g.openShoulder))
+            wide = half / g.unit
+        }
+        return Object.assign({}, g, { openHalfW: half, page: Object.assign({}, geo, { openHalfW: wide }) })
     }
     // The line at rest (Rest=always): width w, or musicW while something plays, h high, with a rim of the
     // face around it, both in boxH. On the bar the line ends where the bar ends and the rim lies below that edge,
@@ -88,9 +102,9 @@ QtObject {
     })
 
     // In the open panel, `w` wide: how wide the picture on Home is, and where the one column of text starts, there
-    // (p 1) and in the tab (p 0). The picture pushes it.
+    // (p 1) and in the tab (p 0). The picture pushes it. `w` as the page sees it, the place in px of the window.
     function pictureW(w) { return Math.round(w * 404 / 920) }
-    function column(p, w) { return 44 + (pictureW(w) + 33 - 44) * p }
+    function column(p, w, unit) { return 44 + ((pictureW(w) + 33) * (unit || 1) - 44) * p }
 
     // The strip: the pages there are, the first icon's centre from the panel's left wall, the way to the next one.
     property var pages: Pages.pages     // (the tests put in pages of their own)
@@ -107,7 +121,7 @@ QtObject {
     // tab's half width now.
     function outline(kind, p, d, m, dpr, cx, g, page, half) {
         if (kind === "tab") return Contour.shape(g, 0, g.tideDepth, dpr, cx)
-        return Contour.shape(half === undefined ? g : Object.assign({}, g, { tabHalfW: half }), p, d, dpr, cx, false, tabFirst + tabStep * (page || 0))
+        return Contour.shape(half === undefined ? g : Object.assign({}, g, { tabHalfW: half }), p, d, dpr, cx, false, (tabFirst + tabStep * (page || 0)) * g.unit)
     }
     // Window sizes in logical px: { compact: {w, h}, open: {w, h} }
     function bounds(g) { return Contour.bounds(g) }

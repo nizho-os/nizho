@@ -36,7 +36,7 @@ Page {
     readonly property bool plain: look.hideApps.system && !!shell.media && !!shell.media.hidden
 
     component Words: Text { textFormat: Text.PlainText; color: page.look.ink2; font.pixelSize: 12; font.features: { "tnum": 1 } }
-    component Hair: Rectangle { height: 1 / page.shell.dpr; color: page.look.hair }
+    component Hair: Rect { shell: page.shell; height: 1 / page.shell.dpr; color: page.look.hair }
 
     function batteryNote(it, d) {
         var time = !d ? "" : d[0] > 0 ? d[0] + " h " + d[1] + " min" : d[1] + " min"
@@ -116,8 +116,8 @@ Page {
                     fillMode: Image.PreserveAspectFit
                     visible: status === Image.Ready && implicitWidth > 1
                 }
-                Icon { visible: !picture.visible; x: page.s(2); y: page.s(2); size: 20; path: Icons.appWindow; color: page.look.ink2 }
-                Rectangle { x: page.s(36); y: page.s(9); width: Math.max(page.s(2), page.s((page.columnW - 112) * app.modelData.bytes / app.most)); height: page.s(6); color: page.look.blend(0.82) }
+                Icon { shell: page.shell; visible: !picture.visible; x: page.s(2); y: page.s(2); size: 20; path: Icons.appWindow; color: page.look.ink2 }
+                Rect { shell: page.shell; x: page.s(36); y: page.s(9); width: Math.max(page.s(2), page.s((page.columnW - 112) * app.modelData.bytes / app.most)); height: page.s(6); color: page.look.blend(0.82) }
                 Words { id: size; x: page.s(parent.width - width); y: page.s(4); text: app.modelData.bytes < 1e8 ? Math.round(app.modelData.bytes / 1e6) + " MB" : (app.modelData.bytes / 1e9).toFixed(1) + " GB"; color: page.look.ink }
             }
         }
@@ -149,7 +149,7 @@ Page {
 
         Hair { y: page.s(128); width: last.width }
         readonly property bool online: sys.hasNetwork && (sys.net.wired || sys.net.wifiName !== "")
-        Icon { visible: sys.hasNetwork; y: page.s(151); size: 18; path: Icons.byName[sys.networkIcon] || ""; color: page.look.ink }
+        Icon { shell: page.shell; visible: sys.hasNetwork; y: page.s(151); size: 18; path: Icons.byName[sys.networkIcon] || ""; color: page.look.ink }
         Name {
             x: page.s(sys.hasNetwork ? 26 : 0); y: page.s(152)
             width: (speed.visible ? speed.x - 8 : last.width) - x
@@ -175,6 +175,6 @@ Page {
         property bool offline: false
         Timer { interval: 600; running: page.showing && sys.hasNetwork && !last.online; onTriggered: last.offline = true }
         onOnlineChanged: if (online) offline = false
-        Dashes { id: place; visible: last.offline; dpr: page.shell.dpr; y: page.s(180); width: last.width; height: page.s(48); color: page.look.rail }
+        Dashes { id: place; shell: page.shell; visible: last.offline; y: page.s(180); width: last.width; height: page.s(48); color: page.look.rail }
     }
 }

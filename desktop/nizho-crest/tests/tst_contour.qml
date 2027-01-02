@@ -5,9 +5,9 @@ import "../qml/Contour.js" as C
 TestCase {
     name: "Contour"
     readonly property var look: ({
-        tabHalfW: 150, tideDepth: 32, tideShoulder: 34, tideCorner: 22, tideCornerR: 15,
+        tabHalfW: 150, tideDepth: 32, tideShoulder: 34, tideShoulderR: 14, tideCorner: 22, tideCornerR: 15,
         tideHill: 6, tideHillAt: 22, tideHillW: 36,
-        openHalfW: 460, openDepth: 352, openShoulder: 14, openCorner: 26, hillMax: 15, hillFrom: 0.72
+        openHalfW: 460, openDepth: 352, openShoulder: 14, openCorner: 26, hillMax: 15, hillW: 52, hillFrom: 0.72
     })
     readonly property var dprs: [1, 1.25, 1.5]
 

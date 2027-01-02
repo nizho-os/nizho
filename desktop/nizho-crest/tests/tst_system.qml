@@ -29,8 +29,8 @@ TestCase {
     QtObject {
         id: stand
         readonly property var look: lk
-        property real room: 1920
-        readonly property var geo: lk.geoFor(room)
+        property real room: 2560
+        readonly property var geo: lk.geoFor(room).page
         property real dpr: 1
         property bool wantOpen: true
         property bool keyboardUsed: false
@@ -45,7 +45,7 @@ TestCase {
     property var sys
 
     function init() {
-        stand.dpr = 1; stand.room = 1920; stand.keyboardUsed = false; stand.wantOpen = true; numbers.calls = []; numbers.charge = []
+        stand.dpr = 1; stand.room = 2560; stand.keyboardUsed = false; stand.wantOpen = true; numbers.calls = []; numbers.charge = []
         make()
     }
     function make() {
@@ -162,7 +162,7 @@ TestCase {
         var cpu = says("CPU"), slider = sliders()[0], g = find(page, function (c) { return c.seconds === 30 })
         compare(cpu.mapToItem(page, 0, 0).x, 24); compare(g[0].width, 424)
         compare(slider.mapToItem(page, 0, 0).x, 472); compare(slider.width, 424)
-        stand.room = 640; compare(cpu.mapToItem(page, 0, 0).x, 24); compare(slider.mapToItem(page, 0, 0).x + slider.width, page.width - 24)
+        stand.room = 640; compare(cpu.mapToItem(page, 0, 0).x, 24); fuzzyCompare(slider.mapToItem(page, 0, 0).x + slider.width, page.width - 24, 1)
         sys.battery.model.hasInternalBatteries = was
     }
     // Most computers without a battery cannot set the brightness: the volume alone stands in the middle above the line.
@@ -216,7 +216,7 @@ TestCase {
         verify(sliders()[0].activeFocus)
     }
 
-    function test_places_data() { var out = []; [1920, 640].forEach(function (r) { [1, 1.25, 1.5, 1.75, 2].forEach(function (d) { out.push({ tag: r + " at " + d, room: r, dpr: d }) }) }); return out }
+    function test_places_data() { var out = []; [2560, 640].forEach(function (r) { [1, 1.25, 1.5, 1.75, 2].forEach(function (d) { out.push({ tag: r + " at " + d, room: r, dpr: d }) }) }); return out }
     function test_places(data) {
         stand.room = data.room; stand.dpr = data.dpr
         numbers.charge = [{ t: Date.now() - 3 * 3600000, level: 90, charging: false }]

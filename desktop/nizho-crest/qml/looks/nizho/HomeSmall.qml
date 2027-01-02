@@ -36,7 +36,7 @@ Item {
         screen: info.sys.screen
         y: side.s(side.hasSound ? 162 : 138); width: side.width; height: side.s(40)
     }
-    Rectangle { y: side.s(216); width: side.width; height: 1 / side.shell.dpr; color: side.look.hair }
+    Rect { shell: side.shell; y: side.s(216); width: side.width; height: 1 / side.shell.dpr; color: side.look.hair }
 
     Row {
         id: rounds

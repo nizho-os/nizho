@@ -38,7 +38,7 @@ for (var n = 0; n < screenCount; n++) {
     b.addWidget('org.nizho.quicksettings');
 }
 print(panels().length)""" % (ITEM, ITEM)
-BELL = (1270, 294)      # Notifications on Home at 1920 px, no battery, below a bar of 36 px
+BELL = (1244, 272)      # Notifications on Home at 1920 px, no battery, below a bar of 36 px
 QUIET = "import QtQuick\nimport \"file://%s\" as B\nItem { B.Quiet { id: q } Timer { interval: 1500; running: true; onTriggered: { q.toggle(); again.start() } } Timer { id: again; interval: 500; onTriggered: Qt.quit() } }\n"
 
 
