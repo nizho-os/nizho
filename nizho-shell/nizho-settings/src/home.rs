@@ -310,9 +310,48 @@ pub fn authorized_keys() -> PathBuf {
     gtk4::glib::home_dir().join(".ssh").join("authorized_keys")
 }
 
-/// Keys in an authorized_keys text: lines that are not blank or comments.
-pub fn count_keys(text: &str) -> usize {
-    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).count()
+/// One saved key, as a row shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedKey {
+    /// The whole line of the file; it is what is taken out.
+    pub line: String,
+    /// The comment at its end, most often the user and computer it was made on.
+    pub name: String,
+    /// The type and the last letters, to tell two keys of one name apart.
+    pub about: String,
+}
+
+pub fn saved_keys(text: &str) -> Vec<SavedKey> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        // Options such as from= can stand in front of the type.
+        let at = words.iter().position(|w| KEY_TYPES.contains(w));
+        let name = at.map(|i| words[(i + 2).min(words.len())..].join(" ")).filter(|n| !n.is_empty());
+        let about = match at.and_then(|i| Some((words[i], words.get(i + 1)?.trim_end_matches('=')))) {
+            Some((kind, data)) => format!("{kind}, ends in {}", data.chars().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<String>()),
+            None => line.to_string(),
+        };
+        SavedKey { line: line.into(), name: name.unwrap_or_else(|| "Key without a name".into()), about }
+    }).collect()
+}
+
+/// Takes one key out of the file; every other line stays. A key that is gone already is fine.
+pub fn remove_key(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let path = path.canonicalize()?; // a link stays a link
+    let text = std::fs::read_to_string(&path)?;
+    let left: String = text.split_inclusive('\n').filter(|l| l.trim() != line).collect();
+    if left == text { return Ok(()); }
+    let new = path.with_file_name(format!(".authorized_keys.{}", std::process::id()));
+    let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
+    let write = || {
+        let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(mode).open(&new)?;
+        f.write_all(left.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&new, &path)
+    };
+    write().inspect_err(|_| { let _ = std::fs::remove_file(&new); })
 }
 
 /// A public key as `ssh-keygen` prints it: a known type, base64 data, an optional comment, one line.
@@ -480,8 +519,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nizho-keys-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join(".ssh").join("authorized_keys");
-        assert_eq!(count_keys(""), 0);
-        assert_eq!(count_keys("# comment\n\nssh-rsa AAA x\n  ssh-ed25519 BBB\n"), 2);
+        assert_eq!(saved_keys(""), []);
+        assert_eq!(saved_keys("# comment\n\nssh-rsa AAA x\n  ssh-ed25519 BBB\n").len(), 2);
         add_key(&path, KEY).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{KEY}\n"));
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
@@ -491,6 +530,21 @@ mod tests {
         add_key(&path, KEY).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("ssh-rsa AAAA old\n{KEY}\n"), "a missing newline is added first");
         assert!(add_key(&path, "nonsense").is_err());
+
+        // each can be told apart and taken out; nothing else in the file changes
+        let limited = r#"from="192.168.1.0/24" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabcdefgh== my old laptop"#;
+        std::fs::write(&path, format!("# mine\n{KEY}\n\n{limited}\nssh-rsa AAAA")).unwrap();
+        let keys = saved_keys(&std::fs::read_to_string(&path).unwrap());
+        assert_eq!(keys.iter().map(|k| (k.name.as_str(), k.about.as_str())).collect::<Vec<_>>(), [
+            ("kim@laptop", "ssh-ed25519, ends in 1m3vYbQx"), ("my old laptop", "ssh-ed25519, ends in abcdefgh"), ("Key without a name", "ssh-rsa, ends in AAAA")]);
+        remove_key(&path, &keys[1].line).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("# mine\n{KEY}\n\nssh-rsa AAAA"));
+        remove_key(&path, &keys[1].line).unwrap();
+        remove_key(&path, &keys[2].line).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("# mine\n{KEY}\n\n"));
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "nothing is left beside it");
+        assert!(remove_key(&dir.join("none"), KEY).is_err());
         assert_eq!(keys_subtitle(0).split('.').next(), Some("No keys"));
         assert_eq!(keys_subtitle(2), "2 keys can sign in to this account.");
         let _ = std::fs::remove_dir_all(&dir);

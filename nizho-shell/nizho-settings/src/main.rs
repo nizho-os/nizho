@@ -2185,6 +2185,55 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
 
 /// Remote login (SSH): off by default; on asks for the administrator password every time and works on
 /// home networks only. Keys are the way in; passwords are a second switch with its own warning.
+/// Under "Keys": how many there are and, at the end of the group, a row for each with a button that takes it out.
+struct KeyRows {
+    window: glib::WeakRef<adw::ApplicationWindow>,
+    group: glib::WeakRef<adw::PreferencesGroup>,
+    keys: glib::WeakRef<adw::ActionRow>,
+    entry: glib::WeakRef<adw::EntryRow>,
+    shown: std::cell::RefCell<Vec<(home::SavedKey, adw::ActionRow)>>,
+}
+
+impl KeyRows {
+    fn show(self: &std::rc::Rc<Self>, saved: &[home::SavedKey]) {
+        let (Some(group), Some(keys)) = (self.group.upgrade(), self.keys.upgrade()) else { return };
+        keys.set_subtitle(&home::keys_subtitle(saved.len()));
+        if self.shown.borrow().iter().map(|s| &s.0).eq(saved) { return; }
+        for (_, row) in self.shown.take() { group.remove(&row); }
+        for key in saved {
+            let row = adw::ActionRow::builder().use_markup(false).title(&key.name).subtitle(&key.about).title_lines(1).subtitle_lines(1).build();
+            row.set_tooltip_text(Some(&key.name));
+            let out = parts::icon_button("x", &format!("Remove {}", key.name));
+            out.set_valign(gtk4::Align::Center);
+            row.add_suffix(&out);
+            group.add(&row);
+            let (this, key, weak) = (self.clone(), key.clone(), row.downgrade());
+            self.shown.borrow_mut().push((key.clone(), row));
+            out.connect_clicked(move |_| {
+                glib::spawn_future_local(this.clone().remove(key.clone(), weak.clone()));
+            });
+        }
+    }
+
+    async fn remove(self: std::rc::Rc<Self>, key: home::SavedKey, row: glib::WeakRef<adw::ActionRow>) {
+        let ask = adw::MessageDialog::new(self.window.upgrade().as_ref(), Some("Remove this key?"),
+            Some(&format!("{} can no longer sign in with it. Who is signed in now stays until they leave.", key.name)));
+        ask.add_response("cancel", "Cancel");
+        ask.add_response("go", "Remove");
+        ask.set_response_appearance("go", adw::ResponseAppearance::Destructive);
+        ask.set_close_response("cancel");
+        if ask.choose_future().await != "go" { return; }
+        let file = home::authorized_keys();
+        if home::remove_key(&file, &key.line).is_err() {
+            if let Some(row) = row.upgrade() { row.set_subtitle("Couldn't remove it. It can still sign in."); }
+            return;
+        }
+        self.show(&home::saved_keys(&std::fs::read_to_string(&file).unwrap_or_default()));
+        // The row with the button is gone.
+        if let Some(entry) = self.entry.upgrade() { entry.grab_focus(); }
+    }
+}
+
 fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     group.set_title("Remote login");
@@ -2212,10 +2261,11 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
     group.add(&key_entry);
 
     let read = || (home::remote_status(), home::networks().is_some_and(|n| home::any_home(&n)),
-                   std::fs::read_to_string(home::authorized_keys()).map(|t| home::count_keys(&t)).unwrap_or(0));
+                   std::fs::read_to_string(home::authorized_keys()).map(|t| home::saved_keys(&t)).unwrap_or_default());
+    let key_rows = std::rc::Rc::new(KeyRows { window: window.downgrade(), group: group.downgrade(), keys: keys.downgrade(), entry: key_entry.downgrade(), shown: Default::default() });
     let show = {
-        let (main, passwords, hour, keys) = (main.clone(), passwords.clone(), hour.clone(), keys.clone());
-        move |(r, any_home, n): (home::Remote, bool, usize), msg: Option<String>| {
+        let (main, passwords, hour) = (main.clone(), passwords.clone(), hour.clone());
+        move |(r, any_home, saved): (home::Remote, bool, Vec<home::SavedKey>), msg: Option<String>| {
             main.set_active(r.on);
             let plain = msg.is_none() && r.on && any_home;
             main.set_subtitle(&msg.unwrap_or_else(|| home::remote_subtitle(r, any_home)));
@@ -2223,7 +2273,7 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
             passwords.set_active(r.passwords);
             hour.set_active(r.timer);
             // The choices apply when remote login is turned on; while it is on they change it.
-            keys.set_subtitle(&home::keys_subtitle(n));
+            key_rows.show(&saved);
         }
     };
     let refresh = { let show = show.clone(); move |msg: Option<String>| show(read(), msg) };
@@ -3561,6 +3611,29 @@ mod sidebar_tests {
         };
         window.present();
         show_again();
+        // every saved key has a row with a button that takes it out, after a question
+        let ssh = home::authorized_keys();
+        assert!(!ssh.exists(), "a home of its own");
+        let key = |name: &str| format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq3lFQh4C2bq5n4mFjI4Kq2xXz6aGvB0lRZ1m3vYbQx {name}");
+        home::add_key(&ssh, &key("<kim> & co")).unwrap();
+        home::add_key(&ssh, &key("old laptop")).unwrap();
+        show_again();
+        let titles = || { let mut all = Vec::new(); descendants(group.upcast_ref(), &mut all); all.into_iter().filter_map(|w| w.downcast::<adw::ActionRow>().ok()).filter(|r| r.subtitle().is_some_and(|s| s.contains("ends in"))).map(|r| r.title().to_string()).collect::<Vec<_>>() };
+        assert_eq!(titles(), ["<kim> & co", "old laptop"]);
+        let remove = || {
+            let mut all = Vec::new();
+            descendants(group.upcast_ref(), &mut all);
+            all.iter().find_map(|w| w.downcast_ref::<gtk4::Button>().filter(|b| b.tooltip_text().as_deref() == Some("Remove old laptop"))).expect("the button").emit_clicked();
+            settle();
+            gtk4::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::MessageDialog>().ok()).find(|d| d.is_visible()).expect("a question")
+        };
+        remove().response("cancel");
+        settle();
+        assert_eq!(titles().len(), 2, "nothing goes without a yes");
+        remove().response("go");
+        settle();
+        assert_eq!(titles(), ["<kim> & co"]);
+        assert_eq!(std::fs::read_to_string(&ssh).unwrap(), key("<kim> & co") + "\n");
         let away = format!("{}{}", home::REMOTE_ON_KEYS, home::REMOTE_NO_HOME);
         assert_eq!(rows[0].subtitle().unwrap(), away);
         mark("yes");
