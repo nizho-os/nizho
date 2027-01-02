@@ -3,6 +3,7 @@
 // Where the widgets stand on each screen size. A place is kept as the distance from the corner its group is nearest to:
 //   { sizes: { "1440x900": { at: 3, cards: { "12": [corner, dx, dy, width, height] } } } }
 // corner: 1 = right, 2 = bottom, 3 = both; "12" is Plasma's number of the widget; at: a higher number is a later change.
+// dock: 1 once the distances from the lower edge are counted from the dock whose size follows the screen.
 // missed: true from when the Dot style's tiles are there, in which time no place is written down, until they are gone.
 // Only a change made by a person is written down. For a size without an entry the latest one is worked out anew each
 // time, so going back to a screen gives back what was made there.
@@ -23,11 +24,19 @@ function parse(text) {
             var from = s[k] && s[k].cards, cards = {}
             if (!/^\d+x\d+$/.test(k) || !from || typeof from !== "object")
                 return
-            Object.keys(from).forEach(function (id) { if (good(from[id])) cards[id] = from[id] })
+            // Up to December 2026 the dock was 79 px high on screens up to 800 px and 99 px on the others. The distances
+            // from then get the difference added, so nothing moves when the dock becomes another size.
+            var h = Number(k.split("x")[1]), more = all.dock === 1 ? 0 : (h <= 800 ? 79 : 99) - Grid.dockTop(h)
+            Object.keys(from).forEach(function (id) {
+                var p = from[id]
+                if (good(p)) cards[id] = p[0] & 2 ? [p[0], p[1], p[2] + more, p[3], p[4]] : p
+            })
             out[k] = { at: Number.isSafeInteger(s[k].at) ? s[k].at : 0, cards: cards }
         })
     return all && all.missed === true ? { sizes: out, missed: true } : { sizes: out }
 }
+// The text that is saved for a state.
+function text(state) { return JSON.stringify({ dock: 1, sizes: state.sizes, missed: state.missed }) }
 // The sizes, the latest change first.
 function latest(state) {
     return Object.keys(state.sizes).sort(function (a, b) { return state.sizes[b].at - state.sizes[a].at })

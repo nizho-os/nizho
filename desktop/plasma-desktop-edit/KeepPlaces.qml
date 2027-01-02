@@ -91,7 +91,7 @@ Item {
             // What the person moved in the meantime stays there.
             state = Places.caughtUp(state, size, list.map(plain), where, area, layout.height) || { sizes: state.sizes }
             where = Places.arrange(state, size, list.map(plain), area, layout.height, files())
-            keep(JSON.stringify(state))
+            keep(Places.text(state))
         }
         var moves = [], gone = []
         list.forEach(function (c) {
@@ -114,7 +114,7 @@ Item {
         if (state.missed || Places.latest(state).length === 0)
             return
         state.missed = true
-        keep(JSON.stringify(state))
+        keep(Places.text(state))
     }
     // What stands where, as far as this knows.
     function see() {
@@ -127,7 +127,7 @@ Item {
             return
         var shown = cards().filter(function (c) { return away.indexOf(c.id) < 0 })
         see()
-        var text = JSON.stringify(Places.remember(Places.parse(saved), size, shown.map(plain), away, area))
+        var text = Places.text(Places.remember(Places.parse(saved), size, shown.map(plain), away, area))
         if (text !== saved)
             keep(text)
     }

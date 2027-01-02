@@ -237,7 +237,7 @@ Item {
         // Plasma starts with the Dot style's tiles on the desktop and the widgets where they stand by then; the tiles
         // leave later. sizes: what was written down before.
         function backFromDot(w, h, sizes) {
-            var there = desk.all(), tile = put(99, 480, 560), dot = true, plain = JSON.stringify({ sizes: sizes })
+            var there = desk.all(), tile = put(99, 480, 560), dot = true, plain = JSON.stringify({ dock: 1, sizes: sizes })
             keeper = null; show(w, h); plasma.stop()
             keeper = making.createObject(screen, { size: w + "x" + h, saved: plain, ours: function () { return !dot } })
             wait(500)
@@ -284,7 +284,7 @@ Item {
             // Plasma starts with a desktop as high as the screen; the bar takes its part half a second later.
             var c = put(1, 1224, 568)
             keeper = null; desk.width = 1440; desk.height = 900; plasma.stop()
-            keeper = making.createObject(screen, { size: "1440x900", saved: JSON.stringify({ missed: true, sizes: {
+            keeper = making.createObject(screen, { size: "1440x900", saved: JSON.stringify({ dock: 1, missed: true, sizes: {
                 "1440x900": { at: 1, cards: { "1": [3, 256, 189, 160, 160] } } } }) })
             wait(800)
             desk.height = 864
@@ -344,6 +344,33 @@ Item {
             compare(at(high), "16,16,160,160")
             compare(at(low), [1568, 1080 - d.bar - 99 - 16 - 160, 160, 160].join(","))
             compare(writes, 2, "a bar of another height is no change by a person")
+        }
+        // The dock was 79 or 99 px high when these were written down; now its size follows the screen.
+        function test_nothing_moves_when_the_dock_gets_another_size_data() {
+            return [[1366, 768, 79], [1280, 800, 79], [1440, 900, 99], [1920, 1080, 99], [1920, 1200, 99], [2560, 1440, 99]].map(function (s) {
+                return { tag: s[0] + "x" + s[1], w: s[0], h: s[1], was: s[2] } })
+        }
+        function test_nothing_moves_when_the_dock_gets_another_size(d) {
+            var low = d.h - 48 - d.was - 16 - 160
+            put(1, 16, 16); put(2, 16, low); put(3, d.w - 176, low); put(4, d.w - 352, low - 176, 336); put(5, d.w - 176, 16)
+            var home = where(), sizes = {}
+            sizes[d.w + "x" + d.h] = { at: 1, cards: { "1": [0, 16, 16, 160, 160], "2": [2, 16, 16, 160, 160], "3": [3, 16, 16, 160, 160], "4": [3, 16, 192, 336, 160], "5": [1, 16, 16, 160, 160] } }
+            keeper = null; show(d.w, d.h); plasma.stop()
+            keeper = making.createObject(screen, { size: d.w + "x" + d.h, dockTop: Grid.dockTop(d.h), saved: JSON.stringify({ sizes: sizes }) })
+            tryVerify(function () { return !keeper.settling }, 2000)
+            compare(where(), home); compare(writes, 0)
+            // A change is written down once, and the starts after it leave all in place too.
+            desk.all()[0].x = 208
+            tryCompare(tc, "writes", 1, 2000)
+            home = where()
+            var kept = keeper.saved
+            for (var i = 0; i < 2; i++) {
+                keeper.destroy(); wait(0)
+                keeper = making.createObject(screen, { size: d.w + "x" + d.h, dockTop: Grid.dockTop(d.h), saved: kept })
+                tryVerify(function () { return !keeper.settling }, 2000)
+                compare(where(), home)
+            }
+            compare(writes, 1)
         }
         function test_a_widget_added_elsewhere_comes_along() {
             put(1, 16, 16)
