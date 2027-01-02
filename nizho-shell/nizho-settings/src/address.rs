@@ -9,6 +9,7 @@ pub enum Part {
     Health,
     Share,
     Touchpad,
+    Dock,
 }
 
 const PRIVACY: [&str; 9] = ["overview", "dns", "mac", "hostname", "ipv6", "sandbox", "firewall", "activity", "permissions"];
@@ -20,6 +21,7 @@ pub fn resolve(address: &str) -> (&str, Part) {
         None if address == "Internet" => ("Wi-Fi", Part::Top),
         Some(("Devices", "phone")) => ("Devices", Part::Top),
         Some(("Devices", "touchpad")) => ("Devices", Part::Touchpad),
+        Some(("Appearance", "dock")) => ("Appearance", Part::Dock),
         Some(("Internet" | "Wi-Fi", "share")) => ("Wi-Fi", Part::Share),
         Some(("Privacy", rest)) => {
             let rest = if rest == "apps" { "permissions" } else { rest };
@@ -63,6 +65,8 @@ mod tests {
         assert_eq!(resolve("Privacy/nothing"), ("Privacy", Part::Top));
         assert_eq!(resolve("General/health"), ("General", Part::Health));
         assert_eq!(resolve("Devices/touchpad"), ("Devices", Part::Touchpad));
+        assert_eq!(resolve("Appearance/dock"), ("Appearance", Part::Dock)); // the menu of the Classic dock
+        assert_eq!(resolve("Appearance"), ("Appearance", Part::Top));
         assert_eq!(resolve("Overview/health"), ("Overview", Part::Health));
         assert_eq!(resolve("Overview"), ("Overview", Part::Top));
         assert_eq!(resolve("Devices"), ("Devices", Part::Top));

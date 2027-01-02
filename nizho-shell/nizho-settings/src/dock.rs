@@ -1,5 +1,5 @@
-//! Settings > Appearance > Dock: which dock runs (Ribbon or Classic) and where it sits.
-//! `nizho-dock-switch` does the work; each dock keeps its own position.
+//! Settings > Appearance > Dock: which dock runs (Ribbon or Classic), where Classic sits, how large it is, and hiding.
+//! `nizho-dock-switch` does the work; each dock keeps its own settings.
 
 use crate::run_ok;
 use gtk4::glib;
@@ -7,11 +7,15 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::process::Command;
 use std::rc::Rc;
 
 const STOPPED: &str = "The Ribbon dock stopped, so Classic is in use until you sign in again. Choose Ribbon to try it now.";
 const MISSING: &str = "This version has no Ribbon dock. If you had chosen it, it is on again in a version that brings it back.";
+const HIDES: &str = "Push the pointer to its edge and it comes back.";
+/// The group's name on the page, for `scroll_to`.
+const NAME: &str = "nizho-dock";
 const NONE: &str = "No dock is running. Choose one to start it.";
 /// The size of a card's picture; the files are twice as large, for sharp screens.
 pub const PICTURE: (i32, i32) = (220, 96);
@@ -41,8 +45,11 @@ struct Status {
     /// "ribbon", "classic", "both", "none", or "unknown" when the status could not be read: what is running now,
     /// which is not always the saved choice.
     running: String,
-    ribbon_position: String,
     classic_position: String,
+    classic_size: String,
+    /// The docks that hide until the pointer comes to their edge.
+    ribbon_hides: bool,
+    classic_hides: bool,
     fallback: bool,
     /// This version of Nizho has no Ribbon dock.
     no_ribbon: bool,
@@ -59,8 +66,10 @@ fn parse(out: &str) -> Status {
     Status {
         choice: get("choice", "classic"),
         running: get("running", "unknown"),
-        ribbon_position: get("ribbon_position", "centre"),
         classic_position: get("classic_position", "bottom"),
+        classic_size: get("classic_size", "normal"),
+        ribbon_hides: get("ribbon_hide", "off") == "on",
+        classic_hides: get("classic_hide", "off") == "on",
         fallback: get("fallback", "no") == "yes",
         no_ribbon: get("ribbon", "here") == "missing",
     }
@@ -81,14 +90,14 @@ impl Status {
         }
     }
 
-    /// The dock whose positions are offered: the one that runs, or the saved choice when none does.
+    /// The dock whose settings are offered: the one that runs, or the saved choice when none does.
     fn shown(&self) -> &'static str {
         self.active().unwrap_or(if self.choice == "ribbon" { "ribbon" } else { "classic" })
     }
 
-    /// The running dock's own position; nothing is marked when none runs.
-    fn position(&self) -> Option<&str> {
-        self.active().map(|a| if a == "ribbon" { self.ribbon_position.as_str() } else { self.classic_position.as_str() })
+    /// Whether the shown dock hides.
+    fn hides(&self) -> bool {
+        if self.shown() == "ribbon" { self.ribbon_hides } else { self.classic_hides }
     }
 
     /// The line at the top of the group: what went wrong just now, or that Classic stands in for the Ribbon.
@@ -119,23 +128,24 @@ impl Status {
     }
 }
 
-/// Moves a dock. It reads its position when it starts, so it is restarted; `restart` makes one restart of quick changes.
-fn set_position(which: &str, value: &str) -> bool {
-    run_ok("nizho-dock-switch", &["position", which, value]) && run_ok("nizho-dock-switch", &["restart", "--wait"])
+/// Changes a setting of a dock. It reads its settings when it starts, so it is restarted; `restart` makes one restart
+/// of quick changes.
+fn change(what: &str, which: &str, value: &str) -> bool {
+    run_ok("nizho-dock-switch", &[what, which, value]) && run_ok("nizho-dock-switch", &["restart", "--wait"])
 }
 
 type Work = Box<dyn FnOnce() -> bool + Send>;
 
-/// What was pressed while a change was still running: the last press of each kind, a dock before a place.
+/// What was pressed while a change was still running: the last press of each kind, a dock before its settings.
 #[derive(Default)]
 struct Waiting {
     dock: Option<(&'static str, Work)>,
-    place: Option<(&'static str, Work)>,
+    settings: BTreeMap<&'static str, (&'static str, Work)>,
 }
 
 impl Waiting {
     fn take(&mut self) -> Option<(&'static str, Work)> {
-        self.dock.take().or_else(|| self.place.take())
+        self.dock.take().or_else(|| self.settings.pop_first().map(|(_, work)| work))
     }
 }
 
@@ -235,9 +245,10 @@ struct Ui {
     cards: Vec<Choice>,
     /// The row with the cards: with one dock there is nothing to choose.
     choice: adw::PreferencesRow,
-    position: adw::ActionRow,
-    ribbon: (gtk4::Box, Vec<Choice>),
-    classic: (gtk4::Box, Vec<Choice>),
+    /// Where Classic is and how large. The Ribbon is at the bottom, in the middle, and follows the screen.
+    position: (adw::ActionRow, Vec<Choice>),
+    size: (adw::ActionRow, Vec<Choice>),
+    hide: adw::SwitchRow,
     /// The buttons are being set from the state: that is not a press.
     setting: Cell<bool>,
     /// A change is running; a press now waits for its turn, and only the last one of its kind counts.
@@ -255,13 +266,17 @@ impl Ui {
         for (b, kind) in &self.cards {
             b.set_active(st.active() == Some(kind));
         }
-        let ribbon = st.shown() == "ribbon";
-        self.ribbon.0.set_visible(ribbon);
-        self.classic.0.set_visible(!ribbon);
-        for (b, value) in if ribbon { &self.ribbon.1 } else { &self.classic.1 } {
-            b.set_active(st.position() == Some(value));
+        // Nothing is marked, and nothing can be changed, while no dock runs.
+        let on = st.active().is_some();
+        for ((row, buttons), now) in [(&self.position, &st.classic_position), (&self.size, &st.classic_size)] {
+            row.set_visible(st.shown() == "classic");
+            row.set_sensitive(on);
+            for (b, value) in buttons {
+                b.set_active(on && now.as_str() == *value);
+            }
         }
-        self.position.set_sensitive(st.active().is_some());
+        self.hide.set_sensitive(on);
+        self.hide.set_active(on && st.hides());
         self.setting.set(false);
     }
 
@@ -299,15 +314,45 @@ impl Ui {
         self.setting.set(false);
     }
 
-    fn place(self: &Rc<Self>, which: &'static str, value: &'static str) {
-        let work: Work = Box::new(move || set_position(which, value));
-        let lead = "Couldn't move the dock.";
+    fn set(self: &Rc<Self>, what: &'static str, which: &'static str, value: &'static str) {
+        let work: Work = Box::new(move || change(what, which, value));
+        let lead = match what {
+            "position" => "Couldn't move the dock.",
+            "size" => "Couldn't change the size of the dock.",
+            _ => "Couldn't change when the dock hides.",
+        };
         if self.busy.get() {
-            self.waiting.borrow_mut().place = Some((lead, work));
+            self.waiting.borrow_mut().settings.insert(what, (lead, work));
         } else {
             self.run(lead, work);
         }
     }
+
+    /// The dock whose card is marked.
+    fn marked(&self) -> Option<&'static str> {
+        self.cards.iter().find(|(b, _)| b.is_active()).map(|(_, kind)| *kind)
+    }
+}
+
+/// Scrolls to the Dock group, once the page has its place on the screen.
+pub fn scroll_to(scroll: &gtk4::ScrolledWindow) {
+    fn find(w: &gtk4::Widget) -> Option<gtk4::Widget> {
+        if w.widget_name() == NAME && w.is_mapped() {
+            return Some(w.clone());
+        }
+        std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| find(&c))
+    }
+    let (scroll, tries) = (scroll.clone(), Cell::new(0));
+    glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+        tries.set(tries.get() + 1);
+        let place = scroll.child().and_then(|page| find(&page).and_then(|dock| dock.compute_point(&page, &gtk4::graphene::Point::new(0.0, 0.0))));
+        if let Some(place) = place {
+            let bar = scroll.vadjustment();
+            bar.set_value(bar.value() + f64::from(place.y()) - 12.0);
+        }
+        // Pictures above it can still take their place in the first moments.
+        if tries.get() < 10 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+    });
 }
 
 pub fn group() -> adw::PreferencesGroup {
@@ -319,6 +364,7 @@ pub fn group() -> adw::PreferencesGroup {
     }
     let group = adw::PreferencesGroup::new();
     group.set_title("Dock");
+    group.set_widget_name(NAME);
 
     let line = adw::ActionRow::new();
     line.add_prefix(&gtk4::Image::from_icon_name("nizho-info-symbolic"));
@@ -329,15 +375,22 @@ pub fn group() -> adw::PreferencesGroup {
     let choice = card_row("Dock style", &cards.iter().map(|(b, _)| b).collect::<Vec<_>>());
     group.add(&choice);
 
-    let position = adw::ActionRow::new();
-    position.set_title("Dock position");
-    let ribbon = segments(&[("Centre", "centre"), ("Left", "left")]);
-    let classic = segments(&[("Bottom", "bottom"), ("Left", "left"), ("Right", "right")]);
-    position.add_suffix(&ribbon.0);
-    position.add_suffix(&classic.0);
-    group.add(&position);
+    let row = |title: &str, options: &[(&str, &'static str)]| {
+        let row = adw::ActionRow::new();
+        row.set_title(title);
+        let (buttons, choices) = segments(options);
+        row.add_suffix(&buttons);
+        group.add(&row);
+        (row, choices)
+    };
+    let position = row("Dock position", &[("Bottom", "bottom"), ("Left", "left"), ("Right", "right")]);
+    let size = row("Dock size", &[("Small", "small"), ("Normal", "normal"), ("Large", "large")]);
+    let hide = adw::SwitchRow::new();
+    hide.set_title("Hide dock automatically");
+    hide.set_subtitle(HIDES);
+    group.add(&hide);
 
-    let ui = Rc::new(Ui { line, cards, choice, position, ribbon, classic, setting: Cell::new(false), busy: Cell::new(false), waiting: RefCell::default() });
+    let ui = Rc::new(Ui { line, cards, choice, position, size, hide, setting: Cell::new(false), busy: Cell::new(false), waiting: RefCell::default() });
     for (b, kind) in &ui.cards {
         let (weak, kind) = (Rc::downgrade(&ui), *kind);
         b.connect_clicked(move |_| {
@@ -346,19 +399,37 @@ pub fn group() -> adw::PreferencesGroup {
             }
         });
     }
-    for (which, (_, buttons)) in [("ribbon", &ui.ribbon), ("classic", &ui.classic)] {
+    for (what, (_, buttons)) in [("position", &ui.position), ("size", &ui.size)] {
         for (b, value) in buttons {
             let (weak, value) = (Rc::downgrade(&ui), *value);
             b.connect_toggled(move |b| {
                 let Some(ui) = weak.upgrade() else { return };
                 if b.is_active() && !ui.setting.get() {
-                    ui.place(which, value);
+                    ui.set(what, "classic", value);
                 }
             });
         }
     }
+    let weak = Rc::downgrade(&ui);
+    ui.hide.connect_active_notify(move |row| {
+        let Some(ui) = weak.upgrade() else { return };
+        if let (false, Some(which)) = (ui.setting.get(), ui.marked()) {
+            ui.set("hide", which, if row.is_active() { "on" } else { "off" });
+        }
+    });
     ui.show(&parse(""), None);
     ui.run("", Box::new(|| true));
+    // The dock's own menu can change hiding, so the state is read again when the window comes to the front.
+    let weak = Rc::downgrade(&ui);
+    group.connect_realize(move |group| {
+        let (Some(window), weak) = (group.root().and_downcast::<gtk4::Window>(), weak.clone()) else { return };
+        window.connect_is_active_notify(move |window| {
+            let Some(ui) = weak.upgrade() else { return };
+            if window.is_active() && !ui.busy.get() {
+                ui.run("", Box::new(|| true));
+            }
+        });
+    });
     // the group keeps its state for as long as it is on the page
     group.connect_destroy(move |_| { let _ = &ui; });
     group
@@ -369,22 +440,22 @@ mod tests {
     use super::*;
 
     fn st(choice: &str, running: &str, fallback: &str) -> Status {
-        parse(&format!("choice={choice}\nribbon_position=left\nclassic_position=right\nrunning={running}\nfallback={fallback}\n"))
+        parse(&format!("choice={choice}\nclassic_position=right\nclassic_size=small\nribbon_hide=on\nclassic_hide=off\nrunning={running}\nfallback={fallback}\n"))
     }
 
     #[test]
     fn the_running_dock_is_marked_not_the_saved_choice() {
         let s = st("ribbon", "classic", "yes");
-        assert_eq!((s.active(), s.shown(), s.position()), (Some("classic"), "classic", Some("right")));
+        assert_eq!((s.active(), s.shown(), s.hides()), (Some("classic"), "classic", false));
         let s = st("ribbon", "ribbon", "no");
-        assert_eq!((s.active(), s.shown(), s.position()), (Some("ribbon"), "ribbon", Some("left")));
+        assert_eq!((s.active(), s.shown(), s.hides()), (Some("ribbon"), "ribbon", true));
     }
 
     #[test]
     fn nothing_is_marked_when_no_dock_runs() {
         for running in ["none", "both", "unknown"] {
             let s = st("ribbon", running, "no");
-            assert_eq!((s.active(), s.shown(), s.position()), (None, "ribbon", None));
+            assert_eq!((s.active(), s.shown()), (None, "ribbon"));
         }
     }
 
@@ -412,10 +483,11 @@ mod tests {
     fn of_quick_presses_the_last_of_each_kind_counts_and_the_dock_comes_first() {
         let mut w = Waiting::default();
         for i in 0..3 {
-            w.place = Some(("place", Box::new(move || i == 2)));
+            w.settings.insert("size", ("size", Box::new(move || i == 2)));
+            w.settings.insert("position", ("position", Box::new(move || i == 2)));
             w.dock = Some(("dock", Box::new(move || i == 2)));
         }
-        for want in ["dock", "place"] {
+        for want in ["dock", "position", "size"] {
             let (lead, work) = w.take().unwrap();
             assert_eq!((lead, work()), (want, true));
         }
@@ -436,6 +508,7 @@ mod tests {
     fn an_empty_status_is_unknown_and_counts_as_classic() {
         let s = parse("");
         assert_eq!((s.running.as_str(), s.choice.as_str(), s.fallback), ("unknown", "classic", false));
+        assert_eq!((s.classic_position.as_str(), s.classic_size.as_str(), s.hides()), ("bottom", "normal", false));
     }
 
     #[test]

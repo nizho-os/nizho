@@ -137,7 +137,7 @@ impl Shell {
     /// Shows the part of the page an address named; the page itself is already shown.
     pub fn open(&self, part: Part) {
         match part {
-            Part::Top => {}
+            Part::Top | Part::Dock => {} // a place on the page, see dock::scroll_to
             Part::Privacy(key) => {
                 self.privacy.go(key);
                 self.privacy.widget().set_show_content(true);
@@ -234,7 +234,7 @@ mod tests {
     fn every_wired_address_has_a_sidebar_row_and_a_search_word() {
         for (want, word) in [("Sound", "speaker"), ("Privacy", "privacy"), ("Privacy/dns", "dns"), ("Privacy/activity", "activity"),
                              ("Privacy/apps", "permissions"), ("General/health", "health"), ("Wi-Fi/share", "wifi"), ("Bluetooth", "bluetooth"),
-                             ("Devices/touchpad", "gestures"), ("Devices/touchpad", "touchpad"), ("Devices/touchpad", "tapping")] {
+                             ("Devices/touchpad", "gestures"), ("Devices/touchpad", "touchpad"), ("Devices/touchpad", "tapping"), ("Appearance/dock", "dock")] {
             let (page, _) = address::resolve(want);
             assert!(PAGES.iter().any(|p| p.name == page), "{want}");
             assert!(found(word).contains(&page), "{want}: '{word}' finds {:?}", found(word));

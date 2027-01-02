@@ -436,7 +436,7 @@ fn build_ui(app: &adw::Application) {
 
     // Opens an address (see address.rs); false when this computer has no such page.
     let open_address = {
-        let (list, pages, search, shell, nav) = (sidebar_list.clone(), pages.clone(), search.clone(), shell.clone(), nav.clone());
+        let (list, pages, search, shell, nav, scroll) = (sidebar_list.clone(), pages.clone(), search.clone(), shell.clone(), nav.clone(), content_scroll.clone());
         std::rc::Rc::new(move |want: &str| {
             let (page, part) = address::resolve(want);
             let Some(i) = pages.iter().position(|p| p.name == page) else { return false };
@@ -446,6 +446,9 @@ fn build_ui(app: &adw::Application) {
             list.select_row(Some(&row));
             show(page, &row);
             shell.open(part);
+            if part == address::Part::Dock {
+                dock::scroll_to(&scroll);
+            }
             nav.set_show_content(true);
             true
         })
@@ -3953,7 +3956,7 @@ mod launch_tests {
     fn every_page_the_desktop_asks_for_exists() {
         // A name that is not a page would open the first one silently. The quick settings ask for these,
         // and the old programs' names stand for the last three.
-        for want in ["Wi-Fi", "Devices", "Battery", "Sound", "Privacy", "Privacy/apps"] {
+        for want in ["Wi-Fi", "Devices", "Battery", "Sound", "Privacy", "Privacy/apps", "Appearance/dock"] {
             let page = address::resolve(want).0;
             assert!(PAGES.iter().any(|p| p.name == page), "{want} is not a Settings page");
         }
