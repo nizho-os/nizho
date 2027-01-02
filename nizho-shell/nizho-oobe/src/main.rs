@@ -938,7 +938,7 @@ fn build_ui(app: &adw::Application) {
     name_entry.set_placeholder_text(Some("username"));
     let name_body = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
     name_body.append(&name_entry);
-    name_body.append(&label("Lowercase letters and numbers, like alex or kim.", "oobe-note"));
+    name_body.append(&label("Lowercase letters, numbers, - and _, like alex or kim.", "oobe-note"));
     pages.add_named(
         &page(&label("Choose a username", "oobe-title"),
               &label("It is the name you sign in with.", "oobe-sub"), &name_body),
