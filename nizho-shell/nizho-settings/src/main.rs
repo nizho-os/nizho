@@ -2573,7 +2573,7 @@ fn sun_place_dialog(parent: &adw::ApplicationWindow, row: adw::ActionRow) {
     {
         let (first, choose, show) = (first.clone(), choose.clone(), show.clone());
         // Search again first: the list may still be the one for the text before the last key.
-        entry.connect_activate(move |e| { show(&e.text()); if let Some(c) = first.borrow().clone() { choose(Some(c)) } });
+        entry.connect_activate(move |e| { if e.text().trim().is_empty() { return; } show(&e.text()); if let Some(c) = first.borrow().clone() { choose(Some(c)) } });
     }
     {
         let choose = choose.clone();
