@@ -123,7 +123,9 @@ fn run_helper(helper: &mut std::process::Command, pass: &str) -> Result<Vec<Stri
     let (warnings, reasons): (Vec<&str>, Vec<&str>) =
         said.lines().filter_map(|l| l.strip_prefix("nizho-oobe-apply: ")).partition(|l| l.starts_with("warning: "));
     if !status.success() {
-        return Err(reasons.last().map_or_else(|| format!("account setup failed ({status})"), |r| r.to_string()));
+        let (keep, reasons): (Vec<&str>, Vec<&str>) = reasons.into_iter().partition(|l| *l == KEEP_NAME);
+        let why = reasons.last().map_or_else(|| format!("account setup failed ({status})"), |r| r.to_string());
+        return Err(if keep.is_empty() { why } else { format!("{why}; {KEEP_NAME}") });
     }
     written.map_err(|e| format!("apply write: {e}"))?;
     Ok(warnings.iter().map(|w| w.trim_start_matches("warning: ").to_string()).collect())
@@ -138,6 +140,39 @@ fn valid_username(u: &str) -> bool {
     u.len() <= 31
         && u.chars()
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+}
+
+/// Does the system use this name itself, for an account or a group of its own? `passwd` is the name's line in the list
+/// of accounts, `group` whether a group has it, `me` the account setup runs in. The account of a person is not the
+/// system's: it can be one that setup began earlier, and only the helper knows.
+fn name_of_the_system(user: &str, passwd: Option<&str>, group: bool, me: &str) -> bool {
+    match passwd.map(|line| line.split(':').nth(2).and_then(|uid| uid.parse::<u32>().ok())) {
+        Some(uid) => user == me || !uid.is_some_and(|uid| (1000..60000).contains(&uid)),
+        None => group,
+    }
+}
+
+/// The same, asked of this computer. When it cannot be asked the answer is no: the helper looks again.
+fn system_has(user: &str) -> bool {
+    let get = |list: &str| std::process::Command::new("getent").args([list, user]).stderr(std::process::Stdio::null()).output()
+        .ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    name_of_the_system(user, get("passwd").as_deref(), get("group").is_some(), &glib::user_name().to_string_lossy())
+}
+
+/// The helper's last line when it stopped after it began the account.
+const KEEP_NAME: &str = "keep the same username to continue";
+
+/// Why there is no account: what the person reads, and whether another name (true) or another try (false) can help.
+fn no_account_words(why: &str) -> (String, bool) {
+    if ["choose another username", "choose a new username", "use that username", "invalid username"].iter().any(|w| why.contains(w)) {
+        let mut letters = why.chars();
+        return (letters.next().map_or(String::new(), |c| c.to_uppercase().to_string()) + letters.as_str() + ".", true);
+    }
+    let (why, keep) = match why.strip_suffix(KEEP_NAME) {
+        Some(why) => (why.trim_end_matches("; "), "Keep the same name and choose"),
+        None => (why, "Choose"),
+    };
+    (format!("Your account could not be made. {keep} Finish setup again. If it fails again, photograph this: {why}"), false)
 }
 
 /// A computer name: letters, numbers and hyphens, starting with a letter, up to 30 characters.
@@ -1708,9 +1743,11 @@ fn build_ui(app: &adw::Application) {
             "look" => show(1),
             "accent" => show(2),
             "name" => {
-                if valid_username(&name_entry.text()) { show(4) } else {
-                    fail("Start with a lowercase letter, then use letters, numbers, _ or -.");
-                }
+                let name = name_entry.text();
+                if !valid_username(&name) { fail("Start with a lowercase letter, then use letters, numbers, _ or -.") }
+                // Said here: the helper only refuses it at the very end.
+                else if system_has(&name) { fail(&format!("The system uses \u{201c}{name}\u{201d} itself. Choose another username.")) }
+                else { show(4) }
             }
             "password" => {
                 let (p, c) = (pass_entry.text().to_string(), conf_entry.text().to_string());
@@ -1796,8 +1833,9 @@ fn build_ui(app: &adw::Application) {
                         Ok(problems) => finish(user, problems),
                         Err(e) => {
                             busy.set(false);
-                            show(if no_wheel { 9 } else { 10 });
-                            fail(&format!("Your account could not be made. Keep the same name and choose Finish setup again. If it fails again, photograph this: {e}"));
+                            let (words, name) = no_account_words(&e);
+                            show(if name { 3 } else if no_wheel { 9 } else { 10 });
+                            fail(&words);
                         }
                     }
                 });
@@ -2077,7 +2115,33 @@ mod freshness_tests {
 #[cfg(test)]
 mod helper_tests {
     fn says(script: &str) -> Result<Vec<String>, String> {
+        // Its words go through one file of this process.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         super::run_helper(std::process::Command::new("sh").args(["-c", script]), "a password")
+    }
+
+    #[test]
+    fn names_of_the_system_and_of_people() {
+        let of = |user: &str, line: Option<&str>, group: bool| super::name_of_the_system(user, line, group, "nizhosetup");
+        assert!(of("games", None, true) && of("mail", Some("mail:x:8:12::/:/bin/false\n"), true));
+        assert!(of("nobody", Some("nobody:x:65534:65534::/:/bin/false"), true) && of("odd", Some("odd:x::"), false));
+        assert!(of("nizhosetup", Some("nizhosetup:x:1000:1000::/home/nizhosetup:/bin/bash"), true));
+        // One that setup began before the power went has its account and its group already.
+        assert!(!of("kim", Some("kim:x:1001:1001::/home/kim:/bin/bash"), true));
+        assert!(!of("kim", None, false));
+    }
+
+    #[test]
+    fn the_same_name_is_asked_for_only_when_the_helper_says_so() {
+        let kept = says("cat >/dev/null; echo 'nizho-oobe-apply: the password could not be saved' >&2; echo 'nizho-oobe-apply: keep the same username to continue' >&2; exit 1").unwrap_err();
+        assert_eq!(kept, "the password could not be saved; keep the same username to continue");
+        assert!(super::no_account_words(&kept).0.contains("Keep the same name and choose Finish setup again."));
+        let kept = says("cat >/dev/null; echo 'nizho-oobe-apply: keep the same username to continue' >&2; exit 1").unwrap_err();
+        assert!(super::no_account_words(&kept).0.ends_with("photograph this: account setup failed (exit status: 1)"));
+        assert!(!super::no_account_words("could not create the account").0.contains("same name"));
+        assert_eq!(super::no_account_words("setup stopped earlier while creating the account 'kim'; use that username to continue"),
+                   ("Setup stopped earlier while creating the account 'kim'; use that username to continue.".into(), true));
     }
 
     #[test]
@@ -2378,6 +2442,67 @@ mod keyboard_page_tests {
         assert!(s.says("Step 3 of 11") && s.says("This keyboard could not be set. Choose another one."));
         s.press("Continue");
         assert!(s.says("Step 4 of 11") && !file.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Programs of this computer that setup starts, with stand-ins: nothing here may reach the real ones.
+    fn stand_ins(dir: &std::path::Path, helper: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let group = "case $1.$2 in group.games|group.users) echo $2:x:20:;; passwd.mail) echo mail:x:8:12::/:/bin/false;; passwd.half) echo half:x:1001:1001::/home/half:/bin/bash;; *) exit 2;; esac";
+        for (name, does) in [("getent", group), ("sudo", helper), ("systemctl", "exit 1")] {
+            let file = dir.join(name);
+            std::fs::write(&file, format!("#!/bin/sh\n{does}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("PATH", format!("{}:/usr/bin", dir.display()));
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_name_the_system_has_is_refused_where_it_is_typed() {
+        let dir = std::env::temp_dir().join(format!("nizho-setup-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (list, file, now) = (dir.join("list"), dir.join("asked"), dir.join("asked.now"));
+        std::fs::write(&list, "us\tus\t\tEnglish (US)\t<>\t\nfr\tfr\t\tFrench\t\tshift\n").unwrap();
+        std::env::set_var("NIZHO_KEYBOARDS", &list);
+        std::env::set_var("NIZHO_SETUP_KEYBOARD_FILE", &file);
+        std::env::set_var("XKB_DEFAULT_LAYOUT", "fr");
+        stand_ins(&dir, "cat >/dev/null; cat \"$(dirname \"$0\")/why\" >&2; exit 2");
+        let app = adw::Application::builder().application_id(APP_ID).flags(gtk4::gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gtk4::gio::Cancellable::NONE).expect("GTK display");
+        std::fs::write(&now, keep_choices("fr", &[("layout", "fr".into()), ("language", "fr_FR.UTF-8".into()), ("name", "games".into()), ("retype", "false".into())])).unwrap();
+        let s = Setup::start(&app);
+        let name = |s: &Setup, to: &str| s.all::<gtk4::Entry>()[0].set_text(to);
+        for taken in ["games", "users", "mail"] {
+            name(&s, taken);
+            s.press("Continue");
+            assert!(s.says("Step 4 of 11") && s.says(&format!("The system uses \u{201c}{taken}\u{201d} itself. Choose another username.")), "{taken}");
+        }
+        // An account that setup began earlier may be continued: only the helper knows.
+        name(&s, "half");
+        s.press("Continue");
+        assert!(s.says("Step 5 of 11"));
+        for f in s.fields() { f.set_text("azerty99") }
+        for step in 6..=11 { s.press("Continue"); assert!(s.says(&format!("Step {step} of 11")), "step {step}"); }
+
+        // Refused for the name: back to the name, with the reason, and never "Keep the same name".
+        std::fs::write(dir.join("why"), "nizho-oobe-apply: account already exists; choose a new username\n").unwrap();
+        s.press("Finish setup");
+        wait(800);
+        assert!(s.says("Step 4 of 11") && s.says("Account already exists; choose a new username."));
+        for step in 5..=11 { s.press("Continue"); assert!(s.says(&format!("Step {step} of 11")), "again, step {step}"); }
+
+        // Stopped after the account was begun: the same name continues it.
+        std::fs::write(dir.join("why"), "nizho-oobe-apply: the password could not be saved\nnizho-oobe-apply: keep the same username to continue\n").unwrap();
+        s.press("Finish setup");
+        wait(800);
+        assert!(s.says("Step 11 of 11") && s.says("Your account could not be made. Keep the same name and choose Finish setup again. If it fails again, photograph this: the password could not be saved"));
+
+        // Nothing was begun: no advice about the name.
+        std::fs::write(dir.join("why"), "nizho-oobe-apply: could not create the account\n").unwrap();
+        s.press("Finish setup");
+        wait(800);
+        assert!(s.says("Your account could not be made. Choose Finish setup again. If it fails again, photograph this: could not create the account"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

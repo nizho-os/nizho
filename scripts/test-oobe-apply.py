@@ -448,9 +448,24 @@ class ApplyTests(unittest.TestCase):
                 self.assertFalse((self.root / 'password-input').exists())
                 self.assertTrue(self.sudo_rule().exists())
 
+    def test_keep_the_same_name_is_said_only_once_the_account_was_begun(self):
+        keep = 'nizho-oobe-apply: keep the same username to continue\n'
+        self.env['OOBE_TEST_FAIL'] = 'chpasswd'
+        failed = self.run_helper()
+        self.assertTrue(failed.returncode and failed.stderr.endswith(keep), failed.stderr)
+        self.env['OOBE_TEST_FAIL'] = 'systemctl'
+        self.assertTrue(self.run_helper().stderr.endswith(keep))
+        del self.env['OOBE_TEST_FAIL']
+        for refused in (self.run_helper(user='video'), self.run_helper(user='bob'), self.run_helper(password='short\n')):
+            self.assertTrue(refused.returncode)
+            self.assertNotIn(keep, refused.stderr)
+        self.assertNotIn(keep, self.run_helper().stderr)
+
     def test_a_failed_useradd_removes_the_marker_and_keeps_the_sudo_rule(self):
         self.env['OOBE_TEST_FAIL'] = 'useradd'
-        self.assertEqual(self.run_helper().returncode, 1)
+        failed = self.run_helper()
+        self.assertEqual(failed.returncode, 1)
+        self.assertNotIn('keep the same username', failed.stderr)
         self.assertFalse(self.marker().exists())
         self.assertTrue(self.sudo_rule().exists())
 
