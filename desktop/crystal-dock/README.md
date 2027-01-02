@@ -4,7 +4,7 @@ This is the Classic dock: [Crystal Dock](https://github.com/dangvd/crystal-dock)
 started at login as the user service `nizho-crystal-dock.service`. New accounts
 start with the Ribbon Dock (`desktop/nizho-ribbon-dock/`); accounts from before
 that keep this one. Settings > Appearance > Dock switches between them; `nizho-dock-switch` does the work, and
-each dock keeps its own position. Plasma panels can't draw outside
+each dock keeps its own settings. Plasma panels can't draw outside
 their own strip, so a Plasma widget can't grow icons above the dock the way the
 macOS Dock does; Crystal Dock is its own Wayland layer-shell window and can.
 
@@ -12,10 +12,9 @@ New accounts get these settings in `/etc/skel/.config/crystal-dock/KDE/`, and a
 copy in `generic/`, which Crystal Dock reads when `XDG_CURRENT_DESKTOP` is unset
 (without it, its first-run window appears with the Version Checker ticked):
 
-- `panel_1.conf`: Settings, App Library, Files and Firefox, the application menu
-  and Trash; Intelligent Auto Hide (the dock gets out of the way only when a
-  window covers it). The Version Checker, which asks api.github.com for new
-  releases, is off.
+- `panel_1.conf`: the first apps and the Trash; Intelligent Auto Hide (the dock
+  gets out of the way only when a window covers it). The Version Checker, which
+  asks api.github.com for new releases, is off.
 - `appearance.conf`: the Flat 2D style, a small dot under running apps,
   icons from 48 px growing to 80 px under the pointer. These are the dark
   colours; `nizho-apply-look` switches the background, border and dots with
@@ -35,7 +34,26 @@ If Fedora updates crystal-dock and a patch no longer applies, the image has
 Fedora's own dock without any of them, and says so
 ([docs/LEFT-OUT-PARTS.md](../../docs/LEFT-OUT-PARTS.md)).
 
-Every setting stays changeable from the dock's right-click menu.
+`nizho-menu.patch` gives the dock a short right-click menu in the look of the
+Ribbon Dock. On an app: Open new window, Remove from dock (or Keep in dock) and
+Close. On the Trash: Open and Empty Trash, which asks first in the same place.
+On both: Hide dock automatically, and Dock settings, which opens Settings ›
+Appearance › Dock with Bottom, Left and Right and three sizes. Crystal Dock's other
+settings are not offered: its styles beside Flat 2D, more panels, the top of the
+screen, colours, and icons for Wi-Fi, volume, battery, keyboard layout and clock,
+which the top bar has. An account that used them gets the dock as it is designed
+at its next start, once, and keeps its apps (`nizho-dock-start`). Another style
+is added in `kOfferedStyles` (`src/model/multi_dock_model.h`).
+
+`nizho-one-dock.patch` shows the same dock on every screen: one `panel_1.conf`,
+and a dock that comes and goes with its screen.
+
+`nizho-fit.patch` keeps the dock inside its screen: with more icons than there is
+room for, they get smaller, only as much as needed. At the left or right side the
+name of an icon stands next to it. A dock that hides also hides when it starts.
+
+The service brings the dock back when it crashes or is closed, up to five starts
+in a minute (`nizho-crystal-dock.service`).
 
 `nizho-discovery.patch` fixes three things in how the dock finds apps:
 
@@ -72,11 +90,12 @@ counted windows that are in neither the taskbar nor the switcher. Xwayland Video
 Bridge keeps an invisible one, and KWin moved it over the dock on such a change.
 The dock now leaves those windows out, and it takes over the new size of its
 screen. When its own screen goes away it moves to one that is left (before, the
-program ended), and it goes back when that screen returns.
+program ended), and it goes back when that screen returns. With
+`nizho-one-dock.patch` each screen has its own dock instead.
 
 The dock shows the windows of the current desktop only (`currentDesktopTasksOnly`),
 so a click on desktop 2 opens the app there instead of jumping to its window on
-desktop 1. Task Manager Settings in the right-click menu changes that.
+desktop 1. An account that had chosen all desktops earlier keeps that.
 
 It also fixes how the dock is drawn when its icons change under a resting pointer
 (a desktop switch with the keyboard, for example): the row started in the wrong

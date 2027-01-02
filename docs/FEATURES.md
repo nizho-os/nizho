@@ -289,15 +289,19 @@ exactly that: we haven't tried it.
   looks. Not yet on hardware.
 - **Classic dock.** One of the two docks, see below. A dock at the bottom replaces the taskbar: pinned and open apps,
   icons that grow under the pointer, a small label with the app's name, a dot
-  under running apps, a divider before Trash, and a bounce while an app starts.
+  under running apps, a divider before Trash, and an icon that dims
+  while its app starts.
   The desktop behind it is blurred on computers whose graphics run KDE's blur
   effect (not in a VM without 3D). It hides only when a window covers it and
-  comes back at the bottom edge. Right-click it to keep it always visible or to
-  change apps and sizes. It is
+  comes back at its edge. Right-click an app to open a new window, keep it in the
+  dock or remove it, close it, or hide the dock automatically. With more apps than
+  the screen has room for, the icons get smaller. Every screen has the dock, with
+  the same apps. It is
   [Crystal Dock](https://github.com/dangvd/crystal-dock) with an Nizho patch
   (see `desktop/crystal-dock/`). Full-screen apps hide it, and it does not come back at
-  the edge until you leave full screen. Tested in a VM (2026-10-18). Not yet on
-  hardware.
+  the edge until you leave full screen. Tested in a VM (2026-10-18). The menu, the
+  dock on two screens and the smaller icons were tested in a private KWin session
+  (2026-12-30), not yet in the image or on hardware.
 - **Launcher.** The button at the top left, or the Meta key, opens a panel
   instead of KDE's full-screen menu: a search box for apps and settings, your
   pinned apps, all apps from A to Z in two columns (or as a grid), and Lock, Log
@@ -347,8 +351,9 @@ exactly that: we haven't tried it.
   account with it was tried with stand-in docks under a private systemd
   (2026-12-29), not yet in a VM or on a laptop.
 - **Move the dock.** With Classic, Settings › Appearance › Dock has Bottom, Left
-  and Right; with the Ribbon Dock it has Centre and Left. Each dock keeps its own
-  choice, and Settings restarts the dock that is on. Changes that follow each
+  and Right, and the sizes Small, Normal and Large. The Ribbon Dock stays at the
+  bottom, in the middle. Both can hide until the pointer comes to their edge. Each
+  dock keeps its own choices, and Settings restarts the dock that is on. Changes that follow each
   other within a moment share one restart. Ten changes in ten seconds left one
   dock running, with the last choice (2026-12-23, stand-in docks under a private
   systemd). Moving Classic was tested in a VM (2026-10-25), before the dock
