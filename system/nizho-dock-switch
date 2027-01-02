@@ -1,7 +1,7 @@
 #!/bin/sh
 # nizho-dock-switch ribbon | classic | classic --fallback | status | should-run ribbon|classic
 #                   position classic [bottom|left|right] | size classic [small|normal|large]
-#                   hide ribbon|classic [on|off]
+#                   style classic [flat|metal] | hide ribbon|classic [on|off]
 #                   restart [classic] [--wait]
 #
 # Chooses which dock runs: "ribbon" (the Ribbon Dock) or "classic" (Crystal Dock with our patches).
@@ -26,7 +26,8 @@
 # Settings of the docks: each dock keeps its own, in its own file, and a switch never touches them. Switching back brings
 # that dock's own last choices back. Classic: position (1 bottom, 2 left, 3 right) and hiding (visibility 1, and the older
 # autoHide beside it; 3 is the usual, out of the way of a window that covers it) in Crystal Dock's panel_1.conf, the size
-# of the icons in its appearance.conf. The Ribbon stands at the bottom, in the middle; its hiding is General/AutoHide in
+# of the icons in its appearance.conf, and beside it the style (panelStyle), which the dock follows at once, without a
+# restart. The Ribbon stands at the bottom, in the middle; its hiding is General/AutoHide in
 # ~/.config/nizho-ribbon-dockrc. Its corner on the left is gone, and an account that had it gets the middle.
 #
 # Pins: switching to Ribbon copies Crystal Dock's launchers into ~/.config/nizho-ribbon-dockrc, switching
@@ -264,6 +265,19 @@ size() {
     esac
 }
 
+# How Classic looks, by the numbers of its PanelStyle (nizho-metal.patch): 2 Flat 2D, 8 Metal. The dock shows Flat for any
+# other number. "none": this version of Nizho has Crystal Dock without our patches (docs/LEFT-OUT-PARTS.md).
+style() {
+    [ "${1:-}" = classic ] || die "usage: nizho-dock-switch style classic [flat|metal]"
+    case ${2:-} in
+        "") if grep -qs '^dock	' "$LEFT_OUT"; then echo none; return; fi
+            case $(classic_value appearance.conf panelStyle) in 8) echo metal ;; *) echo flat ;; esac ;;
+        flat) set_classic appearance.conf panelStyle 2 ;;
+        metal) set_classic appearance.conf panelStyle 8 ;;
+        *) die "classic style: flat or metal" ;;
+    esac
+}
+
 hide() {
     case ${1:-}/${2:-} in
         ribbon/) if grep -qs '^AutoHide=true' "$RC"; then echo on; else echo off; fi ;;
@@ -309,6 +323,7 @@ status() {
     say "choice=$(current)"
     say "classic_position=$(position classic)"
     say "classic_size=$(size classic)"
+    say "classic_style=$(style classic)"
     say "ribbon_hide=$(hide ribbon)"
     say "classic_hide=$(hide classic)"
     say "running=$(running)"
@@ -319,10 +334,10 @@ status() {
 case "${1:-}" in
     ribbon) lock; switch ribbon ;;
     classic) if [ "${2:-}" = --fallback ]; then lock; fallback; else lock; switch classic; fi ;;
-    position | size | hide) if [ -n "${3:-}" ]; then lock; fi; "$@" ;;
+    position | size | style | hide) if [ -n "${3:-}" ]; then lock; fi; "$@" ;;
     restart) shift; restart "$@" ;;
     restart-now) restart_now ;;
     status) status ;;
     should-run) should_run "${2:-}" ;;
-    *) die "usage: nizho-dock-switch ribbon | classic [--fallback] | restart | position | size | hide | status | should-run ribbon|classic" ;;
+    *) die "usage: nizho-dock-switch ribbon | classic [--fallback] | restart | position | size | style | hide | status | should-run ribbon|classic" ;;
 esac

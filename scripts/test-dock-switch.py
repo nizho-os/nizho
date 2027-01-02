@@ -114,10 +114,10 @@ class DockSwitch(unittest.TestCase):
 
     def test_switch_both_ways_and_status(self):
         self.assertEqual(self.sw("ribbon").returncode, 0)
-        self.assertEqual(self.status(), {"choice": "ribbon", "classic_position": "bottom", "classic_size": "normal", "ribbon_hide": "off", "classic_hide": "off", "running": "ribbon", "fallback": "no"})
+        self.assertEqual(self.status(), {"choice": "ribbon", "classic_position": "bottom", "classic_size": "normal", "classic_style": "flat", "ribbon_hide": "off", "classic_hide": "off", "running": "ribbon", "fallback": "no"})
         self.assertTrue(self.fake_state()["masked"]["nizho-crystal-dock.service"])
         self.assertEqual(self.sw("classic").returncode, 0)
-        self.assertEqual(self.status(), {"choice": "classic", "classic_position": "bottom", "classic_size": "normal", "ribbon_hide": "off", "classic_hide": "off", "running": "classic", "fallback": "no"})
+        self.assertEqual(self.status(), {"choice": "classic", "classic_position": "bottom", "classic_size": "normal", "classic_style": "flat", "ribbon_hide": "off", "classic_hide": "off", "running": "classic", "fallback": "no"})
         st = self.fake_state()
         self.assertTrue(st["masked"]["nizho-ribbon-dock.service"] and not st["masked"]["nizho-crystal-dock.service"])
 
@@ -150,6 +150,26 @@ class DockSwitch(unittest.TestCase):
             self.assertEqual((self.sw("size", "classic").stdout.strip(), self.status()["classic_size"]), (size, size))
         self.assertNotEqual(self.sw("size", "classic", "huge").returncode, 0)
         self.assertNotEqual(self.sw("size", "ribbon", "small").returncode, 0)
+
+    def test_styles_of_classic(self):
+        look = self.panel.with_name("appearance.conf")
+        look.write_text("[General]\npanelStyle=2\nminimumIconSize=36\n")
+        self.sw("classic"); pins = self.panel.read_text(); before = self.fake_state().get("log")
+        self.assertEqual(self.status()["classic_style"], "flat")
+        self.assertEqual(self.sw("style", "classic", "metal").returncode, 0)
+        self.assertIn("panelStyle=8", look.read_text()); self.assertIn("minimumIconSize=36", look.read_text())
+        self.assertEqual((self.status()["classic_style"], self.sw("style", "classic").stdout.strip()), ("metal", "metal"))
+        self.assertEqual((self.panel.read_text(), self.fake_state().get("log")), (pins, before))  # no pin lost, no restart
+        self.assertNotEqual(self.sw("style", "classic", "glass").returncode, 0)
+        self.assertNotEqual(self.sw("style", "ribbon", "metal").returncode, 0)
+        self.assertEqual(self.status()["classic_style"], "metal")
+        for other in ("4", "99", "x", ""):       # an old style or a broken file is Flat, as in the dock
+            look.write_text(f"[General]\npanelStyle={other}\n"); self.assertEqual(self.status()["classic_style"], "flat", other)
+
+    def test_a_dock_without_our_patches_has_no_styles(self):
+        left = self.panel.with_name("left-out.tsv"); left.write_text("dock\tThe dock\n")
+        out = self.sw("status", env=dict(self.env, NIZHO_LEFT_OUT=str(left))).stdout
+        self.assertIn("classic_style=none\n", out)
 
     def test_each_dock_hides_on_its_own(self):
         rc = self.home / ".config/nizho-ribbon-dockrc"
@@ -184,13 +204,13 @@ class DockSwitch(unittest.TestCase):
         r = self.sw("ribbon")
         self.assertEqual(r.returncode, 1)
         self.assertIn("The ribbon dock did not start. The classic dock is on.", r.stderr)
-        self.assertEqual(self.status(), {"choice": "classic", "classic_position": "bottom", "classic_size": "normal", "ribbon_hide": "off", "classic_hide": "off", "running": "classic", "fallback": "no"})
+        self.assertEqual(self.status(), {"choice": "classic", "classic_position": "bottom", "classic_size": "normal", "classic_style": "flat", "ribbon_hide": "off", "classic_hide": "off", "running": "classic", "fallback": "no"})
 
     def test_fallback_keeps_the_choice_runs_once_and_never_goes_back(self):
         self.sw("ribbon")
         r = self.sw("classic", "--fallback")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.status(), {"choice": "ribbon", "classic_position": "bottom", "classic_size": "normal", "ribbon_hide": "off", "classic_hide": "off", "running": "classic", "fallback": "yes"})   # saved choice untouched
+        self.assertEqual(self.status(), {"choice": "ribbon", "classic_position": "bottom", "classic_size": "normal", "classic_style": "flat", "ribbon_hide": "off", "classic_hide": "off", "running": "classic", "fallback": "yes"})   # saved choice untouched
         self.assertFalse(self.fake_state()["masked"].get("nizho-ribbon-dock.service"))                 # not masked: next sign-in retries
         starts = len(self.fake_state()["log"])
         self.assertIn("already ran", self.sw("classic", "--fallback").stdout)                           # once per sign-in
@@ -250,7 +270,7 @@ class DockSwitch(unittest.TestCase):
     def test_try_ribbon_again_clears_the_fallback(self):
         self.sw("ribbon"); self.sw("classic", "--fallback")
         self.assertEqual(self.sw("ribbon").returncode, 0)
-        self.assertEqual(self.status(), {"choice": "ribbon", "classic_position": "bottom", "classic_size": "normal", "ribbon_hide": "off", "classic_hide": "off", "running": "ribbon", "fallback": "no"})
+        self.assertEqual(self.status(), {"choice": "ribbon", "classic_position": "bottom", "classic_size": "normal", "classic_style": "flat", "ribbon_hide": "off", "classic_hide": "off", "running": "ribbon", "fallback": "no"})
 
     def test_try_ribbon_again_that_fails_leaves_classic_on(self):
         self.sw("ribbon"); self.sw("classic", "--fallback")
@@ -258,7 +278,7 @@ class DockSwitch(unittest.TestCase):
         r = self.sw("ribbon")
         self.assertEqual(r.returncode, 1)
         self.assertIn("The classic dock is on", r.stderr)
-        self.assertEqual(self.status(), {"choice": "ribbon", "classic_position": "bottom", "classic_size": "normal", "ribbon_hide": "off", "classic_hide": "off", "running": "classic", "fallback": "yes"})
+        self.assertEqual(self.status(), {"choice": "ribbon", "classic_position": "bottom", "classic_size": "normal", "classic_style": "flat", "ribbon_hide": "off", "classic_hide": "off", "running": "classic", "fallback": "yes"})
         self.assertFalse(self.fake_state()["masked"].get("nizho-ribbon-dock.service"))      # the next sign-in tries it
 
     def test_fallback_after_a_failed_switch_by_hand_does_nothing(self):
