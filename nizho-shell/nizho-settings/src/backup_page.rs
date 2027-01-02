@@ -331,14 +331,7 @@ impl Page {
             }
             match res {
                 Ok(None) => {}   // one from before: its key is known already
-                Ok(Some(done)) => loop {
-                    let r = recovery_key_dialog(&page.window, &done.key, &done.folder).choose_future().await;
-                    if r == "copy" {
-                        let _ = gtk4::prelude::WidgetExt::display(&page.window).clipboard().set_content(Some(&secret(&done.key)));
-                        continue;
-                    }
-                    break;
-                },
+                Ok(Some(done)) => { recovery_key_dialog(&page.window, &done.key, &done.folder).choose_future().await; }
                 Err(trouble) => { page.kept.replace(Some(backup::Kept { trouble, seen: seen.clone() })); }
             }
             page.status.replace(Some(seen));
@@ -525,16 +518,24 @@ fn recovery_key_dialog(window: &adw::ApplicationWindow, key: &str, folder: &str)
         let _ = k.clipboard().set_content(Some(&secret(&text)));
     });
     let f = parts::paragraph(&format!("Backup folder: {folder}"), "pg-sub");
+    // Settings does not show the key again, so copying it leads. The window stays, and the button says it is done.
+    let copy = parts::button("Copy key", Kind::Ink, None);
+    copy.set_halign(gtk4::Align::Start);
+    let text = key.to_string();
+    copy.connect_clicked(move |copy| {
+        let words = if copy.clipboard().set_content(Some(&secret(&text))).is_ok() { "Copied" } else { "Couldn\u{2019}t copy. Select the key" };
+        if let Some(label) = copy.child().and_then(|line| line.last_child()).and_downcast::<gtk4::Label>() { label.set_text(words); }
+        copy.update_property(&[gtk4::accessible::Property::Label(words)]);
+        nizho_shell_common::announce(copy, words);
+    });
     let col = gtk4::Box::new(Orientation::Vertical, 10);
     col.append(&k);
+    col.append(&copy);
     col.append(&f);
     d.set_extra_child(Some(&col));
     d.add_response("done", "I have saved it");
-    d.add_response("copy", "Copy key");
-    // Settings does not show the key again, so copying it leads.
-    d.set_response_appearance("copy", adw::ResponseAppearance::Suggested);
-    d.set_default_response(Some("copy"));
     d.set_close_response("done");
+    copy.connect_map(|copy| { copy.grab_focus(); });
     d
 }
 
@@ -651,6 +652,15 @@ mod tests {
         shown.emit_copy_clipboard();
         let copied = shown.clipboard().formats();
         assert!(copied.contain_mime_type("x-kde-passwordManagerHint"), "the clipboard history would keep it: {copied}");
+        // the button copies, says so and leaves the window open
+        let _ = shown.clipboard().set_text("something else");
+        let closed = Rc::new(std::cell::Cell::new(false));
+        dialog.connect_response(None, { let closed = closed.clone(); move |_, _| closed.set(true) });
+        let copy = shown.next_sibling().and_downcast::<gtk4::Button>().expect("the button");
+        copy.emit_clicked();
+        assert!(shown.clipboard().formats().contain_mime_type("x-kde-passwordManagerHint"));
+        assert_eq!(copy.child().and_then(|l| l.last_child()).and_downcast::<gtk4::Label>().unwrap().text(), "Copied");
+        assert!(!closed.get(), "it stays until the person has saved the key");
         let body = dialog.body();
         assert!(!body.contains("only now"), "{body}");
         assert!(body.contains("A copy stays here in .config/nizho/backup.key in your home folder."), "{body}");
