@@ -28,7 +28,8 @@ Page {
     function say(what) { said = what; quiet.restart() }
     Timer { id: quiet; interval: 6000; running: false; onTriggered: page.said = "" }
     readonly property var refusals: ({ full: "The shelf is full (12 files)", folder: "Folders do not fit here, only files", network: "Files on network drives do not work here",
-        missing: "The file is gone", unreadable: "This file cannot be read" })
+        missing: "The file is gone", unreadable: "This file cannot be read",
+        unsaved: "Not saved yet: save it first", saved: "Saved in your Screenshots folder" })
     readonly property string dropped: shell.dropped || ""
     onDroppedChanged: if (refusals[dropped]) { if (dropped === "full") row.show(files.length - 1); say(refusals[dropped]) }
     // that the shelf is full stands at the end of the names while the last file is wide enough to have room for it

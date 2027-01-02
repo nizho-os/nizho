@@ -95,7 +95,8 @@ PageCase {
         verify(tiles()[1].activeFocus, "the keyboard stays in the row")
         compare(find(page, function (c) { return c.activeFocusOnTab && seen(c) }).length <= 2, true)
     }
-    function test_refusals_data() { return [{ tag: "full", says: "The shelf is full (12 files)" }, { tag: "folder", says: "Folders do not fit here, only files" }, { tag: "network", says: "Files on network drives do not work here" }, { tag: "missing", says: "The file is gone" }, { tag: "unreadable", says: "This file cannot be read" }] }
+    function test_refusals_data() { return [{ tag: "full", says: "The shelf is full (12 files)" }, { tag: "folder", says: "Folders do not fit here, only files" }, { tag: "network", says: "Files on network drives do not work here" }, { tag: "missing", says: "The file is gone" }, { tag: "unreadable", says: "This file cannot be read" },
+        { tag: "unsaved", says: "Not saved yet: save it first" }, { tag: "saved", says: "Saved in your Screenshots folder" }] }
     function test_refusals(data) {
         make(three); stand.dropped = "added"; compare(page.said, "")
         stand.dropped = data.tag; var t = says(data.says); verify(t); verify(t.x >= page.stripFrom && t.x + t.width <= page.stripTo); verify(!t.truncated)

@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QMimeDatabase>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSemaphore>
 #include <QStandardPaths>
@@ -198,25 +199,69 @@ QVariantList Shelf::files() const
     return out;
 }
 
+// A screenshot that was not saved is dragged out of Spectacle as a file in a folder of its own in the folder for
+// temporary files. The next screenshot or a restart takes that folder away.
+static bool passing(const QString &path)
+{
+    static const QRegularExpression folder(QStringLiteral("^Spectacle\\.[^/]{6}/"));
+    const QString temp = QDir::tempPath() + QLatin1Char('/');
+    return path.startsWith(temp) && folder.match(path.mid(temp.size())).hasMatch();
+}
+
+static bool same(const QString &a, const QString &b)
+{
+    QFile x(a), y(b);
+    return x.size() == y.size() && x.open(QIODevice::ReadOnly) && y.open(QIODevice::ReadOnly) && x.readAll() == y.readAll();
+}
+
+// Copies it to where Spectacle saves by itself, and says where it is; nothing when that did not work.
+static QString keep(const QString &path)
+{
+    const QDir to(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + QStringLiteral("/Screenshots"));
+    if (!to.mkpath(QStringLiteral("."))) return {};
+    const QFileInfo from(path);
+    for (int n = 1; n < 100; ++n) {
+        const QString p = to.filePath(n == 1 ? from.fileName() : QStringLiteral("%1 (%2).%3").arg(from.completeBaseName(), QString::number(n), from.suffix()));
+        if (QFile::copy(path, p)) {
+            QFile::setPermissions(p, QFile::ReadOwner | QFile::WriteOwner);   // Spectacle's own is only readable
+            return p;
+        }
+        if (!QFileInfo::exists(p)) return {};                                 // the disk is full, for one
+        if (same(path, p)) return p;                                          // dropped again
+    }
+    return {};
+}
+
 QString Shelf::add(const QList<QUrl> &urls)
 {
     load();
     take(lookAt(list));
     const QStringList refused = Paths::refusedMounts();
     QString why;
-    bool more = false;
-    for (const QUrl &u : urls) {
-        const QString path = u.isLocalFile() && u.host().isEmpty() ? QDir::cleanPath(u.toLocalFile()) : QString();
+    bool more = false, saved = false;
+    const auto again = [&](const QString &path) {
         const auto there = std::find_if(list.cbegin(), list.cend(), [&](const File &f) { return f.path == path; });
-        if (there != list.cend()) {
-            list.move(there - list.cbegin(), list.size() - 1);
-            list.last().when = QDateTime::currentMSecsSinceEpoch();
-            more = true;
-            continue;
-        }
-        const Seen s = path.isEmpty() ? Seen{QStringLiteral("network")} : look(path, refused);
+        if (there == list.cend()) return false;
+        list.move(there - list.cbegin(), list.size() - 1);
+        list.last().when = QDateTime::currentMSecsSinceEpoch();
+        return more = true;
+    };
+    for (const QUrl &u : urls) {
+        QString path = u.isLocalFile() && u.host().isEmpty() ? QDir::cleanPath(u.toLocalFile()) : QString();
+        if (again(path)) continue;
+        Seen s = path.isEmpty() ? Seen{QStringLiteral("network")} : look(path, refused);
         QString no = s.why;
         if (no.isEmpty() && list.size() >= MOST) no = QStringLiteral("full");
+        if (no.isEmpty() && passing(path)) {
+            path = kindOf(s.mime) == QLatin1String("picture") ? keep(path) : QString();   // a recording can be too large to wait for
+            if (path.isEmpty()) no = QStringLiteral("unsaved");
+            else {
+                saved = true;
+                if (again(path)) continue;
+                s = look(path, refused);
+                no = s.why;
+            }
+        }
         if (!no.isEmpty()) {
             why = no;
             if (no == QLatin1String("full")) break;
@@ -227,7 +272,7 @@ QString Shelf::add(const QList<QUrl> &urls)
     }
     if (more) save();
     publish();
-    return why;
+    return why.isEmpty() && saved ? QStringLiteral("saved") : why;
 }
 
 void Shelf::remove(const QString &id)

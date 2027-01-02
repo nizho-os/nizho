@@ -683,8 +683,11 @@ exactly that: we haven't tried it.
   its scale, up to 3 hours. The time is kept by systemd, so it also ends while
   Crest is not running, but it does not wake a sleeping computer. Files keeps a
   list of up to 12 dropped files, their places and the time, in
-  `~/.local/state/nizho-crest/shelf` until you remove them. A click opens a
-  file, and *Convert* hands it to the format wheel. Projects shows, for up to 12
+  `~/.local/state/nizho-crest/shelf` until you remove them. A screenshot
+  dragged out of Spectacle before it was saved is only a temporary file, so Files
+  saves a copy in `Pictures/Screenshots`; that copy stays when you take it off
+  the list. A click opens a file, and *Convert* hands it to the format wheel.
+  Projects shows, for up to 12
   folders you choose, the Git branch, the files to commit, the commits to push
   or pull and the days with commits in the last two weeks. It asks no server:
   what there is to pull is as old as the last fetch. System shows the battery

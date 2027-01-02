@@ -2,7 +2,8 @@
 // No look in here.
 //
 // Kept: the files' paths and when they were dropped, in ~/.local/state/<CREST_APP>/shelf (readable only by the user), so they are
-// still there after a restart. The files are not copied, opened or changed. A file that is gone
+// still there after a restart. The files are not copied, opened or changed, except a screenshot that was not
+// saved yet: Spectacle deletes that one, so a copy goes to Pictures/Screenshots and stays there. A file that is gone
 // leaves the shelf when the page is opened or the file is used; the same goes for one on a drive that
 // was pulled out. Files on network drives are not taken.
 // Files are looked at only while `active` is set, or when something is dropped. That is
@@ -48,7 +49,9 @@ public:
     Pictures *provider() const { return pictures; }
 
     // Gives "" when all were taken, or why one was not: "full", "folder", "network", "missing",
-    // "unreadable". The others are taken all the same; one that is there already is not taken twice.
+    // "unreadable", "unsaved" (Spectacle still has to save it, and no copy could be made). The others are taken
+    // all the same; one that is there already is not taken twice. "saved": all were taken, and a screenshot
+    // that was not saved yet now lies in Pictures/Screenshots.
     Q_INVOKABLE QString add(const QList<QUrl> &urls);
     Q_INVOKABLE void remove(const QString &id);
     Q_INVOKABLE void clear();

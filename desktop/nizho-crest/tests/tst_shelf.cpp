@@ -111,6 +111,49 @@ private slots:
         s.clear();
         QVERIFY(s.files().isEmpty() && changed.count() > 0);
     }
+    // Spectacle gives a screenshot that was not saved as a file in /tmp/Spectacle.XXXXXX, readable only, and deletes the folder later.
+    void screenshot()
+    {
+        const QString home = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + QStringLiteral("/Screenshots");
+        const QString first = home + QStringLiteral("/Shot 1.png"), second = home + QStringLiteral("/Shot 1 (2).png");
+        QDir(home).removeRecursively();
+        const auto url = [](const Shelf &s, int n) { return QUrl(s.files()[n].toMap()[QStringLiteral("url")].toString()).toLocalFile(); };
+        const auto shoot = [](const QTemporaryDir &d, const char *name, const QByteArray &data) {
+            QFile f(d.filePath(QLatin1String(name)));
+            if (f.open(QIODevice::WriteOnly)) f.write(data);
+            f.setPermissions(QFile::ReadOwner);
+            return QUrl::fromLocalFile(f.fileName());
+        };
+        Shelf s;
+        s.setActive(true);
+        {
+            QTemporaryDir d(QDir::tempPath() + QStringLiteral("/Spectacle.XXXXXX"));
+            const QUrl shot = shoot(d, "Shot 1.png", "one");
+            QCOMPARE(s.add({shot}), QStringLiteral("saved"));
+            QCOMPARE(s.add({shot}), QStringLiteral("saved"));          // again: the same file, not a second copy
+            QCOMPARE(s.files().size(), 1);
+            QCOMPARE(url(s, 0), first);
+            QCOMPARE(s.add({shoot(d, "clip.mp4", "x")}), QStringLiteral("unsaved"));
+            QCOMPARE(s.files().size(), 1);
+        }
+        QTemporaryDir next(QDir::tempPath() + QStringLiteral("/Spectacle.XXXXXX"));
+        QCOMPARE(s.add({shoot(next, "Shot 1.png", "two")}), QStringLiteral("saved"));   // another picture of that name
+        s.setActive(false);
+        s.setActive(true);
+        QTRY_COMPARE(s.files().size(), 2);                             // Spectacle's first folder is gone
+        QCOMPARE(url(s, 0), first);
+        QCOMPARE(url(s, 1), second);
+        QFile f(first);
+        QVERIFY(f.open(QIODevice::ReadWrite));                         // theirs to change, unlike Spectacle's
+        QCOMPARE(f.readAll(), QByteArray("one"));
+        s.remove(s.files()[0].toMap()[QStringLiteral("id")].toString());
+        QVERIFY(QFile::exists(first));                                 // off the shelf, still a file of the user
+        QDir(home).removeRecursively();
+        QFile block(home);                                             // no folder can be made there
+        QVERIFY(block.open(QIODevice::WriteOnly));
+        QCOMPARE(s.add({shoot(next, "Shot 3.png", "three")}), QStringLiteral("unsaved"));
+        QVERIFY(block.remove());
+    }
     void kept()
     {
         const QUrl a = file(QStringLiteral("a")), b = file(QStringLiteral("line\nbreak \"q\"")), c = file(QStringLiteral("c"));
