@@ -754,12 +754,20 @@ fn current_look() -> &'static str {
     look_from(&read("kdeglobals"), &read("nizho-look"))
 }
 
+/// The colours are Nizho's own, not another scheme chosen in Plasma's settings. None named: a new account.
+fn our_scheme(kdeglobals: &str) -> bool {
+    let general = kdeglobals.split("\n[").find_map(|part| part.trim_start_matches('[').strip_prefix("General]"));
+    general.and_then(|g| g.lines().find_map(|l| l.trim().strip_prefix("ColorScheme="))).is_none_or(|name| name.starts_with("Nizho"))
+}
+
 /// Everything has this look already. Not after System Settings changed only the colours (the bar and wallpaper then
-/// have the other one) and not after a switch that was cut off, which leaves look-wanted: the button then does it all.
+/// have the other one, or the colours are not ours) and not after a switch that was cut off, which leaves
+/// look-wanted: the button then does it all.
 fn look_settled(look: &str) -> bool {
     let dir = gtk4::glib::user_config_dir();
-    let chosen = std::fs::read_to_string(dir.join("nizho-look")).unwrap_or_default();
-    current_look() == look && (chosen.is_empty() || chosen.trim() == look) && !dir.join("nizho").join("look-wanted").exists()
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let chosen = read("nizho-look");
+    current_look() == look && our_scheme(&read("kdeglobals")) && (chosen.is_empty() || chosen.trim() == look) && !dir.join("nizho").join("look-wanted").exists()
 }
 
 /// The accent name for the text of a kdeglobals file: the listed preset whose colour matches
@@ -3053,6 +3061,16 @@ mod sidebar_tests {
         // A new account: setup named the scheme, the colours are not written yet.
         assert_eq!(look_from("[General]\nColorScheme=NizhoLight\n", "light\n"), "light");
         assert_eq!(look_from("", ""), "dark");
+    }
+
+    #[test]
+    fn another_dark_scheme_is_not_our_dark() {
+        for ours in ["", "[General]\nColorScheme=Nizho\n", "[KDE]\nx=1\n\n[General]\nfont=Inter\nColorScheme=NizhoDotLight\n", "[Other]\nColorScheme=BreezeDark\n"] {
+            assert!(our_scheme(ours), "{ours}");
+        }
+        for other in ["[General]\nColorScheme=BreezeDark\n", "[KDE]\nx=1\n[General]\nColorScheme=\n"] {
+            assert!(!our_scheme(other), "{other}");
+        }
     }
 
     /// The button in the quick settings (backend/Look.qml) is tested with the same colours.

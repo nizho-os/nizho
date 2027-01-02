@@ -58,17 +58,16 @@ pub const SCREEN_AND_POWER: &[Device] = &[
         icon: "",
         opens: "",
     },
-    Device {
-        module: "kcm_sddm",
-        title: "Sign-in screen",
-        icon: "",
-        opens: "",
-    },
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_row_leads_to_the_page_that_takes_the_sign_in_screen_away() {
+        assert!(!SCREEN_AND_POWER.iter().chain(ACCOUNTS_AND_APPS).chain(LANGUAGE_AND_TIME).any(|d| d.module == "kcm_sddm"));
+    }
 
     #[test]
     fn every_row_opens_a_plasma_module() {

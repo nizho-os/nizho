@@ -48,7 +48,7 @@ ONLY_ON_REQUEST = {"/usr/libexec/nizho-send-quick"}
 MODULES = {
     "kcm_access", "kcm_autostart", "kcm_clock", "kcm_componentchooser", "kcm_fonts", "kcm_keyboard", "kcm_keys", "kcm_kscreen",
     "kcm_mouse", "kcm_networkmanagement", "kcm_notifications", "kcm_powerdevilprofilesconfig", "kcm_printer_manager",
-    "kcm_regionandlang", "kcm_screenlocker", "kcm_sddm", "kcm_touchpad", "kcm_users",
+    "kcm_regionandlang", "kcm_screenlocker", "kcm_touchpad", "kcm_users",
 }
 # D-Bus names of others, as the code writes them.
 FOREIGN_BUS = {
