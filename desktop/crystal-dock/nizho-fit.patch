@@ -1,0 +1,474 @@
+The dock fits its screen. With more icons than there is room for they get smaller, only as much as needed;
+before, the ends of the dock lay outside the screen. At the left or right side the name of an icon stands
+next to it (there was none), and the name of a lone icon is no longer cut. The dock gets small again when
+its menu closes away from it, and one that hides also hides when it starts.
+diff --git a/src/view/dock_item.h b/src/view/dock_item.h
+--- a/src/view/dock_item.h
++++ b/src/view/dock_item.h
+@@ -157,6 +157,16 @@ class DockItem {
+     return getHeightForSize(minSize_);
+   }
+ 
++  // Gives the item other sizes, when the dock has more icons than its screen has room for.
++  virtual void setSizes(int minSize, int maxSize) {
++    if (minSize == minSize_ && maxSize == maxSize_) {
++      return;
++    }
++    minSize_ = minSize;
++    maxSize_ = maxSize;
++    size_ = minSize;
++  }
++
+   int getWidth() const {
+     return getWidthForSize(size_);
+   }
+diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
+--- a/src/view/dock_panel.cc
++++ b/src/view/dock_panel.cc
+@@ -206,6 +206,8 @@ void DockPanel::updateScreenGeometry() {
+ 
+ void DockPanel::onScreenGeometryChanged() {
+   updateScreenGeometry();
++  resizeTaskManager();
++  setMask();
+   intellihideHideUnhide();
+ }
+ 
+@@ -460,82 +462,34 @@ void DockPanel::updatePinnedStatus(const QString& appId, bool pinned) {
+   ranges::for_each(first, last, [pinned](auto& item) { item->updatePinnedStatus(pinned); });
+ }
+ 
+-void DockPanel::pinsChanged() {
++void DockPanel::changed() {
+   parent_->reloadOthers(this);
+ }
+ 
++void DockPanel::reloadAll() {
++  loadDockConfig();
++  reload();
++  setAutoHide(autoHide() || intellihideShouldHide());
++}
++
++void DockPanel::hideSoon() {
++  QTimer::singleShot(1000, this, [this] {
++    if (autoHide() && isMinimized_) {
++      setAutoHide();
++    }
++  });
++}
++
+ void DockPanel::setShowingPopup(bool showingPopup) {
+   isShowingPopup_ = showingPopup;
+   if (!isShowingPopup_) {
+-    // We have to do these complicated workarounds because QCursor::pos() does not
+-    // exactly return the current mouse position but it depends on related mouse events.
+-    auto mousePosition = mapFromGlobal(QCursor::pos());
+-    int x = 0;
+-    int y = 0;
+-    int w = 0;
+-    int h = 0;
+-    int x2 = 0;
+-    int y2 = 0;
+-    int w2 = 0;
+-    int h2 = 0;
+-    int itemCount = static_cast<int>(items_.size());
+-    switch (position_) {
+-    case PanelPosition::Top:
+-      x = itemSpacing_;
+-      w = maxWidth_ - 2 * x;
+-      y = itemSpacing_ + (isFloating() ? floatingMargin_ : 0);
+-      h = minSize_;
+-      if (activeItem_ >= 0 && activeItem_ < itemCount) {
+-        x2 = items_[activeItem_]->left_;
+-        w2 = items_[activeItem_]->getMaxWidth();
+-        y2 = y;
+-        h2 = maxSize_;
+-      }
+-      break;
+-    case PanelPosition::Bottom:
+-      x = itemSpacing_ + (is3D() && isBottom() ? margin3D_ : 0);
+-      w = maxWidth_ - 2 * x;
+-      y = maxHeight_ - itemSpacing_ - (isFloating() ? floatingMargin_ : 0)
+-          - (is3D() && isBottom() ? k3DPanelThickness : 0) - minSize_;
+-      h = minSize_;
+-      if (activeItem_ >= 0 && activeItem_ < itemCount) {
+-        x2 = items_[activeItem_]->left_;
+-        w2 = items_[activeItem_]->getMaxWidth();
+-        y2 = y + minSize_ - maxSize_;
+-        h2 = maxSize_;
+-      }
+-      break;
+-    case PanelPosition::Left:
+-      y = itemSpacing_;
+-      h = maxHeight_ - 2 * y;
+-      x = itemSpacing_ + (isFloating() ? floatingMargin_ : 0);
+-      w = minSize_;
+-      if (activeItem_ >= 0 && activeItem_ < itemCount) {
+-        y2 = items_[activeItem_]->top_;
+-        h2 = items_[activeItem_]->getMaxHeight();
+-        x2 = y;
+-        w2 = maxSize_;
+-      }
+-      break;
+-    case PanelPosition::Right:
+-      y = itemSpacing_;
+-      h = maxHeight_ - 2 * y;
+-      x = maxWidth_ - itemSpacing_ - (isFloating() ? floatingMargin_ : 0) - minSize_;
+-      w = minSize_;
+-      if (activeItem_ >= 0 && activeItem_ < itemCount) {
+-        y2 = items_[activeItem_]->top_;
+-        h2 = items_[activeItem_]->getMaxHeight();
+-        x2 = x + minSize_ - maxSize_;
+-        w2 = maxSize_;
++    // While a menu is open the dock stays as it is. Once it is closed, Qt needs a moment to hear
++    // whether the pointer is back on the dock.
++    QTimer::singleShot(100, this, [this] {
++      if (!underMouse()) {
++        leaveEvent(nullptr);
+       }
+-      break;
+-    }
+-
+-    QRect rect(x, y, w, h);
+-    QRect rect2(x2, y2, w2, h2);
+-    if (!rect.contains(mousePosition) && !rect2.contains(mousePosition)) {
+-      leaveEvent(nullptr);
+-    }
++    });
+   }
+ }
+ 
+@@ -546,6 +500,7 @@ void DockPanel::paintEvent(QPaintEvent* e) {
+   }
+ 
+   QPainter painter(this);
++  painter.translate(sideRoom_, 0);
+ 
+   if (is3D()) {
+     drawGlass3D(painter);
+@@ -656,7 +611,7 @@ void DockPanel::draw2D(QPainter& painter) {
+ void DockPanel::drawTooltip(QPainter& painter) {
+   if (model_->showTooltip() && !isAnimationActive_ && !isShowingPopup_ && activeItem_ >= 0 &&
+       activeItem_ < static_cast<int>(items_.size())) {
+-    if (isHorizontal() && isFlat2D()) {
++    if (isFlat2D()) {
+       drawTooltipBubble(painter);
+     } else if (isHorizontal()) {
+       const auto& item = items_[activeItem_];
+@@ -681,19 +636,26 @@ void DockPanel::drawTooltip(QPainter& painter) {
+ // A small rounded label above the icon, light or dark to match the dock.
+ void DockPanel::drawTooltipBubble(QPainter& painter) {
+   const auto& item = items_[activeItem_];
+-  const QString label = item->getLabel();
++  QString label = item->getLabel();
+   if (label.isEmpty()) { return; }
+   QFont font;
+   font.setPointSize(model_->tooltipFontSize());
+   QFontMetrics metrics(font);
+   const int padX = metrics.height() * 3 / 4;
+   const int padY = metrics.height() / 5;
++  if (!isHorizontal()) {
++    label = metrics.elidedText(label, Qt::ElideRight, kLabelWidth - 3 * padX);
++  }
+   const int w = metrics.horizontalAdvance(label) + 2 * padX;
+   const int h = metrics.height() + 2 * padY;
+   int x = item->left_ + item->getWidth() / 2 - w / 2;
+-  x = std::max(0, std::min(x, maxWidth_ - w));
++  x = std::max(-sideRoom_, std::min(x, maxWidth_ + sideRoom_ - w));
+   const int gap = h / 3;
+   int y = isTop() ? item->top_ + item->getHeight() + gap : item->top_ - gap - h;
++  if (!isHorizontal()) {
++    x = isLeft() ? item->left_ + item->getWidth() + gap : item->left_ - gap - w;
++    y = item->top_ + item->getHeight() / 2 - h / 2;
++  }
+   y = std::max(0, std::min(y, maxHeight_ - h));
+ 
+   const bool light = model_->backgroundColor2D().lightness() > 128;
+@@ -717,7 +679,7 @@ void DockPanel::drawTooltipBubble(QPainter& painter) {
+ void DockPanel::updateBlur(const QRect& rect, int radius) {
+   if (!isFlat2D()) { return; }
+   QPainterPath path;
+-  path.addRoundedRect(QRectF(rect), radius, radius);
++  path.addRoundedRect(QRectF(rect.translated(sideRoom_, 0)), radius, radius);
+   setBlurRegion(QRegion(path.toFillPolygon().toPolygon()));
+ }
+ 
+@@ -728,7 +690,7 @@ void DockPanel::setBlurRegion(const QRegion& region) {
+ }
+ 
+ void DockPanel::mouseMoveEvent(QMouseEvent* e) {
+-  const auto x = e->position().x();
++  const auto x = e->position().x() - sideRoom_;
+   const auto y = e->position().y();
+ 
+   if (isEntering_) {
+@@ -973,6 +935,7 @@ void DockPanel::addPanelSettings(QMenu* menu) {
+     // Later, not now: it builds the icons again, and with them the menu that this comes from.
+     QTimer::singleShot(0, this, [this, on] {
+       updateVisibility(on ? PanelVisibility::AutoHide : PanelVisibility::IntelligentAutoHide);
++      changed();
+     });
+   });
+   hide->setCheckable(true);
+@@ -988,7 +951,7 @@ void DockPanel::showMenu(QMenu* menu, const QRect& item) {
+   constexpr int kGap = 8;
+   constexpr uint kSlide = 3;  // xdg_positioner: slide_x | slide_y
+   Qt::Edge away = Qt::TopEdge;
+-  QRect anchor = item;
++  QRect anchor = item.translated(sideRoom_, 0);
+   switch (position_) {
+     case PanelPosition::Top:
+       away = Qt::BottomEdge;
+@@ -1016,7 +979,7 @@ void DockPanel::showMenu(QMenu* menu, const QRect& item) {
+   setShowingPopup(true);
+   update();
+   // Not exec(): the dock goes on while the menu is open, and may drop this icon or, with its screen, itself.
+-  menu->popup(mapToGlobal(item.topLeft()));
++  menu->popup(mapToGlobal(anchor.topLeft()));
+ }
+ 
+ void DockPanel::setPosition(PanelPosition position) {
+@@ -1345,6 +1308,28 @@ void DockPanel::initClock() {
+ }
+ 
+ void DockPanel::initLayoutVars() {
++  const int minSize = model_->minIconSize();
++  const int maxSize = model_->maxIconSize();
++  int size = minSize;
++  setIconSizes(size, maxSize);
++  // More icons than the screen has room for: they get smaller, all of them and only as much as needed.
++  const int room = isHorizontal() ? screenGeometry_.width() - 2 * kScreenMargin
++                                  : screenGeometry_.height() - kTopBarHeight - 2 * kScreenMargin;
++  while ((isHorizontal() ? maxWidth_ : maxHeight_) > room && size > std::min(kSmallestIcon, minSize)) {
++    --size;
++    setIconSizes(size, std::round(static_cast<float>(size) * maxSize / minSize));
++  }
++  for (const auto& item : items_) {
++    item->setSizes(minSize_, maxSize_);
++  }
++  // A dock with only an icon or two is narrower than a name, so its window has room left and right.
++  sideRoom_ = isHorizontal() ? std::max(0, (kLabelWidth - maxWidth_) / 8 * 4) : 0;
++  resize(maxWidth_ + 2 * sideRoom_, maxHeight_);
++}
++
++void DockPanel::setIconSizes(int minSize, int maxSize) {
++  minSize_ = minSize;
++  maxSize_ = maxSize;
+   const auto spacingMultiplier = isMetal2D() ? kSpacingMultiplierMetal2D : kSpacingMultiplier;
+   itemSpacing_ = std::round(minSize_* spacingMultiplier * spacingFactor_);
+   margin3D_ = static_cast<int>(minSize_ * 0.6);
+@@ -1356,7 +1341,9 @@ void DockPanel::initLayoutVars() {
+   font.setPointSize(model_->tooltipFontSize());
+   font.setBold(true);
+   QFontMetrics metrics(font);
+-  tooltipSize_ = metrics.boundingRect("Tooltip").height();
++  // At the side the name stands next to its icon, over the desktop.
++  // It comes on top of the usual room, so that the dock keeps its place to the pixel (see kLabelWidth).
++  tooltipSize_ = metrics.boundingRect("Tooltip").height() + (isHorizontal() ? 0 : kLabelWidth);
+ 
+   const int distance = minSize_ + itemSpacing_;
+   // The difference between minWidth_ and maxWidth_
+@@ -1381,7 +1368,7 @@ void DockPanel::initLayoutVars() {
+     minWidth_ = itemSpacing_;
+     if (isBottom() && is3D()) { minWidth_ += 2 * margin3D_; }
+     for (const auto& item : items_) {
+-      minWidth_ += (item->getMinWidth() + itemSpacing_);
++      minWidth_ += (item->getWidthForSize(minSize_) + itemSpacing_);
+     }
+     minBackgroundWidth_ = minWidth_;
+     minHeight_ = minSize_ + 2 * itemSpacing_;
+@@ -1399,7 +1386,7 @@ void DockPanel::initLayoutVars() {
+   } else {  // Vertical
+     minHeight_ = itemSpacing_;
+     for (const auto& item : items_) {
+-      minHeight_ += (item->getMinHeight() + itemSpacing_);
++      minHeight_ += (item->getHeightForSize(minSize_) + itemSpacing_);
+     }
+     minBackgroundHeight_ = minHeight_;
+     minWidth_ = minSize_ + 2 * itemSpacing_;
+@@ -1411,8 +1398,6 @@ void DockPanel::initLayoutVars() {
+       minWidth_ += 2 * floatingMargin_;
+     }
+   }
+-
+-  resize(maxWidth_, maxHeight_);
+ }
+ 
+ QRect DockPanel::getMinimizedDockGeometry() {
+@@ -1494,6 +1479,7 @@ void DockPanel::updateLayout() {
+                                ? LayerShellQt::Window::LayerBottom
+                                : LayerShellQt::Window::LayerTop);
+     isMinimized_ = true;
++    activeItem_ = -1;
+     if (autoHide()) { isHidden_ = true; }
+     if (intellihide()) { isHidden_ = intellihideShouldHide(); }
+     update();
+@@ -1692,20 +1678,28 @@ void DockPanel::setStrut(int width) {
+ }
+ 
+ void DockPanel::setMask() {
++  // Where the dock takes the pointer. Only the window is told: a mask of the widget also cuts what is
++  // drawn, which left pieces of the zoomed dock behind and cut the names beside the icons.
++  QRegion region;
+   if (isMinimized_) {
+     if (isHorizontal()) {
+-      const int x = (maxWidth_ - minWidth_) / 2;
++      const int x = sideRoom_ + (maxWidth_ - minWidth_) / 2;
+       const int h = !WindowSystem::hasAutoHideManager() && isHidden_ ? 1 : minHeight_;
+       const int y = isTop() ? 0 : maxHeight_ - h;
+-      QWidget::setMask(QRegion(x, y, minWidth_, h));
++      region = QRegion(x, y, minWidth_, h);
+     } else {  // Vertical.
+       const int y = (maxHeight_ - minHeight_) / 2;
+       const int w = !WindowSystem::hasAutoHideManager() && isHidden_ ? 1 : minWidth_;
+       const int x = isLeft() ? 0 : maxWidth_ - w;
+-      QWidget::setMask(QRegion(x, y, w, minHeight_));
++      region = QRegion(x, y, w, minHeight_);
+     }
++  } else if (isHorizontal()) {
++    region = QRegion(sideRoom_, 0, maxWidth_, maxHeight_);
+   } else {
+-    QWidget::setMask(QRegion(0, 0, maxWidth_, maxHeight_));
++    region = QRegion(isLeft() ? 0 : tooltipSize_, 0, maxWidth_ - tooltipSize_, maxHeight_);
++  }
++  if (auto* window = WindowSystem::getWindow(this)) {
++    window->setMask(region);
+   }
+   repaint();
+ }
+diff --git a/src/view/dock_panel.h b/src/view/dock_panel.h
+--- a/src/view/dock_panel.h
++++ b/src/view/dock_panel.h
+@@ -66,6 +66,13 @@ class DockPanel : public QWidget {
+   static constexpr int kIndicatorSizeMetal2D = 8;
+   static constexpr int kIndicatorSpacing = 3;
+   static constexpr int kIndicatorMarginGlass2D = 4;
++
++  // Fitting the dock on its screen.
++  static constexpr int kScreenMargin = 6;  // as kDefaultFloatingMargin
++  static constexpr int kTopBarHeight = 36;
++  static constexpr int kSmallestIcon = 16;
++  // Room for a name. What it adds is a multiple of 4: whole pixels at 125, 150 and 175 %, so nothing moves by half a one.
++  static constexpr int kLabelWidth = 240;
+   static constexpr float kSpacingMultiplier = 0.5;  // for Glass 2D/3D and Flat 2D.
+   static constexpr float kSpacingMultiplierMetal2D = 0.33;
+   static const char kVersion[];
+@@ -119,8 +126,12 @@ class DockPanel : public QWidget {
+   // Update pinned status of an application. Useful when Group Tasks By Application is Off.
+   void updatePinnedStatus(const QString& appId, bool pinned);
+ 
+-  // An app was kept or removed here: the docks of the other screens show it too.
+-  void pinsChanged();
++  // An app was kept or removed here, or hiding was set: the docks of the other screens follow.
++  void changed();
++  void reloadAll();
++
++  // A dock that hides shows itself for a moment first, so that one knows where it is.
++  void hideSoon();
+ 
+   // Sets whether the dock is showing some popup menu.
+   void setShowingPopup(bool showingPopup);
+@@ -261,6 +272,8 @@ class DockPanel : public QWidget {
+   void initClock();
+ 
+   void initLayoutVars();
++  // Works out the size of the dock with these icons.
++  void setIconSizes(int minSize, int maxSize);
+ 
+   QRect getMinimizedDockGeometry();
+ 
+@@ -338,7 +351,8 @@ class DockPanel : public QWidget {
+ 
+   // Non-config variables.
+ 
+-  int tooltipSize_;  // height (tooltip only shown in horizontal positions).
++  int sideRoom_ = 0;  // left and right of a dock that is narrower than a name.
++  int tooltipSize_;  // the room for the name: its height, or its width when the dock is at the side.
+   int itemSpacing_;  // space between items.
+   int margin3D_;
+   int floatingMargin_;  // margin around the dock in floating mode.
+diff --git a/src/view/icon_based_dock_item.cc b/src/view/icon_based_dock_item.cc
+--- a/src/view/icon_based_dock_item.cc
++++ b/src/view/icon_based_dock_item.cc
+@@ -56,9 +56,19 @@ void IconBasedDockItem::draw(QPainter* painter) const {
+ }
+ 
+ void IconBasedDockItem::setIcon(const QPixmap& icon) {
++  icon_ = icon;
+   generateIcons(icon);
+ }
+ 
++void IconBasedDockItem::setSizes(int minSize, int maxSize) {
++  if (minSize == minSize_ && maxSize == maxSize_) {
++    return;
++  }
++  DockItem::setSizes(minSize, maxSize);
++  icons_.assign(maxSize - minSize + 1, QPixmap());
++  generateIcons(icon_);
++}
++
+ void IconBasedDockItem::setIconName(const QString& iconName,
+     const QString& backupIconName) {
+   QPixmap icon = loadIcon(iconName, DockPanel::kIconLoadSize);
+diff --git a/src/view/icon_based_dock_item.h b/src/view/icon_based_dock_item.h
+--- a/src/view/icon_based_dock_item.h
++++ b/src/view/icon_based_dock_item.h
+@@ -50,6 +50,7 @@ class IconBasedDockItem : public DockItem {
+   }
+ 
+   void draw(QPainter* painter) const override;
++  void setSizes(int minSize, int maxSize) override;
+ 
+   // Sets the icon on the fly.
+   void setIcon(const QPixmap& icon);
+@@ -59,6 +60,7 @@ class IconBasedDockItem : public DockItem {
+ 
+  protected:
+   std::vector<QPixmap> icons_;
++  QPixmap icon_;  // the picture that they are made from.
+ 
+   QString iconName_;
+ 
+diff --git a/src/view/multi_dock_view.cc b/src/view/multi_dock_view.cc
+--- a/src/view/multi_dock_view.cc
++++ b/src/view/multi_dock_view.cc
+@@ -74,13 +74,14 @@ void MultiDockView::updateScreens() {
+     }
+     docks_[screen] = std::make_unique<DockPanel>(this, model_, MultiDockModel::kDockId, screen);
+     docks_[screen]->show();
++    docks_[screen]->hideSoon();
+   }
+ }
+ 
+ void MultiDockView::reloadOthers(const DockPanel* dock) {
+   for (const auto& other : docks_) {
+     if (other.second.get() != dock) {
+-      other.second->reload();
++      other.second->reloadAll();
+     }
+   }
+ }
+diff --git a/src/view/multi_dock_view.h b/src/view/multi_dock_view.h
+--- a/src/view/multi_dock_view.h
++++ b/src/view/multi_dock_view.h
+@@ -44,7 +44,7 @@ class MultiDockView : public QObject {
+ 
+   void show();
+ 
+-  // The apps of the dock changed on one screen: the other screens show them too.
++  // The dock changed on one screen: the others follow.
+   void reloadOthers(const DockPanel* dock);
+ 
+  public slots:
+diff --git a/src/view/program.cc b/src/view/program.cc
+--- a/src/view/program.cc
++++ b/src/view/program.cc
+@@ -368,7 +368,7 @@ void Program::pinUnpin() {
+     }
+   }
+   parent_->updatePinnedStatus(appId_, pinned_);
+-  parent_->pinsChanged();
++  parent_->changed();
+ }
+ 
+ void Program::launch(const QString& command, const QString& appId) {
