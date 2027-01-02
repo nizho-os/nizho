@@ -221,6 +221,7 @@ if [ "${#pass}" -lt 8 ]; then
 fi
 trap 'unset pass' EXIT
 # From here on the account may be half made. The window tells the person to keep the name only when this says so.
+ended=0
 trap 'ended=$?; unset pass; [ "$ended" = 0 ] || [ ! -e "$partial" ] || echo "nizho-oobe-apply: keep the same username to continue" >&2' EXIT
 if [ "$resume" = 0 ]; then
     # Name the account on disk before it exists, so a run that stops after
