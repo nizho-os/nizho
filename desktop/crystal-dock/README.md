@@ -39,7 +39,7 @@ Ribbon Dock. On an app: Open new window, Remove from dock (or Keep in dock) and
 Close. On the Trash: Open and Empty Trash, which asks first in the same place.
 On both: Hide dock automatically, and Dock settings, which opens Settings ›
 Appearance › Dock with Bottom, Left and Right and three sizes. Crystal Dock's other
-settings are not offered: its styles beside Flat 2D, more panels, the top of the
+settings are not offered: its own styles beside Flat 2D, more panels, the top of the
 screen, colours, and icons for Wi-Fi, volume, battery, keyboard layout and clock,
 which the top bar has. An account that used them gets the dock as it is designed
 at its next start, once, and keeps its apps (`nizho-dock-start`). Another style
@@ -51,6 +51,15 @@ and a dock that comes and goes with its screen.
 `nizho-fit.patch` keeps the dock inside its screen: with more icons than there is
 room for, they get smaller, only as much as needed. At the left or right side the
 name of an icon stands next to it. A dock that hides also hides when it starts.
+
+`nizho-metal.patch` adds a second style, Metal: a bar of dark emerald liquid metal,
+the same in Light and Dark, with the sizes and places of Flat 2D (`src/view/metal.cc`).
+The bar and the icons are drawn once for the pixels of the screen and then copied;
+while the icons grow, only the middle of the bar is stretched. Icons that are dark
+themselves (Terminal, Trash) get a fine light line. The style is `panelStyle` in
+`appearance.conf` (2 Flat, 8 Metal, anything else is shown as Flat), and the dock
+follows a change of it while it runs. With a colour scheme named "High Contrast"
+it shows Flat and keeps the choice.
 
 The service brings the dock back when it crashes or is closed, up to five starts
 in a minute (`nizho-crystal-dock.service`).

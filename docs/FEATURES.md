@@ -352,7 +352,9 @@ exactly that: we haven't tried it.
   (2026-12-29), not yet in a VM or on a laptop.
 - **Move the dock.** With Classic, Settings › Appearance › Dock has Bottom, Left
   and Right, and the sizes Small, Normal and Large. The Ribbon Dock stays at the
-  bottom, in the middle. Both can hide until the pointer comes to their edge. Each
+  bottom, in the middle. Classic also has two styles, Flat and Metal (dark emerald
+  liquid metal); the dock changes between them without a restart. Metal was tested in a
+  private KWin session (2026-12-30), not yet in the image or on hardware. Both docks can hide until the pointer comes to their edge. Each
   dock keeps its own choices, and Settings restarts the dock that is on. Changes that follow each
   other within a moment share one restart. Ten changes in ten seconds left one
   dock running, with the last choice (2026-12-23, stand-in docks under a private
