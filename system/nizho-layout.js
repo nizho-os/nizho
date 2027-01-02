@@ -252,7 +252,9 @@ if (keepPanels) {
 }
 
 // Each screen gets a bar once. The screen's desktop remembers it, so a bar
-// someone removes from a screen is not added back.
+// someone removes from a screen is not added back, until they ask for it in
+// Settings (nizho-panels --back, which sets nizhoBringBack).
+var bringBack = typeof nizhoBringBack !== 'undefined';
 var made = [];
 for (var s = 0; s < screenCount; s++) {
     var desk = desktopOnScreen(s);
@@ -260,7 +262,7 @@ for (var s = 0; s < screenCount; s++) {
         continue;
     }
     desk.currentConfigGroup = ['General'];
-    if (keepPanels && desk.readConfig('nizhoTopBar', '') == 'added') {
+    if (keepPanels && !bringBack && desk.readConfig('nizhoTopBar', '') == 'added') {
         continue;
     }
     if (!keepPanels) {

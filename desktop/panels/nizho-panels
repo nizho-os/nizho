@@ -3,9 +3,35 @@
 # Started at login (nizho-panels.service) and by the nizho-panels KWin script
 # when a screen is added. It runs nizho-layout.js with nizhoKeepPanels set, which
 # only adds bars: it never removes a panel, and a screen gets a bar only once.
+#
+# For Settings > Desktop:
+#   nizho-panels --missing   says "N M": N of the M screens have nothing at their top edge
+#   nizho-panels --back      puts the bar back on those screens, also one that was deleted
 
-LAYOUT=/usr/share/nizho/nizho-layout.js
+LAYOUT=${NIZHO_LAYOUT:-/usr/share/nizho/nizho-layout.js}
 [ -f "$LAYOUT" ] || exit 0
+
+ask_plasma() {
+    dbus-send --session --print-reply=literal --reply-timeout="$1" --dest=org.kde.plasmashell \
+        /PlasmaShell org.kde.PlasmaShell.evaluateScript string:"$2" 2>/dev/null
+}
+missing() {
+    ask_plasma 3000 "var bare = 0, all = desktops().filter(function (d) { return d.screen >= 0 && d.screen < screenCount; });
+        all.forEach(function (d) { if (!panels().some(function (p) { return p.screen == d.screen && p.location == 'top'; })) { bare++; } });
+        print(bare + ' ' + all.length);" | grep -oE '[0-9]+ [0-9]+'
+}
+case "${1:-}" in
+    --missing)
+        missing
+        exit ;;
+    --back)
+        ask_plasma 20000 "var nizhoKeepPanels = true; var nizhoBringBack = true; $(cat "$LAYOUT")" > /dev/null || exit 1
+        for _ in 1 2 3 4 5 6; do
+            case "$(missing)" in "0 "[1-9]*) exit 0 ;; esac
+            sleep 0.5
+        done
+        exit 1 ;;
+esac
 
 # Wait (up to 30 s) until plasmashell is on the session bus.
 for _ in $(seq 1 60); do

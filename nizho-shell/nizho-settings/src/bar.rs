@@ -3,7 +3,8 @@
 //! How a bar hides is Plasma's own panel setting, and only the bar itself changes it, from inside
 //! plasmashell (desktop/plasma-statuspill, BarChoice). This leaves a file whose name says what is wanted
 //! and reads what each bar says is in use. No desktop script: reading or writing a panel that has no view,
-//! from a script, can crash plasmashell.
+//! from a script, can crash plasmashell. (nizho-panels only asks which screens have one and makes one that
+//! is missing, as at every sign-in.)
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -109,6 +110,26 @@ pub fn set(places: &Places, screens: &[String], hidden: bool, wait: Duration) ->
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The program that puts the bars on the screens; it also says where there is none.
+const PANELS: &str = "/usr/libexec/nizho-panels";
+
+/// "1 2": one of the two screens has no bar.
+fn counted(text: &str) -> Option<(u32, u32)> {
+    let (none, all) = text.trim().split_once(' ')?;
+    let (none, all) = (none.parse().ok()?, all.parse().ok()?);
+    (all > 0 && none <= all).then_some((none, all))
+}
+
+/// Screens with no bar, and all screens. The bars' own files cannot say it: a deleted bar leaves its file.
+pub fn missing() -> Option<(u32, u32)> {
+    let out = std::process::Command::new(PANELS).arg("--missing").output().ok()?;
+    counted(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn bring_back() -> bool {
+    std::process::Command::new(PANELS).arg("--back").status().is_ok_and(|s| s.success())
 }
 
 /// Does a push at the top edge open Crest now? Only when Crest says it takes the push and the dots hold a
@@ -244,6 +265,14 @@ mod tests {
         assert_eq!(read(&d, &screens(&["eDP-1"])), None, "a screen that is gone does not count");
         std::fs::write(d.join("is-DP-1"), "autohide").unwrap();
         assert_eq!(read(&d, &screens(&["DP-1"])), Some(Bar::AutoHide), "a change made in Plasma is shown as it is");
+    }
+
+    #[test]
+    fn the_count_of_screens_without_a_bar() {
+        assert_eq!(counted("1 2\n"), Some((1, 2)));
+        for bad in ["", "1", "0 0", "3 2", "error 1"] {
+            assert_eq!(counted(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

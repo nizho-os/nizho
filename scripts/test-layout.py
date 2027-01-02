@@ -115,6 +115,8 @@ const out = [];
 for (const step of input.steps) {
     if (step === 'first') run('');
     else if (step === 'login') run('var nizhoKeepPanels = true; ');
+    else if (step === 'back') run('var nizhoKeepPanels = true; var nizhoBringBack = true; ');
+    else if (step === 'delete bar') panels = panels.slice(1);
     else if (step === 'firstrun') run('var nizhoReshape = true; ');
     else if (step === 'remove menu')
         panels.forEach(p => p.list.filter(w => w.type === 'org.nizho.quicksettings').forEach(w => w.remove()));
@@ -272,6 +274,23 @@ class Layout(unittest.TestCase):
             self.assertEqual(panel["tray"]["extraItems"], KEPT + ["org.example.added"])
             self.assertEqual(short(panel["order"])[-2:], ["quicksettings", "digitalclock"])
         self.assertEqual(state[1], state[0])
+
+    def test_a_deleted_bar_comes_back_only_when_asked_for(self):
+        fresh = run(["first"], screens=2, marks={})[0]
+        state = run(["first", "delete bar", "login", "back", "back", "login"], screens=2, marks={})
+        self.assertEqual([p["screen"] for p in state[2]], [1], "signing in does not bring it back")
+        self.assertEqual(sorted(p["screen"] for p in state[3]), [0, 1])
+        back = [p for p in state[3] if p["screen"] == 0]
+        self.assertEqual([back[0]["order"], back[0]["tray"]["extraItems"], back[0]["tray"]["disabledStatusNotifiers"]],
+                         [fresh[0]["order"], fresh[0]["tray"]["extraItems"], fresh[0]["tray"]["disabledStatusNotifiers"]], "as on a new account")
+        self.assertEqual(state[4], state[3], "asked twice: one bar")
+        self.assertEqual(state[5], state[3])
+
+    def test_the_last_bar_comes_back_after_a_sign_in_without_one(self):
+        state = run(["first", "delete bar", "login", "back"], marks={})
+        self.assertEqual(state[2], [])
+        self.assertEqual(state[3][0]["order"], state[0][0]["order"])
+        self.assertEqual(state[3][0]["tray"]["extraItems"], state[0][0]["tray"]["extraItems"])
 
     def test_the_tray_gets_back_what_was_taken_with_no_button_anywhere(self):
         state = run(["login", "remove menu", "login", "login"], [bar()])

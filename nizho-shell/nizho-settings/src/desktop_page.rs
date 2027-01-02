@@ -1,6 +1,6 @@
 //! The Desktop page: the switches for Nizho's own programs and helpers, and the keys beside them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -37,6 +37,10 @@ pub struct TopBar {
     pub dots: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Told of changes, also those made in Plasma's own panel settings.
     pub watch: Option<std::path::PathBuf>,
+    /// Screens with no bar, and all screens. None when the desktop does not answer.
+    pub missing: Arc<dyn Fn() -> Option<(u32, u32)> + Send + Sync>,
+    /// Puts the bar back where there is none. True when every screen then has one.
+    pub back: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// When Crest is there: only while something plays, or always.
@@ -126,6 +130,8 @@ pub fn system(change_key: impl Fn() + 'static) -> Desktop {
         opens_crest: Arc::new(bar::crest_takes_push),
         dots: Arc::new(|| desktop::AUTOSTARTS.first().is_some_and(desktop::is_on)),
         watch: Some(places.state),
+        missing: Arc::new(bar::missing),
+        back: Arc::new(bar::bring_back),
     });
     Desktop { top_bar, rest, programs, crest, copied, projects, helpers, change_key: Rc::new(change_key) }
 }
@@ -282,20 +288,72 @@ fn still(now: Option<Bar>) -> &'static str {
     match now { Some(Bar::Shown) => "always shown", Some(Bar::Hidden) => "hidden while a window fills the screen", _ => "as it was" }
 }
 
-fn top_bar(state: &TopBar, height: i32, after: &After) -> Option<gtk4::Widget> {
-    (state.now)()?;
+const BACK: &str = "Bring the top bar back";
+const BACK_BUTTON: &str = "Bring back";
+const BACK_NOW: &str = "Bringing it back\u{2026}";
+
+fn no_bar((missing, all): (u32, u32)) -> &'static str {
+    match (missing, all) {
+        (_, 1) => "This screen has no top bar.",
+        (m, a) if m == a => "Your screens have no top bar.",
+        (1, _) => "One of your screens has no top bar.",
+        _ => "Some of your screens have no top bar.",
+    }
+}
+
+/// The row for a bar that was deleted. It is there only while a screen has none.
+struct Back {
+    words: gtk4::Box,
+    button: gtk4::Button,
+    /// The answer of the last look.
+    missing: Cell<Option<(u32, u32)>>,
+    working: Cell<bool>,
+}
+
+impl Back {
+    fn new(height: i32) -> (Rc<Self>, parts::Fact) {
+        let button = parts::button(BACK_BUTTON, parts::Kind::Quiet, None);
+        button.add_css_class("pg");
+        button.set_widget_name(&format!("{}bar-back", parts::KEEP));
+        let (line, words) = parts::words_and_end(BACK, no_bar((1, 1)), Some(button.upcast_ref()));
+        button.update_property(&[gtk4::accessible::Property::Label(BACK)]);
+        (Rc::new(Self { words, button, missing: Cell::new(None), working: Cell::new(false) }), parts::custom(line, height))
+    }
+
+    fn say(&self, text: &str) {
+        if let Some(sub) = self.words.first_child().and_then(|name| name.next_sibling()).and_downcast::<gtk4::Label>() {
+            sub.set_text(text);
+        }
+    }
+
+    fn count(&self) -> (u32, u32) {
+        self.missing.get().unwrap_or((0, 0))
+    }
+}
+
+fn top_bar(state: &TopBar, height: i32, after: &After) -> gtk4::Widget {
     let (first, shown, _) = radio(SHOWN, "", 0, height);
     let (second, hidden, under) = radio(HIDDEN, EDGE, 0, height);
     shown.set_group(Some(&hidden));
-    let group = parts::settings("Top bar", vec![first, second]);
+    let (back, third) = Back::new(height);
+    let group = parts::settings("Top bar", vec![first, second, third]);
+    let rows: Vec<_> = group.last_child().and_downcast::<gtk4::ListBox>().map(|l| (0..3).filter_map(|i| l.row_at_index(i)).collect()).unwrap_or_default();
     let note = parts::paragraph("", "pg-sub");
     group.append(&note);
-    let busy = Rc::new(std::cell::Cell::new(false));
+    let busy = Rc::new(Cell::new(false));
     let update = {
         let (state, shown, hidden, under, note, busy) = (state.clone(), shown.clone(), hidden.clone(), under.clone(), note.clone(), busy.clone());
+        let (group, back) = (group.downgrade(), back.clone());
         Rc::new(move || {
             if busy.get() { return; }
-            let Some(now) = (state.now)() else { return };
+            let Some(group) = group.upgrade() else { return };
+            let (none, all) = back.count();
+            // A bar that was deleted leaves its last word behind.
+            let now = (state.now)().filter(|_| none == 0 || none < all);
+            for (row, there) in rows.iter().zip([now.is_some(), now.is_some(), none > 0]) { row.set_visible(there); }
+            group.set_visible(now.is_some() || none > 0);
+            if none > 0 && !back.working.get() { back.say(no_bar((none, all))); }
+            let Some(now) = now else { note.set_visible(false); return };
             // Setting a button runs its handler; nothing is being asked for here.
             busy.set(true);
             shown.set_active(now == Bar::Shown);
@@ -310,6 +368,69 @@ fn top_bar(state: &TopBar, height: i32, after: &After) -> Option<gtk4::Widget> {
     };
     update();
     after.borrow_mut().push(update.clone());
+    // The desktop is asked beside the page: it can be slow to answer.
+    let look: Rc<dyn Fn()> = {
+        let (state, update, back) = (state.clone(), update.clone(), back.clone());
+        Rc::new(move || {
+            let (missing, update, back) = (state.missing.clone(), update.clone(), back.clone());
+            glib::spawn_future_local(async move {
+                let found = gio::spawn_blocking(move || missing()).await.unwrap_or(None);
+                if back.working.get() { return; }
+                if found != back.missing.replace(found) { clear_said(&back.words); }
+                update();
+            });
+        })
+    };
+    look();
+    // A bar is deleted on the desktop, beside this window: look again when the person comes back to it.
+    group.connect_map({
+        let look = look.clone();
+        move |group| {
+            look();
+            let Some(window) = group.root().and_downcast::<gtk4::Window>() else { return };
+            let look = look.clone();
+            let watch = Rc::new(Cell::new(Some(window.connect_is_active_notify(move |w| if w.is_active() { look() }))));
+            let gone = Rc::new(Cell::new(None));
+            gone.set(Some(group.connect_unmap({
+                let gone = gone.clone();
+                move |group| {
+                    if let Some(id) = watch.take() { window.disconnect(id); }
+                    if let Some(id) = gone.take() { group.disconnect(id); }
+                }
+            })));
+        }
+    });
+    back.button.connect_clicked({
+        let (state, update, back, shown, hidden) = (state.clone(), update.clone(), back.clone(), shown.clone(), hidden.clone());
+        move |button| {
+            if back.working.replace(true) { return; }
+            clear_said(&back.words);
+            button.set_sensitive(false);
+            glib::timeout_add_local_once(Duration::from_millis(800), {
+                let back = back.clone();
+                move || if back.working.get() { back.say(BACK_NOW); }
+            });
+            let (state, update, back, shown, hidden) = (state.clone(), update.clone(), back.clone(), shown.clone(), hidden.clone());
+            glib::spawn_future_local(async move {
+                let (run, missing) = (state.back.clone(), state.missing.clone());
+                let (ok, found) = gio::spawn_blocking(move || (run(), missing())).await.unwrap_or((false, None));
+                back.working.set(false);
+                back.button.set_sensitive(true);
+                if ok {
+                    back.missing.set(found);
+                    nizho_shell_common::announce(&back.button, "The top bar is back.");
+                } else {
+                    let (what, next) = ("Couldn\u{2019}t bring it back.", "Sign out and in, then try again.");
+                    back.missing.set(found.or(back.missing.get()));
+                    back.words.append(&problem_saying(what, next));
+                    nizho_shell_common::announce(&back.button, &format!("{what} {next}"));
+                }
+                update();
+                // The row with the button goes, so the keyboard moves to what is left.
+                if !ok { back.button.grab_focus(); } else if hidden.is_active() { hidden.grab_focus(); } else { shown.grab_focus(); }
+            });
+        }
+    });
     for (button, hide) in [(&shown, false), (&hidden, true)] {
         let (state, busy, update, note, shown, hidden) = (state.clone(), busy.clone(), update.clone(), note.clone(), shown.clone(), hidden.clone());
         button.connect_toggled(move |button| {
@@ -342,7 +463,7 @@ fn top_bar(state: &TopBar, height: i32, after: &After) -> Option<gtk4::Widget> {
             group.connect_destroy(move |_| { monitor.cancel(); });
         }
     }
-    Some(group.upcast())
+    group.upcast()
 }
 
 /// What is under a row's words since the last try goes away.
@@ -534,7 +655,7 @@ pub fn page(state: Desktop) -> Paged {
         let height = if wide { 56 } else { 38 };
         let after = After::default();
         let programs = group("Programs", &state.programs, &failed, height, &after);
-        let bar = state.top_bar.as_ref().and_then(|b| top_bar(b, height, &after));
+        let bar = state.top_bar.as_ref().map(|b| top_bar(b, height, &after));
         let crest = crest(&state, &failed, height, &after);
         let helpers = group("Window helpers", &state.helpers, &failed, height, &after);
         let mut panel = side(&state.change_key, if wide { 250 } else { 186 }, wide);
@@ -652,7 +773,7 @@ mod tests {
         let top = {
             let (read, log) = (bar.clone(), asked.clone());
             // no bar takes the choice up: the set fails and what is in use stays
-            TopBar { now: Arc::new(move || Some(*read.lock().unwrap())), set: Arc::new(move |hide, _| { log.lock().unwrap().push(hide); false }), opens_crest: Arc::new(|| true), dots: Arc::new(|| true), watch: None }
+            TopBar { now: Arc::new(move || Some(*read.lock().unwrap())), set: Arc::new(move |hide, _| { log.lock().unwrap().push(hide); false }), opens_crest: Arc::new(|| true), dots: Arc::new(|| true), watch: None, missing: Arc::new(|| Some((0, 1))), back: Arc::new(|| panic!("nothing is missing")) }
         };
         let rest = {
             let (read, write) = (always.clone(), always.clone());
@@ -686,6 +807,61 @@ mod tests {
 
     #[test]
     #[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+    fn a_deleted_bar_can_be_brought_back() {
+        libadwaita::init().expect("GTK display for the page test");
+        let missing = Arc::new(std::sync::Mutex::new(Some((0u32, 1u32))));
+        let works = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let (read, write, can, count) = (missing.clone(), missing.clone(), works.clone(), asked.clone());
+        let top = TopBar {
+            // what a bar said last stays there after it was deleted
+            now: Arc::new(|| Some(Bar::Shown)), set: Arc::new(|_, _| true), opens_crest: Arc::new(|| false), dots: Arc::new(|| false), watch: None,
+            missing: Arc::new(move || *read.lock().unwrap()),
+            back: Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(100));
+                let ok = can.load(Ordering::SeqCst);
+                if ok { *write.lock().unwrap() = Some((0, 1)); }
+                ok
+            }),
+        };
+        let paged = page(Desktop { top_bar: Some(top), rest: None, programs: vec![], crest: None, copied: None, projects: None, helpers: vec![], change_key: Rc::new(|| {}) });
+        let window = gtk4::Window::builder().default_width(960).default_height(700).child(paged.widget()).build();
+        window.present();
+        settle();
+        let words = || { let mut w = Vec::new(); shown(window.upcast_ref(), &mut w); w.iter().map(|w| w.replace('\u{a0}', " ")).collect::<Vec<_>>() };
+        let has = |what: &str| words().iter().any(|w| w == what);
+        assert!(has(SHOWN) && !has(BACK), "{:?}", words());
+
+        *missing.lock().unwrap() = Some((1, 1));
+        paged.widget().set_visible(false);
+        paged.widget().set_visible(true);
+        settle();
+        assert!(has("Top bar") && has(BACK) && has("This screen has no top bar.") && !has(SHOWN), "{:?}", words());
+
+        fn find(widget: &gtk4::Widget) -> Option<gtk4::Button> {
+            if let Some(b) = widget.downcast_ref::<gtk4::Button>().filter(|b| b.is_mapped() && b.widget_name().ends_with("bar-back")) { return Some(b.clone()); }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                if let Some(b) = find(&c) { return Some(b); }
+                child = c.next_sibling();
+            }
+            None
+        }
+        let button = find(window.upcast_ref()).expect("the button");
+        for _ in 0..3 { button.emit_clicked(); }
+        settle();
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "one call however often it is pressed");
+        assert!(has("Couldn\u{2019}t bring it back. Sign out and in, then try again."), "{:?}", words());
+        works.store(true, Ordering::SeqCst);
+        button.emit_clicked();
+        settle();
+        assert!(!has(BACK) && has(SHOWN), "{:?}", words());
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
     fn a_crest_choice_that_could_not_be_written_is_said() {
         libadwaita::init().expect("GTK display for the page test");
         let rest = Rest { always: Arc::new(|| false), set: Arc::new(|_| false) };
@@ -709,7 +885,7 @@ mod tests {
     #[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
     fn a_setting_made_in_plasma_is_shown_and_neither_choice_is_marked() {
         libadwaita::init().expect("GTK display for the page test");
-        let top = TopBar { now: Arc::new(|| Some(Bar::AutoHide)), set: Arc::new(|_, _| panic!("nothing may be asked for")), opens_crest: Arc::new(|| false), dots: Arc::new(|| false), watch: None };
+        let top = TopBar { now: Arc::new(|| Some(Bar::AutoHide)), set: Arc::new(|_, _| panic!("nothing may be asked for")), opens_crest: Arc::new(|| false), dots: Arc::new(|| false), watch: None, missing: Arc::new(|| Some((0, 1))), back: Arc::new(|| panic!("nothing is missing")) };
         let paged = page(Desktop { top_bar: Some(top), rest: None, programs: vec![], crest: None, copied: None, projects: None, helpers: vec![], change_key: Rc::new(|| {}) });
         let window = gtk4::Window::builder().default_width(960).default_height(700).child(paged.widget()).build();
         window.present();

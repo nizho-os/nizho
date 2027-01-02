@@ -40,6 +40,8 @@ pub fn desktop(refuse: bool) -> Desktop {
         opens_crest: Arc::new(|| true),
         dots: Arc::new(|| true),
         watch: None,
+        missing: Arc::new(|| Some((0, 1))),
+        back: Arc::new(|| true),
     });
     let always = Arc::new(AtomicBool::new(chosen));
     let read = always.clone();
