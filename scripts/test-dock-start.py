@@ -10,6 +10,7 @@ run the real script (with a stand-in dock and settings tool) to see what it leav
 """
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -179,6 +180,96 @@ class DockStart(unittest.TestCase):
         self.assertIn("org.nizho.settings", self.launchers(conf))
         self.assertIn("minIconSize=64", look.read_text(), "the file that was whole stays the person's own")
         self.assertNotIn("backgroundColor2D", "".join(l for l in self.writes.read_text().splitlines() if "/KDE/" in l))
+
+    # ---- one look, one dock (once)
+    GLASS = ("[General]\npanelStyle=0\nminimumIconSize=64\nmaximumIconSize=128\nspacingFactor=1.2\ntooltipFontSize=24\nfloatingMargin=30\n"
+             "showTooltip=false\nzoomingAnimationSpeed=4\nbackgroundColor2D=#ff00ff\nborderColor=#ff0000\nactiveIndicatorColor2D=#00ff00\n"
+             "inactiveIndicatorColor2D=#00ff00\n\n[TaskManager]\ncurrentDesktopTasksOnly=false\n")
+
+    @staticmethod
+    def keys(conf):
+        return dict(l.split("=", 1) for l in conf.read_text().split("\n[Task")[0].splitlines() if "=" in l)
+
+    def test_another_style_with_odd_sizes_and_colours_goes_back_to_flat_2d(self):
+        conf = self.account("org.kde.kate;org.gimp.GIMP")
+        look = conf.with_name("appearance.conf")
+        look.write_text(self.GLASS)
+        self.start()
+        got, want = self.keys(look), self.keys(SCRIPT.parent / "appearance.conf")
+        self.assertEqual({k: got.get(k) for k in want if k != "firstRunWindowCountIndicator"}, {k: v for k, v in want.items() if k != "firstRunWindowCountIndicator"})
+        self.assertFalse({"floatingMargin", "showTooltip", "zoomingAnimationSpeed"} & set(got))
+        self.assertIn("[TaskManager]\ncurrentDesktopTasksOnly=false\n", look.read_text(), "which windows it shows stays the person's choice")
+        self.assertEqual(self.launchers(conf), ["org.kde.kate", "org.gimp.GIMP"])
+
+    def test_the_colours_are_those_of_the_look(self):
+        for look, style, dot, bg, mark in (("light", "nizho", "", "#99f6f7f9", "#3c4148"), ("dark", "nizho", "", "#a61c2027", "#e6e8eb"),
+                                           ("light", "dot", "", "#edf6f6f4", "#C2410C"), ("dark", "dot", "green", "#eb101010", "#4DB491")):
+            shutil.rmtree(self.home, ignore_errors=True)
+            conf = self.account().with_name("appearance.conf")
+            conf.write_text(self.GLASS)
+            (self.home / ".config/nizho").mkdir()
+            for name, value in (("nizho-look", look), ("nizho-style", style), ("nizho/dot-accent", dot)):
+                (self.home / ".config" / name).write_text(value + "\n")
+            self.start()
+            got = self.keys(conf)
+            self.assertEqual((got["backgroundColor2D"], got["activeIndicatorColor2D"], got["inactiveIndicatorColor2D"]), (bg, mark, mark))
+
+    def test_the_colours_are_the_ones_of_the_look_script(self):
+        def lines(f):
+            return re.findall(r"dock_bg='#\w+' dock_border='#\w+' dock_dot=\S+", f.read_text())
+        ours, theirs = lines(SCRIPT), lines(SCRIPT.parents[2] / "system/nizho-apply-look")
+        self.assertEqual(len(theirs), 4)
+        self.assertEqual(ours, theirs)
+
+    def test_a_dock_at_the_top_with_more_icons_goes_back_to_the_bottom(self):
+        conf = self.account("org.kde.kate")
+        conf.write_text(re.sub(r"(showClock|showVersionChecker|showWifiManager|showApplicationMenu|showPager)=false", r"\1=true", conf.read_text())
+                        .replace("position=1", "position=0").replace("visibility=3", "visibility=0").replace("screen=0", "screen=1").replace("showTrash=true", "showTrash=false"))
+        self.start()
+        self.assertEqual(conf.read_text(), re.sub(r'launchers=.*', 'launchers="org.kde.kate"', DEFAULT))
+
+    def test_left_right_hiding_and_our_sizes_are_kept(self):
+        for place in ("2", "3"):
+            for small, big in (("36", "60"), ("60", "100"), ("48", "80")):
+                shutil.rmtree(self.home, ignore_errors=True)
+                conf = self.account()
+                conf.write_text(conf.read_text().replace("position=1", f"position={place}").replace("visibility=3", "visibility=1"))
+                look = conf.with_name("appearance.conf")
+                look.write_text(f"[General]\nminimumIconSize={small}\nmaximumIconSize={big}\n")
+                self.start()
+                self.assertEqual([self.keys(conf)[k] for k in ("position", "visibility", "autoHide")], [place, "1", "true"])
+                self.assertEqual([self.keys(look)[k] for k in ("minimumIconSize", "maximumIconSize")], [small, big])
+
+    def test_an_old_auto_hide_is_kept(self):
+        conf = self.account()
+        conf.write_text(conf.read_text().replace("visibility=3\n", "").replace("autoHide=false", "autoHide=true"))
+        self.start()
+        self.assertEqual(self.keys(conf)["visibility"], "1")
+
+    def test_more_docks_become_one_with_all_their_apps(self):
+        conf = self.account("org.kde.dolphin;org.mozilla.firefox")
+        more = conf.with_name("panel_2.conf")
+        more.write_text(DEFAULT.replace("position=1", "position=0").replace("org.kde.dolphin;", "org.kde.kate;"))
+        self.start()
+        names = self.launchers(conf)
+        self.assertEqual(names[:3], ["org.kde.dolphin", "org.mozilla.firefox", "org.kde.kate"])
+        self.assertEqual(len(names), len(set(names)))
+        self.assertFalse(more.exists())
+        self.assertTrue((conf.parent / "old/panel_2.conf").exists(), "kept, where the dock does not look")
+
+    def test_a_second_dock_that_was_the_only_one_left_is_the_dock(self):
+        conf = self.account("org.kde.kate")
+        conf.rename(conf.with_name("panel_2.conf"))
+        self.start()
+        self.assertEqual(self.launchers(conf), ["org.kde.kate"])
+
+    def test_it_happens_once(self):
+        conf = self.account()
+        self.start()
+        look = conf.with_name("appearance.conf")
+        look.write_text(look.read_text().replace("minimumIconSize=48", "minimumIconSize=50"))
+        self.start()
+        self.assertIn("minimumIconSize=50", look.read_text())
 
     def test_a_new_account_is_seeded_with_the_current_names(self):
         self.start()

@@ -1,9 +1,55 @@
 #!/bin/sh
 # Start the Nizho Dock. An account made before the dock changed has no dock
 # settings, and Crystal Dock would then open its first-run window, so copy the
-# Nizho settings in first. Settings an account already has are never replaced.
+# Nizho settings in first. The pins an account has are never replaced.
+
+# settings FILE KEY=VALUE... -KEY...: writes these lines into the file's [General] group, or takes them out. Nothing
+# else in the file changes, and a file that already has them stays as it is.
+settings() {
+    file=$1; shift
+    printf '%s\n' "$@" | awk '
+        function rest(    i) { for (i = 1; i <= n; i++) if (!(key[i] in done)) { print key[i] "=" value[key[i]]; done[key[i]] = 1 } }
+        NR == FNR { i = index($0, "="); if (i) { key[++n] = substr($0, 1, i - 1); value[key[n]] = substr($0, i + 1) } else out[substr($0, 2)] = 1; next }
+        /^\[/ { if (here) rest(); here = ($0 == "[General]"); if (here) seen = 1 }
+        here && (i = index($0, "=")) {
+            k = substr($0, 1, i - 1)
+            if (k in out) next
+            if (k in value) { if (!(k in done)) print k "=" value[k]; done[k] = 1; next }
+        }
+        { print }
+        END { if (!seen) print "[General]"; if (here || !seen) rest() }' - "$file" > "$file.new" && ! cmp -s "$file" "$file.new" && mv "$file.new" "$file"
+    rm -f "$file.new"
+}
+setting() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+
+# The colours of Flat 2D in the look of this account, as nizho-apply-look writes them.
+colours() {
+    if [ "$(cat "$HOME/.config/nizho/dot-accent" 2>/dev/null)" = green ]; then
+        DOT_MARK_DARK='#4DB491' DOT_MARK_LIGHT='#1F7A5C'
+    else
+        DOT_MARK_DARK='#F05A24' DOT_MARK_LIGHT='#C2410C'
+    fi
+    look=$(cat "$HOME/.config/nizho-look" 2>/dev/null)
+    if [ "$(cat "$HOME/.config/nizho-style" 2>/dev/null)" = dot ]; then
+        if [ "$look" = light ]; then
+            dock_bg='#edf6f6f4' dock_border='#24000000' dock_dot=$DOT_MARK_LIGHT
+        else
+            dock_bg='#eb101010' dock_border='#24ffffff' dock_dot=$DOT_MARK_DARK
+        fi
+    elif [ "$look" = light ]; then
+        dock_bg='#99f6f7f9' dock_border='#33000000' dock_dot='#3c4148'
+    else
+        dock_bg='#a61c2027' dock_border='#33ffffff' dock_dot='#e6e8eb'
+    fi
+    settings "$1" "backgroundColor2D=$dock_bg" "borderColor=$dock_border" "activeIndicatorColor2D=$dock_dot" "inactiveIndicatorColor2D=$dock_dot"
+}
+
 for d in KDE generic; do
     D=$HOME/.config/crystal-dock/$d
+    # There is one dock now. An account that took the first one away and kept a second has that one.
+    [ -s "$D/panel_1.conf" ] || for f in "$D"/panel_*.conf; do
+        [ -s "$f" ] && mv "$f" "$D/panel_1.conf" && break
+    done
     # A power cut can leave a file empty: that is no choice of the person's either.
     [ -s "$D/panel_1.conf" ] && [ -s "$D/appearance.conf" ] && continue
     mkdir -p "$D"
@@ -13,16 +59,10 @@ for d in KDE generic; do
         [ "$f" = appearance.conf ] && seeded="${seeded:-} $d"
     done
 done
-# The copied settings are the dark ones; match an account that chose Light.
-if [ -n "${seeded:-}" ] && [ "$(cat "$HOME/.config/nizho-look" 2>/dev/null)" = light ]; then
-    for d in $seeded; do
-        f=$HOME/.config/crystal-dock/$d/appearance.conf
-        kwriteconfig6 --file "$f" --group General --key backgroundColor2D '#99f6f7f9'
-        kwriteconfig6 --file "$f" --group General --key borderColor '#33000000'
-        kwriteconfig6 --file "$f" --group General --key activeIndicatorColor2D '#3c4148'
-        kwriteconfig6 --file "$f" --group General --key inactiveIndicatorColor2D '#3c4148'
-    done
-fi
+# The copied settings are the dark ones; match the look of the account.
+for d in ${seeded:-}; do
+    colours "$HOME/.config/crystal-dock/$d/appearance.conf"
+done
 # A desktop switched from ArkaOS keeps its own dock, whose pins are ArkaOS's apps (org.arka.dashboard);
 # Nizho has the same apps under org.nizho, so those pins are renamed too (the ArkaOS dock settings were
 # saved before Plasma started and go back when the user returns to ArkaOS).
@@ -50,20 +90,47 @@ for d in KDE generic; do
         { print }' "$f" > "$f.new" && ! cmp -s "$f" "$f.new" && mv "$f.new" "$f"
     rm -f "$f.new"
 done
-# Crystal Dock's own application menu (a KDE-logo button) used to be on; the Nizho
-# launcher in the top bar replaces it. Turn it off once on accounts that still have it;
-# a user who turns it back on afterwards keeps it.
-MARK=$HOME/.config/crystal-dock/.menu-off
+# The dock had many more settings: other styles, any size and colour, the top of the screen, more docks, and icons for
+# Wi-Fi, volume and the clock that the top bar has too. An account that used them goes back, once, to the dock as it is
+# designed: Flat 2D, one dock at the bottom. Its apps stay, and so do left, right, hiding, and the sizes that Settings has.
+MARK=$HOME/.config/crystal-dock/.one-look
 if [ ! -f "$MARK" ]; then
     for d in KDE generic; do
-        f=$HOME/.config/crystal-dock/$d/panel_1.conf
-        [ -f "$f" ] && kwriteconfig6 --file "$f" --group General --key showApplicationMenu false
+        D=$HOME/.config/crystal-dock/$d
+        p=$D/panel_1.conf a=$D/appearance.conf
+        if [ ! -f "$p" ] || [ ! -f "$a" ]; then continue; fi
+        size='minimumIconSize=48 maximumIconSize=80'
+        case $(setting "$a" minimumIconSize)/$(setting "$a" maximumIconSize) in
+            36/60) size='minimumIconSize=36 maximumIconSize=60' ;;
+            60/100) size='minimumIconSize=60 maximumIconSize=100' ;;
+        esac
+        # shellcheck disable=SC2086 # two settings
+        settings "$a" panelStyle=2 $size spacingFactor=0.5 tooltipFontSize=11 bouncingLauncherIcon=false \
+            -floatingMargin -showTooltip -zoomingAnimationSpeed
+        colours "$a"
+
+        place=1 hide=3 auto=false
+        case $(setting "$p" position) in 2) place=2 ;; 3) place=3 ;; esac
+        case $(setting "$p" visibility)/$(setting "$p" autoHide) in 1/* | /true) hide=1 auto=true ;; esac
+        # The apps of the other docks come after its own.
+        pins=$(setting "$p" launchers | tr -d '"')
+        for f in "$D"/panel_*.conf; do
+            if [ "$f" = "$p" ] || [ ! -f "$f" ]; then continue; fi
+            pins="$pins;$(setting "$f" launchers | tr -d '"')"
+            mkdir -p "$D/old" && mv "$f" "$D/old/"
+        done
+        pins=$(printf '%s\n' "$pins" | tr ';' '\n' | awk 'NF && !seen[$0]++' | paste -sd ';' -)
+        # Without the line at all, the dock has its own first apps, and a new line would leave it empty.
+        [ -z "$pins" ] || settings "$p" "launchers=\"$pins\""
+        settings "$p" "position=$place" "visibility=$hide" "autoHide=$auto" screen=0 \
+            showTaskManager=true showTrash=true showApplicationMenu=false showPager=false showWifiManager=false \
+            showVolumeControl=false showBatteryIndicator=false showKeyboardLayout=false showVersionChecker=false showClock=false
     done
     mkdir -p "$HOME/.config/crystal-dock" && : > "$MARK"
 fi
 # The dock used to show the windows of every desktop on all of them, so a click on desktop 2
 # jumped to the app's window on desktop 1. An account that never chose gets the new default;
-# a choice made in the dock's Task Manager Settings is kept.
+# a choice made earlier, when the dock had a setting for it, is kept.
 for d in KDE generic; do
     f=$HOME/.config/crystal-dock/$d/appearance.conf
     [ -f "$f" ] || continue
