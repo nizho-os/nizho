@@ -173,6 +173,22 @@ class PolicyTests(unittest.TestCase):
                 self.assertAlmostEqual(dpi, want_dpi, delta=1.0)
                 self.assertEqual(ds.scale_for_dpi(dpi), want_scale)
 
+    def test_built_in_panels_get_a_desktop_about_1920_wide(self):
+        for label, (w, h), (wcm, hcm), want in [
+                ("14 inch 2880x1800", (2880, 1800), (30, 19), 1.5),
+                ("16 inch 2880x1800", (2880, 1800), (34, 22), 1.5),
+                ("14 inch 2560x1600", (2560, 1600), (30, 19), 1.25),
+                ("16 inch 2560x1600", (2560, 1600), (34, 22), 1.25),
+                ("13.3 inch 2560x1600", (2560, 1600), (29, 18), 1.5),
+                ("13.5 inch 2256x1504", (2256, 1504), (29, 19), 1.25),
+                ("15.6 inch 3840x2160", (3840, 2160), (34, 19), 2.0),
+                ("13.3 inch 3840x2400", (3840, 2400), (29, 18), 2.0),
+                ("turned 1600x2560", (1600, 2560), (22, 34), 1.25)]:
+            with self.subTest(label):
+                dpi = ds.dpi_from(w, h, wcm, hcm)
+                self.assertEqual(ds.panel_scale(w, h, dpi), want)
+                self.assertTrue(1500 <= max(w, h) / want <= ds.PANEL_MAX_WIDTH)
+
     def test_the_named_sizes_match_their_nominal_diagonals(self):
         # The cm values above are what those panels report; check they are the screens named.
         for label, _, (wcm, hcm), _, _ in POLICY_CASES:
@@ -213,16 +229,16 @@ class RunTests(unittest.TestCase):
     def test_laptop_panel_is_set_once_and_recorded(self):
         self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800)
         self.assertEqual(self.m.run(), 0)
-        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.75"])
+        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.5"])
         record = self.m.state()["outputs"]["eDP-1:BOE:0a1b"]
-        self.assertEqual((record["action"], record["scale"], record["dpi"]), ("set", 1.75, 243))
+        self.assertEqual((record["action"], record["scale"], record["dpi"]), ("set", 1.5, 243))
 
     def test_second_run_changes_nothing(self):
         self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800)
         self.m.run()
-        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.75"])
+        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.5"])
         before = self.m.state()
-        self.m.set_scale("eDP-1", 1.75)
+        self.m.set_scale("eDP-1", 1.5)
         self.m.run()
         self.assertEqual(self.m.set_calls(), [])
         self.assertEqual(self.m.state(), before)
@@ -238,7 +254,61 @@ class RunTests(unittest.TestCase):
         self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800, scale=1.2)
         self.m.run()
         self.assertEqual(self.m.set_calls(), [])
-        self.assertEqual(self.m.state()["outputs"]["eDP-1:BOE:0a1b"], {"action": "kept", "scale": 1.2})
+        self.assertEqual(self.m.state()["outputs"]["eDP-1:BOE:0a1b"],
+                         {"action": "kept", "scale": 1.2, "dpi": 243, "rule": 2})
+
+    PANEL = "eDP-1:BOE:0a1b"
+
+    def old_record(self, **record):
+        path = self.m.home / ".config" / "nizho" / "display-scale.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"outputs": {self.PANEL: record}}))
+
+    def test_kwins_first_choice_on_a_sharp_laptop_panel_is_replaced_once(self):
+        self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800, scale=1.95)
+        self.m.run()
+        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.5"])
+        self.m.set_scale("eDP-1", 1.95)   # the user wants it larger again
+        self.m.run()
+        self.assertEqual(self.m.set_calls(), [])
+
+    def test_a_panel_zoomed_by_the_older_rule_is_set_once(self):
+        for label, old in [("set", dict(action="set", scale=1.75, dpi=243)), ("kept", dict(action="kept", scale=1.95))]:
+            with self.subTest(label):
+                self.m = Machine(tempfile.mkdtemp(dir=self._tmp.name))
+                self.old_record(**old)
+                self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800, scale=old["scale"])
+                self.m.run()
+                self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.5"])
+                self.m.set_scale("eDP-1", old["scale"])
+                self.m.run()
+                self.assertEqual(self.m.set_calls(), [])
+
+    def test_a_scale_picked_after_the_older_rule_stays(self):
+        for old, now in [(dict(action="set", scale=1.75, dpi=243), 2.0), (dict(action="set", scale=1.75, dpi=243), 1.0),
+                         (dict(action="kept", scale=1.25), 1.25), (dict(action="kept", scale=1.95), 1.75)]:
+            with self.subTest((old, now)):
+                self.m = Machine(tempfile.mkdtemp(dir=self._tmp.name))
+                self.old_record(**old)
+                self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800, scale=now)
+                self.m.run()
+                self.assertEqual(self.m.set_calls(), [])
+                self.assertEqual(self.m.state()["outputs"][self.PANEL], old)
+
+    def test_a_damaged_old_record_is_left_alone(self):
+        for old in (dict(action="set"), dict(action="set", scale="big"), dict(scale=None)):
+            with self.subTest(old):
+                self.m = Machine(tempfile.mkdtemp(dir=self._tmp.name))
+                self.old_record(**old)
+                self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800, scale=1.95)
+                self.assertEqual(self.m.run(), 0)
+                self.assertEqual(self.m.set_calls(), [])
+
+    def test_an_older_record_of_a_1080p_panel_or_a_monitor_stays(self):
+        self.old_record(action="set", scale=1.0, was=1.25)
+        self.m.screen("eDP-1", edid("BOE", 0x0A1B, 34, 19), 1920, 1080, scale=1.0)
+        self.m.run()
+        self.assertEqual(self.m.set_calls(), [])
 
     def test_1080p_laptop_zoomed_by_kwin_goes_back_to_100_once(self):
         # A 15.6 inch 1920x1080 panel (about 141 dots per inch) that KWin opened at 125%.
@@ -277,7 +347,7 @@ class RunTests(unittest.TestCase):
         self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800)
         self.m.screen("DP-2", edid("DEL", 0xA0F5, 60, 34), 2560, 1440, card="card1")
         self.m.run()
-        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.75"])
+        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.5"])
         outputs = self.m.state()["outputs"]
         self.assertEqual(outputs["DP-2:DEL:a0f5"]["action"], "kept")
         self.assertEqual(outputs["DP-2:DEL:a0f5"]["scale"], 1.0)
@@ -313,7 +383,7 @@ class RunTests(unittest.TestCase):
         # libkscreen writes "enabled" only when the output can be turned off.
         self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800, enabled=None)
         self.m.run()
-        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.75"])
+        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.5"])
 
     def test_a_failed_set_is_not_recorded_and_is_tried_next_login(self):
         self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800)
@@ -323,7 +393,7 @@ class RunTests(unittest.TestCase):
         self.assertIn("could not be set", self.m.stderr)
         del self.m.extra_env["FAKE_SET_EXIT"]
         self.m.run()
-        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.75"])
+        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.5"])
 
     def test_kscreen_doctor_failing_or_missing_ends_quietly(self):
         self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800)
@@ -342,7 +412,7 @@ class RunTests(unittest.TestCase):
         path.write_text("{not json")
         self.m.screen("eDP-1", edid("BOE", 0x0A1B, 30, 19), 2880, 1800)
         self.assertEqual(self.m.run(), 0)
-        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.75"])
+        self.assertEqual(self.m.set_calls(), ["output.eDP-1.scale.1.5"])
         self.assertIn("eDP-1:BOE:0a1b", self.m.state()["outputs"])
 
     def test_an_x11_session_is_left_alone(self):

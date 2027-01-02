@@ -48,7 +48,8 @@ has the budgets, the measuring script and what to record with each result.
 - External monitors and multiple screens.
 - HiDPI scaling on real panels. The first boot looked too small and the scale was not recorded.
   The image now has a login step, `system/nizho-display-scale`, that sets a scale once for each new
-  screen from its EDID size when KWin left it at 100%. It is tested only with made-up EDIDs and a
+  screen from its EDID size when KWin left it at 100%, and on a built-in laptop panel also replaces
+  KWin's own first choice. It is tested only with made-up EDIDs and a
   stand-in `kscreen-doctor` (`scripts/test-display-scale.py`). It has not run on a real display or
   a booted Nizho image.
 - Touchpad gestures beyond basic pointing.

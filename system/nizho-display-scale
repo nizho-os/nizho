@@ -6,16 +6,19 @@ connected screen is (from its EDID in /sys/class/drm) and how many pixels it sho
 `kscreen-doctor -j`), works out the dots per inch, and sets a scale from the table below with
 `kscreen-doctor output.NAME.scale.X`.
 
-A built-in 1080p or 1200p laptop panel is the exception: it stays at 100% whatever its size, and
-if KWin already zoomed it (Plasma 6 gives such a panel about 125% on its own), that is put back
-to 100% once.
+A built-in laptop panel has a rule of its own. Nizho's interface is drawn for a desktop about 1920
+wide, so the panel gets the smallest step of 25% that leaves at most PANEL_MAX_WIDTH, and one step
+more while things would be too small to read: 2880x1800 at 14 inches gets 150%. A 1080p or 1200p
+panel stays at 100%.
 
-KWin in Plasma 6 picks a scale of its own for a screen it has not seen before. Apart from that
-laptop panel case, this script only acts on a screen that is still at 100%. It acts once per screen. Each screen it has looked at is written to
-~/.config/nizho/display-scale.json under its output name and EDID maker and product. A screen in
-that file is never touched again, so a scale the user picks later in Display settings stays. A
-screen that already has a scale other than 100% is left alone and recorded. A screen whose EDID is
-missing, damaged or gives a size that cannot be right is left alone.
+KWin in Plasma 6 picks a scale of its own for a screen it has not seen before, 195% for that
+2880x1800 panel. On a built-in panel that first choice is replaced once; any other scale is somebody's
+own and stays. Other screens are only touched while they are still at 100%. The script acts once per
+screen. Each screen it has looked at is written to ~/.config/nizho/display-scale.json under its
+output name and EDID maker and product, and is not touched again, so a scale the user picks later in
+Display settings stays. One exception: a built-in panel that an older version of this script zoomed by
+the table below, or left at KWin's first choice, is set by the new rule once if its scale is still that.
+A screen whose EDID is missing, damaged or gives a size that cannot be right is left alone.
 
 It runs at login from /etc/xdg/autostart. It never blocks login: every command has a time limit,
 the whole run has one too, and any failure ends in one line in the journal.
@@ -46,6 +49,15 @@ TOP_SCALE = 2.0
 PANEL_FULL_SIZE_LINES = 1200
 # The range of scales KWin picks by itself for such a panel; only those are put back to 100%.
 KWIN_PANEL_GUESS = (1.15, 1.45)
+# For a panel with more lines: the widest desktop it may get, and the dots per inch at 100% above
+# which text is too small to read (a 14 inch 1080p laptop has 157, a 13.3 inch one 166).
+PANEL_MAX_WIDTH = 2050
+PANEL_MAX_DPI = 175
+# KWin 6.8 aims at this many dots per inch on a laptop (outputconfigurationstore.cpp, chooseScale).
+KWIN_PANEL_DPI = 125
+KWIN_GUESS_SLACK = 0.1   # its millimetres and the EDID's centimetres differ a little
+# Written into each record; records without it come from the version that had no rule for panels.
+RULE = 2
 # kscreen-doctor's type number for a built-in screen, and connector names that are always built in.
 PANEL_TYPE = 7
 PANEL_NAMES = ("eDP", "LVDS", "DSI")
@@ -75,6 +87,19 @@ def scale_for_dpi(dpi):
         if dpi <= limit:
             return scale
     return TOP_SCALE
+
+
+def panel_scale(width_px, height_px, dpi):
+    """The scale for a built-in panel with more than PANEL_FULL_SIZE_LINES lines."""
+    steps = [1 + n / 4 for n in range(9)]
+    for scale in steps:
+        if max(width_px, height_px) / scale <= PANEL_MAX_WIDTH and dpi / scale <= PANEL_MAX_DPI:
+            return scale
+    return steps[-1]
+
+
+def is_kwin_guess(scale, dpi):
+    return scale > 1.01 and abs(scale - min(dpi / KWIN_PANEL_DPI, 3.0)) <= KWIN_GUESS_SLACK
 
 
 def parse_edid(blob):
@@ -192,6 +217,14 @@ def save_state(path, state):
     os.replace(tmp, path)
 
 
+def from_older_rule(record, current):
+    """Whether an older version of this script looked at the screen and its scale is still the same."""
+    try:
+        return "rule" not in record and abs(float(record["scale"]) - current) <= 0.01
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def decide(output, drm_dir, seen):
     """What to do with one output: (key, record, scale to apply or None). Raises Skip to do nothing.
 
@@ -200,10 +233,21 @@ def decide(output, drm_dir, seen):
     name = output["name"]
     maker, product, width_cm, height_cm = parse_edid(read_edid(drm_dir, name))
     key = "%s:%s:%s" % (name, maker, product)
-    if key in seen:
-        raise Skip("already handled")
     current = float(output.get("scale") or 1.0)
     width_px, height_px = mode_size(output)
+    panel = is_builtin(output) and min(width_px, height_px) > PANEL_FULL_SIZE_LINES
+    old = seen.get(key)
+    if old is not None and not (panel and from_older_rule(old, current)):
+        raise Skip("already handled")
+    if panel:
+        dpi = dpi_from(width_px, height_px, width_cm, height_cm)
+        untouched = abs(current - 1.0) <= 0.01 or is_kwin_guess(current, dpi)
+        if old is not None and old.get("action") != "set" and not untouched:
+            raise Skip("already handled")
+        scale = panel_scale(width_px, height_px, dpi)
+        if (untouched or old is not None) and abs(scale - current) > 0.01:
+            return key, {"dpi": round(dpi), "scale": scale, "action": "set", "was": current}, scale
+        return key, {"dpi": round(dpi), "scale": current, "action": "kept"}, None
     if is_builtin(output) and 0 < min(width_px, height_px) <= PANEL_FULL_SIZE_LINES:
         # A 1080p or 1200p laptop panel shows Nizho at 100%, the size its interface is drawn for.
         # KWin gives such a panel 125% on its own (it aims at about 125 dots per inch), which
@@ -265,7 +309,7 @@ def main():
             notes.append("%s set to %d%% (%d dots per inch)" % (name, round(scale * 100), record["dpi"]))
         else:
             notes.append("%s kept at %d%%" % (name, round(record["scale"] * 100)))
-        state["outputs"][key] = record
+        state["outputs"][key] = dict(record, rule=RULE)
         changed = True
     if changed:
         save_state(path, state)
