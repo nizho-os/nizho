@@ -281,6 +281,7 @@ fn build_ui(app: &adw::Application) {
     // The Battery page is listed only when UPower reports a laptop battery.
     // Listed from sysfs so the window opens at once even when UPower is not running.
     let battery = battery::sysfs_has_battery(std::path::Path::new("/sys/class/power_supply"));
+    if !battery { parts::leave_out("Battery"); }
     let pages: std::rc::Rc<Vec<&'static Page>> = std::rc::Rc::new(
         PAGES.iter().filter(|p| p.name != "Battery" || battery).collect());
     let items: Vec<_> = pages.iter().map(|p| Item { name: p.name, icon: p.icon, line: p.group_start }).collect();

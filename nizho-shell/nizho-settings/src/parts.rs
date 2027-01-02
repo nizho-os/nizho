@@ -620,6 +620,19 @@ pub fn entry(icon_name: &str, name: &str, sub: Option<&str>, end: Option<&gtk4::
     Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None, run: None, fold: None }
 }
 
+/// The page this computer does not have: Battery, without one.
+static LEFT_OUT: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+
+/// Called before the pages are made: no link leads there.
+pub fn leave_out(page: &'static str) {
+    let _ = LEFT_OUT.set(page);
+}
+
+/// Whether a link to this address (address.rs) opens a page.
+pub fn leads_somewhere(to: &str) -> bool {
+    LEFT_OUT.get().is_none_or(|page| to.split('/').next() != Some(page))
+}
+
 /// A line that opens another page of Settings (`to`, see address.rs), with what that page
 /// would say first at its end. `sub` is the caller's own label, so that it can be kept current.
 pub fn link(icon_name: Option<&str>, name: &str, sub: Option<&gtk4::Label>, value: &str, to: &str) -> Fact {
@@ -1061,7 +1074,7 @@ pub fn links(title: &str, rows: Vec<(gtk4::Box, String, String)>) -> gtk4::Box {
     let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::None).build();
     list.add_css_class("pg-go");
     list.update_property(&[Property::Label(title)]);
-    for (line, to, spoken) in rows {
+    for (line, to, spoken) in rows.into_iter().filter(|(_, to, _)| leads_somewhere(to)) {
         let row = gtk4::ListBoxRow::builder().selectable(false).child(&line).build();
         row.set_action_name(Some("app.show-page"));
         row.set_action_target_value(Some(&to.to_variant()));
@@ -1276,6 +1289,13 @@ mod tests {
         item.end = Some("Saved".into());
         item.mark = Some(("lock-simple", "has a password"));
         assert_eq!(item.spoken(), "Banyan-5G, Connected, strong signal, Saved, has a password");
+    }
+
+    #[test]
+    fn no_link_leads_to_a_page_that_is_not_there() {
+        // a name of its own: the others of this program have a battery
+        leave_out("Nowhere");
+        assert!(!leads_somewhere("Nowhere") && !leads_somewhere("Nowhere/part") && leads_somewhere("Battery"));
     }
 
     /// Join before there is a password, and the form while it connects.

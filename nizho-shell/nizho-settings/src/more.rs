@@ -17,7 +17,7 @@ fn values(title: &str, list: &[(&str, String)]) -> gtk4::Box {
 }
 
 fn related(list: &[(&str, &str, &str)]) -> gtk4::Box {
-    parts::section("Related", list.iter().map(|(icon, name, page)| {
+    parts::section("Related", list.iter().filter(|(_, _, page)| parts::leads_somewhere(page)).map(|(icon, name, page)| {
         let shown = match *page {
             "Privacy/permissions" => "App permissions",
             "Privacy/firewall" => "Firewall",
