@@ -358,7 +358,7 @@ impl Priority {
 
     /// The battery saver switch (the manual flag). It can only be turned on while the laptop runs on battery,
     /// and plugging in clears it. The saver can also be on by itself on low battery; `Active` tells whether
-    /// it is on right now. Setting it answers when the saver is really on or off, or with an error.
+    /// it is on right now, and turning this off then keeps it off until the charger was connected. Setting it answers when the saver is really on or off, or with an error.
     #[zbus(property)]
     async fn battery_saver(&self) -> bool {
         self.manual.load(Ordering::Relaxed)
@@ -372,7 +372,8 @@ impl Priority {
     }
 
     /// What there is to say besides on and off: "", "other-profile" (off, because another power profile was
-    /// chosen) or "no-profile" (the power saver profile could not be turned on).
+    /// chosen), "switched-off" (off by hand on low battery, until the charger was connected) or "no-profile" (the
+    /// power saver profile could not be turned on).
     #[zbus(property)]
     async fn battery_saver_note(&self) -> String {
         self.note.lock().unwrap().to_string()
@@ -640,6 +641,7 @@ struct Daemon {
     last_manual: bool,
     last_active: bool,
     last_note: &'static str,
+    last_refused: Option<f64>,
     /// When to look whether the lost hold has to be taken again.
     look_at: Option<tokio::time::Instant>,
     recorded: std::collections::BTreeSet<String>,
@@ -775,6 +777,12 @@ impl Daemon {
         self.manual.store(manual, Ordering::Relaxed);
         *self.note.lock().unwrap() = note;
         let _ = battery::save_manual(&self.manual_path, manual);
+        let refused = self.saver.refused();
+        if std::mem::replace(&mut self.last_refused, refused) != refused {
+            if let Err(e) = battery::save_refused(&battery::refused_path(), refused) {
+                tracing::warn!("could not note that the battery saver was switched off: {e}");
+            }
+        }
         let iface = self.iface.get().await;
         if std::mem::replace(&mut self.last_note, note) != note {
             let _ = iface.battery_saver_note_changed(self.iface.signal_emitter()).await;
@@ -891,7 +899,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     battery::sweep(&backend, &capped_path).await;
     clear_stale(&app_slice, monotonic_micros());
 
-    let saver = Saver::new(manual.load(Ordering::Relaxed));
+    let refused = battery::load_refused(&battery::refused_path());
+    let saver = Saver::new(manual.load(Ordering::Relaxed), refused);
     let idle = idle::Idle::new(idle_on.load(Ordering::Relaxed), idle_minutes.load(Ordering::Relaxed));
     let (idle_wanted, wanted) = tokio::sync::watch::channel(None);
     let (idle_tx, mut idle_rx) = mpsc::unbounded_channel();
@@ -912,6 +921,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         last_manual: false,
         last_active: false,
         last_note: "",
+        last_refused: refused,
         look_at: None,
         recorded: Default::default(),
         idle,

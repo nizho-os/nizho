@@ -2,7 +2,7 @@ use super::*;
 use std::sync::Mutex;
 
 fn saver(units: &[&str]) -> Saver {
-    let mut s = Saver::new(false);
+    let mut s = Saver::new(false, None);
     s.set_units(units.iter().map(|u| u.to_string()).collect());
     s
 }
@@ -85,14 +85,78 @@ fn a_manual_flag_left_from_before_a_restart_is_cleared_when_the_charger_is_seen(
 }
 
 #[test]
-fn manual_off_while_low_on_battery_stays_on() {
+fn switched_off_on_low_battery_it_stays_off_until_the_charger_was_connected() {
+    // On by itself, or by hand from before.
+    for by_hand in [false, true] {
+        let mut s = saver(&[A]);
+        s.set_manual(by_hand);
+        s.set_power(true, 20.0);
+        steps(&mut s, true);
+        assert!(s.set_manual(false));
+        assert_eq!(steps(&mut s, true), vec![Action::Release, Action::Uncap(A.into())]);
+        assert!(!s.is_on());
+        assert_eq!(s.note(), Note::SwitchedOff);
+        // Less battery, a gauge that wavers, a second click: still off, and nothing is said again.
+        for percent in [19.0, 12.0, 13.0, 5.0] {
+            s.set_power(true, percent);
+            s.set_manual(false);
+            s.retry_hold();
+            assert!(steps(&mut s, true).is_empty(), "{percent}");
+        }
+        s.set_power(false, 5.0);
+        assert!(steps(&mut s, true).is_empty());
+        assert_eq!((s.note(), s.refused()), (Note::Nothing, None));
+        s.set_power(true, 9.0);
+        assert_eq!(steps(&mut s, true), vec![Action::Hold, Action::Notify, Action::Cap(A.into())]);
+    }
+}
+
+#[test]
+fn switched_off_on_low_battery_the_switch_turns_it_on_again() {
     let mut s = saver(&[A]);
-    s.set_manual(true);
     s.set_power(true, 10.0);
     steps(&mut s, true);
     s.set_manual(false);
+    steps(&mut s, true);
+    assert!(s.set_manual(true));
+    assert_eq!(steps(&mut s, true), vec![Action::Hold, Action::Notify, Action::Cap(A.into())]);
+    assert_eq!((s.note(), s.refused()), (Note::Nothing, None));
+}
+
+#[test]
+fn switched_off_above_twenty_percent_it_still_turns_on_by_itself() {
+    let mut s = saver(&[A]);
+    s.set_power(true, 50.0);
+    s.set_manual(true);
+    steps(&mut s, true);
+    s.set_manual(false);
+    steps(&mut s, true);
+    assert_eq!((s.note(), s.refused()), (Note::Nothing, None));
+    s.set_power(true, 20.0);
+    assert_eq!(steps(&mut s, true), vec![Action::Hold, Action::Notify, Action::Cap(A.into())]);
+}
+
+#[test]
+fn switched_off_survives_a_restart_and_a_charge_that_nobody_saw_ends_it() {
+    let path = std::env::temp_dir().join(format!("nizho-saver-off-{}", std::process::id())).join("off");
+    assert_eq!(load_refused(&path), None);
+    save_refused(&path, Some(12.0)).unwrap();
+    let mut s = Saver::new(false, load_refused(&path));
+    s.set_power(true, 12.0);
     assert!(steps(&mut s, true).is_empty());
-    assert!(s.is_on());
+    assert_eq!(s.note(), Note::SwitchedOff);
+    // Charged while the laptop was off, and low again.
+    let mut s = Saver::new(false, load_refused(&path));
+    s.set_power(true, 18.0);
+    assert_eq!(steps(&mut s, true), vec![Action::Hold, Action::Notify]);
+    save_refused(&path, None).unwrap();
+    save_refused(&path, None).unwrap();
+    assert_eq!(load_refused(&path), None);
+    for bad in ["", "on", "NaN", "-3", "88"] {
+        std::fs::write(&path, bad).unwrap();
+        assert_eq!(load_refused(&path), None, "{bad}");
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]

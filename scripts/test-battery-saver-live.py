@@ -442,6 +442,26 @@ def by_itself_at_twenty(b):
     assert b.notices == 1
 
 
+def by_itself_and_switched_off(b):
+    b.percent(18)
+    reached(b, {**ON, "manual": False})
+    assert b.saver(False) == ""
+    reached(b, OFF)
+    assert note(b) == "switched-off"
+    b.percent(12)
+    time.sleep(1)
+    reached(b, OFF)
+    # It is not forgotten when the service starts anew.
+    b.stop(b.priority)
+    b.start_priority(PRIORITY)
+    reached(b, OFF)
+    b.say(OnBattery=False)
+    reached(b, {"active": False, "holds": 0})
+    assert note(b) == ""
+    b.say(OnBattery=True)
+    reached(b, {**ON, "manual": False})
+
+
 def by_itself_and_the_kernel_is_late(b):
     b.percent(20)
     time.sleep(3.5)
@@ -639,7 +659,7 @@ def two_sessions(b):
 two_sessions.how = {"platform": 500}
 
 CASES = {f.__name__: f for f in (
-    the_window, slow_window, the_window_when_tuned_refuses, the_window_after_a_restart_of_the_service, refused_on_the_charger, by_itself_at_twenty,
+    the_window, slow_window, the_window_when_tuned_refuses, the_window_after_a_restart_of_the_service, refused_on_the_charger, by_itself_at_twenty, by_itself_and_switched_off,
     by_itself_and_the_kernel_is_late, by_itself_and_another_profile_is_chosen, save_power_was_on_already, the_profiles_of_the_quick_settings,
     a_key_of_the_laptop_chooses, a_key_while_tuned_is_slow, plugged_in_during_the_change, the_service_is_killed, signed_out_with_the_saver_on,
     the_battery_ran_empty, tuned_ppd_starts_anew, no_tuned_at_all, the_limits_are_refused, two_sessions)}

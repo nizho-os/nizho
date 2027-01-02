@@ -3,7 +3,9 @@
 //! The saver is on when the laptop runs on battery at 20% or less, or when the manual flag is set
 //! (`org.nizho.Priority.BatterySaver`). The manual flag can only be set on battery, is cleared when the
 //! charger is plugged in, and is kept in `$XDG_RUNTIME_DIR/nizho-priority/battery-saver`, so it survives a
-//! restart of the service but not a reboot. While on it
+//! restart of the service but not a reboot. Switched off by hand at 20% or less, it stays off until the charger was
+//! connected: `~/.local/state/nizho/battery-saver-off` keeps that, with the battery's percentage, so that a charge while
+//! the laptop was off counts too. While on it
 //! * holds the `power-saver` profile with the power profile service (tuned-ppd) and lets go of it when it
 //!   turns off;
 //! * limits every background app unit (same unit rules and deny list as the focus marking) to 50% of one
@@ -76,6 +78,8 @@ pub enum Note {
     OtherProfile,
     /// The power saver profile could not be turned on.
     NoProfile,
+    /// Off by hand on low battery, until the charger was connected.
+    SwitchedOff,
 }
 
 impl Note {
@@ -84,6 +88,7 @@ impl Note {
             Note::Nothing => "",
             Note::OtherProfile => "other-profile",
             Note::NoProfile => "no-profile",
+            Note::SwitchedOff => "switched-off",
         }
     }
 }
@@ -93,6 +98,8 @@ pub struct Saver {
     on_battery: bool,
     percent: f64,
     manual: bool,
+    /// Switched off by hand on low battery, and the lowest percentage since.
+    refused: Option<f64>,
     on: bool,
     holding: bool,
     /// The profile has to be asked for (again).
@@ -109,8 +116,9 @@ pub struct Saver {
 }
 
 impl Saver {
-    pub fn new(manual: bool) -> Self {
-        Saver { manual, ..Default::default() }
+    pub fn new(manual: bool, refused: Option<f64>) -> Self {
+        let note = if refused.is_some() { Note::SwitchedOff } else { Note::Nothing };
+        Saver { manual, refused, note, ..Default::default() }
     }
 
     /// Power source changed. On the charger the manual flag is cleared.
@@ -118,10 +126,16 @@ impl Saver {
         self.power_known = true;
         self.on_battery = on_battery;
         self.percent = percent;
-        if !on_battery {
-            self.manual = false;
+        // More charge than before: the charger was connected while nobody looked. A gauge may waver by a point or two.
+        let charged = self.refused.is_some_and(|low| percent > low + 2.0);
+        if !on_battery || charged {
+            self.refused = None;
             self.note = Note::Nothing;
         }
+        if !on_battery {
+            self.manual = false;
+        }
+        self.refused = self.refused.map(|low| low.min(percent));
     }
 
     /// Whether the manual flag may be turned on: only on battery (or when there is no power information).
@@ -134,8 +148,13 @@ impl Saver {
         if manual && !self.manual_allowed() {
             return false;
         }
+        if !manual && self.is_on() && self.low() {
+            self.refused = Some(self.percent);
+            self.note = Note::SwitchedOff;
+        }
         self.manual = manual;
         if manual {
+            self.refused = None;
             self.note = Note::Nothing;
             if self.overridden {
                 // Another profile had ended it: this is a new turn-on.
@@ -148,6 +167,11 @@ impl Saver {
 
     pub fn manual(&self) -> bool {
         self.manual
+    }
+
+    /// Off by hand until the charger was connected, and the lowest percentage since.
+    pub fn refused(&self) -> Option<f64> {
+        self.refused
     }
 
     /// Whether the profile is held, as far as is known.
@@ -210,7 +234,11 @@ impl Saver {
     }
 
     fn wanted(&self) -> bool {
-        self.manual || (self.on_battery && self.percent <= THRESHOLD_PERCENT)
+        self.manual || (self.low() && self.refused.is_none())
+    }
+
+    fn low(&self) -> bool {
+        self.on_battery && self.percent <= THRESHOLD_PERCENT
     }
 
     /// What has to change after one or more events. A `Hold` comes alone: call it again when that was tried,
@@ -470,6 +498,20 @@ pub fn save_manual(path: &Path, on: bool) -> std::io::Result<()> {
     }
 }
 
+pub fn load_refused(path: &Path) -> Option<f64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok().filter(|p| (0.0..=THRESHOLD_PERCENT).contains(p))
+}
+
+pub fn save_refused(path: &Path, refused: Option<f64>) -> std::io::Result<()> {
+    match refused {
+        Some(percent) => {
+            path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+            std::fs::write(path, format!("{percent}\n"))
+        }
+        None => std::fs::remove_file(path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+    }
+}
+
 fn runtime_dir() -> std::path::PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
@@ -491,6 +533,10 @@ pub fn capped_path() -> std::path::PathBuf {
 
 pub fn before_path() -> std::path::PathBuf {
     crate::screen::base("XDG_STATE_HOME", ".local/state").join("nizho/profile-before-saver")
+}
+
+pub fn refused_path() -> std::path::PathBuf {
+    crate::screen::base("XDG_STATE_HOME", ".local/state").join("nizho/battery-saver-off")
 }
 
 /// Units recorded as limited by an earlier run.

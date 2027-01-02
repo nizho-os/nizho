@@ -14,6 +14,7 @@ const ON_BATTERY: &str = "Slows apps in the background and uses the power saver 
 const ON_AC: &str = "Turns off when you plug in.";
 const AUTOMATIC: &str = "On because the battery is at 20% or less.";
 const OTHER_PROFILE: &str = "Off because another power profile was chosen.";
+const SWITCHED_OFF: &str = "Off until you plug in once, then it turns on by itself at 20% again.";
 const NO_PROFILE: &str = "Couldn't turn this on. The power saver profile did not start.";
 const ONLY_APPS: &str = "Slows apps in the background. The power saver profile did not start.";
 
@@ -37,6 +38,7 @@ pub fn view(on_battery: bool, active: bool, manual: bool, note: &str) -> SaverVi
         (true, _) if !manual => AUTOMATIC,
         (false, "no-profile") => NO_PROFILE,
         (false, "other-profile") => OTHER_PROFILE,
+        (false, "switched-off") => SWITCHED_OFF,
         _ => ON_BATTERY,
     };
     SaverView { active, sensitive: true, subtitle }
@@ -55,7 +57,7 @@ mod tests {
     #[test]
     fn on_ac_is_off_and_locked() {
         for (a, m) in [(false, false), (true, true), (true, false), (false, true)] {
-            for note in ["", "other-profile", "no-profile"] {
+            for note in ["", "other-profile", "no-profile", "switched-off"] {
                 let v = view(false, a, m, note);
                 assert!(!v.active && !v.sensitive, "active={a} manual={m}");
                 assert_eq!(v.subtitle, "Turns off when you plug in.");
@@ -90,6 +92,7 @@ mod tests {
 
     #[test]
     fn says_why_it_is_not_on_or_not_fully() {
+        assert_eq!(view(true, false, false, "switched-off").subtitle, "Off until you plug in once, then it turns on by itself at 20% again.");
         assert_eq!(view(true, false, false, "other-profile").subtitle, "Off because another power profile was chosen.");
         assert_eq!(view(true, false, false, "no-profile").subtitle, "Couldn't turn this on. The power saver profile did not start.");
         assert_eq!(view(true, true, false, "no-profile").subtitle, "Slows apps in the background. The power saver profile did not start.");
