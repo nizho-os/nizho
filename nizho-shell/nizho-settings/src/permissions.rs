@@ -10,6 +10,7 @@ use nizho_perms::flatpak;
 use nizho_perms::permissions::{is_granted, PERMS};
 use nizho_perms::reach;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -27,6 +28,10 @@ pub trait Backend: Send + Sync {
     fn list(&self) -> Result<Vec<App>, String>;
     fn read(&self, id: &str, name: &str) -> App;
     fn change(&self, id: &str, flag: Option<&str>) -> Result<(), String>;
+    /// The person's own choices for an app as they are kept; None when there are none or they cannot be read.
+    fn kept(&self, id: &str) -> Option<String>;
+    /// Puts those back whole.
+    fn put_back(&self, id: &str, kept: &str) -> Result<(), String>;
 }
 
 pub struct Flatpak;
@@ -48,7 +53,30 @@ impl Backend for Flatpak {
     fn change(&self, id: &str, flag: Option<&str>) -> Result<(), String> {
         flatpak::change(id, flag)
     }
+    fn kept(&self, id: &str) -> Option<String> {
+        std::fs::read_to_string(own_choices(id)).ok().filter(|text| has_entries(text))
+    }
+    fn put_back(&self, id: &str, kept: &str) -> Result<(), String> {
+        let (file, new) = (own_choices(id), own_choices(&format!(".{id}.new")));
+        file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&new, kept)).and_then(|()| std::fs::rename(&new, &file))
+            .map_err(|e| e.to_string())
+    }
 }
+
+/// Where `flatpak override --user` keeps an app's settings.
+fn own_choices(id: &str) -> std::path::PathBuf {
+    let flatpak = std::env::var_os("FLATPAK_USER_DIR").map_or_else(|| glib::user_data_dir().join("flatpak"), Into::into);
+    flatpak.join("overrides").join(id)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Flag(&'static str),
+    Reset,
+    Undo,
+}
+
+const UNDO: &str = "Undo reset";
 
 /// An override file with a setting in it, not just section names.
 pub fn has_entries(keyfile: &str) -> bool {
@@ -77,6 +105,8 @@ struct Known {
     open: Option<String>,
     busy: bool,
     said: Option<String>,
+    /// What "Reset to defaults" took away, by app, until its switches are changed again.
+    before: HashMap<String, String>,
 }
 
 struct Inner {
@@ -136,25 +166,44 @@ impl Permissions {
         parts::focus_named(self.inner.root.upcast_ref(), if id.is_some() { "k:back" } else { "k:app:0" });
     }
 
-    fn change(&self, app: &App, flag: Option<&'static str>) {
+    fn change(&self, app: &App, what: Change) {
         if std::mem::replace(&mut self.inner.known.borrow_mut().busy, true) {
             return;
         }
         self.render();
         let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
         let (id, name) = (app.id.clone(), app.name.clone());
+        let before = inner.known.borrow().before.get(&id).cloned();
         glib::spawn_future_local(async move {
-            let result = gtk4::gio::spawn_blocking(move || (backend.change(&id, flag), backend.read(&id, &name))).await;
+            let result = gtk4::gio::spawn_blocking(move || {
+                let (applied, before) = match what {
+                    Change::Flag(flag) => (backend.change(&id, Some(flag)), None),
+                    Change::Reset => {
+                        let kept = backend.kept(&id);
+                        (backend.change(&id, None), kept)
+                    }
+                    Change::Undo => (before.as_ref().map_or(Err("nothing kept".into()), |kept| backend.put_back(&id, kept)), before),
+                };
+                (applied, before, backend.read(&id, &name))
+            }).await;
             {
                 let mut known = inner.known.borrow_mut();
                 known.busy = false;
                 match result {
-                    Ok((applied, app)) => {
-                        known.said = Some(match (applied, &app.permissions) {
-                            (_, None) => "Could not check what changed. Open this page again to retry.".into(),
-                            (Ok(()), _) => "Saved. Restart the app to apply it.".into(),
-                            (Err(_), _) => "Change failed. The switches show what Flatpak reports now.".into(),
+                    Ok((applied, before, app)) => {
+                        known.said = Some(match (&applied, &app.permissions, what) {
+                            (_, None, _) => "Could not check what changed. Open this page again to retry.".into(),
+                            (Ok(()), _, Change::Flag(_)) => "Saved. Restart the app to apply it.".into(),
+                            (Ok(()), _, Change::Reset) => "Your choices for this app are gone. Restart the app to apply it.".into(),
+                            (Ok(()), _, Change::Undo) => "Your choices are back. Restart the app to apply them.".into(),
+                            (Err(_), _, _) => "Change failed. The switches show what Flatpak reports now.".into(),
                         });
+                        // Kept while there is something to undo: after a reset, and after an undo that failed.
+                        match before.filter(|_| (what == Change::Reset) == applied.is_ok()) {
+                            Some(before) => known.before.insert(app.id.clone(), before),
+                            None if applied.is_ok() => known.before.remove(&app.id),
+                            None => None,
+                        };
                         if let Some(Ok(apps)) = &mut known.apps {
                             if let Some(slot) = apps.iter_mut().find(|a| a.id == app.id) {
                                 *slot = app;
@@ -182,7 +231,7 @@ impl Permissions {
                 root.append(&parts::paragraph("No apps from App Library yet.", "t-text"));
             }
             Some(Ok(apps)) => match known.open.as_ref().and_then(|id| apps.iter().find(|a| &a.id == id)) {
-                Some(app) => self.one(app, known.busy, known.said.as_deref()),
+                Some(app) => self.one(app, known.busy, known.said.as_deref(), known.before.contains_key(&app.id)),
                 None => self.all(apps),
             },
         }
@@ -232,7 +281,7 @@ impl Permissions {
         self.inner.root.append(&parts::paragraph("What each app is allowed to use, not what it has done.", "t-small"));
     }
 
-    fn one(&self, app: &App, busy: bool, said: Option<&str>) {
+    fn one(&self, app: &App, busy: bool, said: Option<&str>, undo: bool) {
         let root = &self.inner.root;
         let back = parts::button("All apps", Button::Quiet, Some("caret-left"));
         back.set_widget_name("k:back");
@@ -260,7 +309,7 @@ impl Permissions {
             let (weak, app) = (Rc::downgrade(&self.inner), app.clone());
             switch.connect_active_notify(move |s| {
                 if let Some(inner) = weak.upgrade() {
-                    Permissions { inner }.change(&app, Some(if s.is_active() { perm.allow } else { perm.deny }));
+                    Permissions { inner }.change(&app, Change::Flag(if s.is_active() { perm.allow } else { perm.deny }));
                 }
             });
             parts::control(perm.label, Some(perm.desc), &switch)
@@ -268,14 +317,15 @@ impl Permissions {
         root.append(&parts::section(&app.name, facts));
         // Two apps can give themselves the same name; the identifier tells them apart.
         root.append(&parts::paragraph(&app.id, "t-small"));
-        let reset = parts::button("Reset to defaults", Button::Quiet, None);
+        // One button in one place: after a reset it takes the reset back.
+        let reset = parts::button(if undo { UNDO } else { "Reset to defaults" }, Button::Quiet, None);
         reset.set_widget_name("k:reset");
         reset.set_halign(Align::Start);
         reset.set_sensitive(!busy);
         let (weak, app) = (Rc::downgrade(&self.inner), app.clone());
         reset.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
-                Permissions { inner }.change(&app, None);
+                Permissions { inner }.change(&app, if undo { Change::Undo } else { Change::Reset });
             }
         });
         root.append(&reset);
@@ -296,6 +346,81 @@ mod tests {
         // Denied, or in another section, is not a grant.
         assert_eq!(summary(Some("[Context]\nshared=!network;\n[Session Bus Policy]\nfilesystems=home")),
                    "Nothing this page has a name for");
+    }
+
+    #[test]
+    fn choices_are_put_back_as_they_were() {
+        let dir = std::env::temp_dir().join(format!("nizho-perms-undo-{}", std::process::id()));
+        std::env::set_var("FLATPAK_USER_DIR", &dir);
+        assert_eq!(Flatpak.kept("org.example.Pad"), None);
+        let kept = "[Context]\nshared=!network;\n\n[Environment]\nA=1\n";
+        Flatpak.put_back("org.example.Pad", kept).unwrap();
+        assert_eq!(Flatpak.kept("org.example.Pad").as_deref(), Some(kept));
+        assert_eq!(std::fs::read_dir(dir.join("overrides")).unwrap().count(), 1, "nothing is left beside it");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_reset_can_be_undone() {
+        use std::sync::Mutex;
+        libadwaita::init().expect("a display");
+        /// The person's choices for the one app there is, and whether a write works.
+        struct Fake(Mutex<(Option<String>, bool)>);
+        impl Backend for Fake {
+            fn list(&self) -> Result<Vec<App>, String> { Ok(vec![self.read("org.example.Pad", "Pad")]) }
+            fn read(&self, id: &str, name: &str) -> App {
+                let own = self.0.lock().unwrap().0.clone();
+                App { id: id.into(), name: name.into(), permissions: Some(own.clone().unwrap_or("[Context]\nshared=network;\n".into())), changed: Some(own.is_some()) }
+            }
+            fn change(&self, _: &str, flag: Option<&str>) -> Result<(), String> {
+                self.0.lock().unwrap().0 = flag.map(|f| format!("[Context]\nx={f};\n"));
+                Ok(())
+            }
+            fn kept(&self, _: &str) -> Option<String> { self.0.lock().unwrap().0.clone() }
+            fn put_back(&self, _: &str, kept: &str) -> Result<(), String> {
+                let mut now = self.0.lock().unwrap();
+                if now.1 { return Err("no".into()); }
+                now.0 = Some(kept.into());
+                Ok(())
+            }
+        }
+        let mine = Some("[Context]\nshared=!network;\n".to_string());
+        let fake = Arc::new(Fake(Mutex::new((mine.clone(), false))));
+        let page = Permissions::new(fake.clone());
+        let window = gtk4::Window::builder().default_width(700).default_height(700).child(page.widget()).build();
+        window.present();
+        let settle = || for _ in 0..100 { glib::MainContext::default().iteration(false); std::thread::sleep(std::time::Duration::from_millis(2)); };
+        settle();
+        page.open(Some("org.example.Pad"));
+        settle();
+        let button = || {
+            let mut child = page.widget().first_child();
+            while let Some(c) = child {
+                if c.widget_name() == "k:reset" { return c.downcast::<gtk4::Button>().unwrap(); }
+                child = c.next_sibling();
+            }
+            panic!("no button")
+        };
+        let words = |b: &gtk4::Button| b.child().and_then(|l| l.last_child()).and_downcast::<gtk4::Label>().map(|l| l.text().to_string());
+        assert_eq!(words(&button()).as_deref(), Some("Reset to defaults"));
+        button().emit_clicked();
+        settle();
+        assert_eq!(fake.0.lock().unwrap().0, None);
+        assert_eq!(words(&button()).as_deref(), Some(UNDO));
+        // still offered after a look at the list, and after an undo that failed
+        page.open(None);
+        page.open(Some("org.example.Pad"));
+        fake.0.lock().unwrap().1 = true;
+        button().emit_clicked();
+        settle();
+        assert_eq!(words(&button()).as_deref(), Some(UNDO));
+        fake.0.lock().unwrap().1 = false;
+        button().emit_clicked();
+        settle();
+        assert_eq!(fake.0.lock().unwrap().0, mine, "every choice is back");
+        assert_eq!(words(&button()).as_deref(), Some("Reset to defaults"));
+        window.destroy();
     }
 
     #[test]

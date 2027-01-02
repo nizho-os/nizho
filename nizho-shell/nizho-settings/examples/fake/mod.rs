@@ -332,6 +332,12 @@ impl AppsBackend for Apps {
     fn change(&self, _: &str, _: Option<&str>) -> Result<(), String> {
         Err("preview".into())
     }
+    fn kept(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn put_back(&self, _: &str, _: &str) -> Result<(), String> {
+        Err("preview".into())
+    }
 }
 
 pub struct Health {
