@@ -52,7 +52,7 @@ MODULES = {
 }
 # D-Bus names of others, as the code writes them.
 FOREIGN_BUS = {
-    "org.fcitx.Fcitx5", "org.fcitx.Fcitx.Controller1", "org.freedesktop.DBus.Properties", "org.freedesktop.DBus.Properties.Set",
+    "org.fcitx.Fcitx5", "org.fcitx.Fcitx.Controller1", "org.freedesktop.DBus", "org.freedesktop.DBus.Properties", "org.freedesktop.DBus.Properties.Set",
     "org.freedesktop.NetworkManager", "org.freedesktop.NetworkManager.Device", "org.freedesktop.NetworkManager.Device.Wired",
     "org.freedesktop.NetworkManager.Device.Wireless", "org.freedesktop.UPower", "org.freedesktop.UPower.Device",
     "org.freedesktop.login1", "org.freedesktop.login1.Manager", "org.kde.KWin", "org.kde.KWin.InputDevice",
