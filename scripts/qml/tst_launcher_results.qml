@@ -171,4 +171,15 @@ TestCase {
         look("two results")
         compare(results.entries[view.currentIndex].display, "Terminal")
     }
+
+    // One letter must not make Enter open a tool that almost nobody needs.
+    function test_a_technical_program_comes_after_the_others_data() { return [{ tag: "found first", fit: 5 }, { tag: "found last", fit: 90 }] }
+    function test_a_technical_program_comes_after_the_others(d) {
+        raw.append({ fit: d.fit, display: "Sieve Editor", description: "", favoriteId: "applications:org.kde.sieveeditor.desktop", url: "", decoration: "" })
+        raw.append({ fit: 50, display: "Screenshot", description: "", favoriteId: "applications:org.kde.spectacle.desktop", url: "", decoration: "" })
+        results.typed = "s"
+        compare(theirs(), ["Screenshot", "Sieve Editor"])
+        results.typed = "sieve editor"
+        compare(results.entries[0].display, "Sieve Editor")
+    }
 }

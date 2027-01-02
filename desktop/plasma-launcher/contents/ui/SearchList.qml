@@ -67,7 +67,9 @@ QtObject {
                 continue
             }
             const plain = Match.words(display).join("")
-            theirs.push({ rank: plain === typedPlain ? 1 : plain.startsWith(typedPlain) ? 2 : 4, key: "app:" + (id || display + "/" + description),
+            // A technical program leads only when its whole name is typed.
+            const usual = HiddenApps.inList(id)
+            theirs.push({ rank: plain === typedPlain ? 1 : !usual ? 5 : plain.startsWith(typedPlain) ? 2 : 4, key: "app:" + (id || display + "/" + description),
                 display, description, decoration: said("decoration") || "", favoriteId, page: null, row })
         }
         // The same rank keeps the order of Plasma's search (sort is stable).
