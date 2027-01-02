@@ -25,3 +25,4 @@ WidgetScene 1.0 WidgetScene.qml
 CaptureSource 1.0 CaptureSource.qml
 Zones 1.0 Zones.qml
 TimerAlert 1.0 TimerAlert.qml
+PressArea 1.0 PressArea.qml

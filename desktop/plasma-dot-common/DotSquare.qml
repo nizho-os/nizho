@@ -5,6 +5,7 @@
 // colour, 4 px outside the square.
 import QtQuick
 import org.kde.kirigami as Kirigami
+import org.nizho.widgets as Widgets
 
 Item {
     id: sq
@@ -80,10 +81,10 @@ Item {
         fg: sq.iconColour
     }
 
-    MouseArea {
+    // Four of these leave hardly any empty part on their tile.
+    Widgets.PressArea {
         anchors.fill: parent
         enabled: sq.available
-        cursorShape: Qt.PointingHandCursor
         onClicked: { sq.forceActiveFocus(); sq.activate() }
     }
 

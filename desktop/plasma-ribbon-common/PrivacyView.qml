@@ -1,6 +1,7 @@
 // Camera, microphone and screen use, small and medium. It states only what the detector reports: with no
 // detector it says "Not available", never that nothing is in use. Clicking opens App permissions.
 import QtQuick
+import org.nizho.widgets as Widgets
 
 Card {
     id: card
@@ -53,9 +54,8 @@ Card {
         }).join(". ")
     }
 
-    MouseArea {
+    Widgets.PressArea {
         width: card.baseW; height: card.baseH
-        cursorShape: Qt.PointingHandCursor
         onClicked: card.manageRequested()
     }
     Label { host: card; x: card.px(16); y: card.px(16); text: card.tr("Privacy") }

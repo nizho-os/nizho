@@ -1,6 +1,7 @@
 // Quick toggles: four switches, as icons (small) or with their names and states (medium). A tile is shown as on
 // only while the system reports it on.
 import QtQuick
+import org.nizho.widgets as Widgets
 
 Card {
     id: card
@@ -70,12 +71,11 @@ Card {
                     width: 100; elide: Text.ElideRight
                     color: tile.s.failed ? card.t.danger : card.t.lo
                     text: tile.s.failed ? card.tr("Could not switch") : tile.s.sub }
-            MouseArea {
+            // The toggles leave little of the card empty.
+            Widgets.PressArea {
                 id: area
                 anchors.fill: parent
-                hoverEnabled: true
                 enabled: tile.s.available
-                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                 onClicked: tile.press()
             }
         }

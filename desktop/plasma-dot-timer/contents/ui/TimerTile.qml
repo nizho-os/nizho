@@ -2,6 +2,7 @@
 // clock); main.qml gives it the real one and the tests a model with a clock they set by hand.
 import QtQuick
 import org.nizho.dot
+import org.nizho.widgets as Widgets
 import "text.js" as Rules
 
 DotTile {
@@ -51,9 +52,8 @@ DotTile {
         }
     }
 
-    MouseArea {
+    Widgets.PressArea {
         anchors.fill: parent
-        cursorShape: Qt.PointingHandCursor
         onClicked: { tile.forceActiveFocus(); clock.press() }
     }
 

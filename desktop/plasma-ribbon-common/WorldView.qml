@@ -1,6 +1,7 @@
 // World clock: one city (small) or up to three (medium). With no city chosen the card is a button that opens
 // the settings.
 import QtQuick
+import org.nizho.widgets as Widgets
 
 Card {
     id: card
@@ -19,10 +20,9 @@ Card {
     Keys.onReturnPressed: if (empty) chooseRequested()
     Keys.onEnterPressed: if (empty) chooseRequested()
 
-    MouseArea {
+    Widgets.PressArea {
         width: card.baseW; height: card.baseH
         enabled: card.empty
-        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: { card.forceActiveFocus(); card.chooseRequested() }
     }
     Blank { host: card; objectName: "choose"; visible: card.empty; icon: "globe-hemisphere-west"
