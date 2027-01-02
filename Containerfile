@@ -73,11 +73,14 @@ RUN cargo build --locked --release --manifest-path /service/Cargo.toml
 # dock runs), nizho-scopes.patch (each app runs apart from the dock) and
 # nizho-windows.patch (a click shows all the windows of an app that has several) and
 # nizho-starting.patch (a starting app's icon dims to half, no bounce) and
-# nizho-screens.patch (the dock stays when a screen changes).
+# nizho-screens.patch (the dock stays when a screen changes) and nizho-menu.patch (a short right-click
+# menu, one style) and nizho-one-dock.patch (the same dock on every screen) and nizho-fit.patch (it
+# never grows past its screen).
 FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS dock-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q rpm-build 'dnf-command(builddep)' 'dnf-command(download)'
 COPY desktop/crystal-dock/nizho-screens.patch desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/nizho-discovery.patch \
-     desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/nizho-starting.patch desktop/crystal-dock/build-rpm.sh \
+     desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/nizho-starting.patch desktop/crystal-dock/nizho-menu.patch \
+     desktop/crystal-dock/nizho-one-dock.patch desktop/crystal-dock/nizho-fit.patch desktop/crystal-dock/build-rpm.sh \
      scripts/retry.sh /build/
 COPY system/build/ /part/
 ARG NIZHO_BREAK=

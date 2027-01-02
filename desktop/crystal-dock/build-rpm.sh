@@ -1,6 +1,5 @@
 #!/bin/sh
-# Rebuild Fedora's crystal-dock package with nizho-look.patch and
-# nizho-per-user.patch, nizho-discovery.patch, nizho-scopes.patch, nizho-windows.patch, nizho-starting.patch and nizho-screens.patch. Runs in the dock-builder stage of the Containerfile, in two steps:
+# Rebuild Fedora's crystal-dock package with our patches, in the order of "patches" below. Runs in the dock-builder stage of the Containerfile, in two steps:
 #   build-rpm.sh fetch          Fedora's source package, its signature, and what is needed to build it. Must succeed.
 #   build-rpm.sh build FOLDER   patch and build it; the RPM lands in FOLDER. When a patch no longer fits, this fails
 #                               and the image takes Fedora's own dock (system/build/nizho-part).
@@ -10,7 +9,7 @@ set -eu
 version=2.16.0
 cd /build
 spec=~/rpmbuild/SPECS/crystal-dock.spec
-patches="nizho-look nizho-per-user nizho-discovery nizho-scopes nizho-windows nizho-starting nizho-screens"
+patches="nizho-look nizho-per-user nizho-discovery nizho-scopes nizho-windows nizho-starting nizho-screens nizho-menu nizho-one-dock nizho-fit"
 
 source_rpm() { dnf --setopt=zchunk=False --setopt=retries=10 download -q --source "$1"; }
 
@@ -53,7 +52,7 @@ build() {
         lines="$lines\\nPatch$n:       $name.patch"
         n=$((n + 1))
     done
-    sed -i -e 's/^Release:\( *\)\([^%]*\)/Release:\1\2.nizho6/' \
+    sed -i -e 's/^Release:\( *\)\([^%]*\)/Release:\1\2.nizho7/' \
            -e "s/^Source0:.*/&$lines/" \
            -e '/^BuildRequires:  cmake(LayerShellQt)/a BuildRequires:  cmake(KF6WindowSystem)' "$spec"
     n=100
