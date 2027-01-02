@@ -315,9 +315,9 @@ vm installed2 "${TPM_ARGS[@]}"
 # The menu stays 5 s and when it appears cannot be seen from here, so press End once a second while
 # the firmware and GRUB start. The first press GRUB reads stops the countdown and selects the last
 # entry, "UEFI Firmware Settings" (this firmware has it); the firmware ignores the key. Windows is
-# the entry above it, directly after the Nizho entries.
+# two above it, directly after the Nizho entries: "Basic graphics" is between them (12_nizho_menu.cfg).
 for _ in $(seq 20); do python3 "$H/qmp.py" "$W/qmp" key end || true; done
-python3 "$H/qmp.py" "$W/qmp" key up || true
+for _ in 1 2; do python3 "$H/qmp.py" "$W/qmp" key up || true; done
 shot grub-menu
 python3 "$H/qmp.py" "$W/qmp" key ret || true
 t=$(marker_wait "$OUT/installed2-serial.log" 120) || fail "Windows did not start through the GRUB entry"
