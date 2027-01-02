@@ -9,6 +9,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 const TILE: (i32, i32) = (176, 99);
+/// The kinds of picture that can be chosen, for the desktop and for the lock screen, which follows it.
+pub const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 const NOTE: &str = "The login screen keeps its own picture.";
 const FAILED: &str = "Couldn't change this.";
 /// As in nizho-lockscreen-patch.py.
@@ -232,7 +234,7 @@ pub fn row(window: &adw::ApplicationWindow, wallpaper: &adw::ActionRow, desktop:
         let dialog = gtk4::FileDialog::builder().title("Choose a picture for the lock screen").build();
         let filter = gtk4::FileFilter::new();
         filter.set_name(Some("Pictures"));
-        for kind in ["image/png", "image/jpeg", "image/webp"] {
+        for kind in PICTURES {
             filter.add_mime_type(kind);
         }
         let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();

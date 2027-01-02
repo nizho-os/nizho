@@ -465,7 +465,6 @@ window, stack, .oobe-root, .oobe-page {{ background-color: {bg}; color: {fg}; }}
 .oobe-fade {{ opacity: 0; transition: opacity 700ms ease-out; }}
 .oobe-fade.in {{ opacity: 1; }}
 .oobe-hint {{ font-size: 15px; color: {faint}; }}
-.oobe-mono {{ font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 12px; color: {faint}; }}
 
 .oobe-brand {{ font-size: 14px; font-weight: 600; color: {fg}; }}
 .oobe-step {{ font-size: 13px; color: {fg}; }}
@@ -795,12 +794,8 @@ fn build_ui(app: &adw::Application) {
     hello_box.append(&hello_row);
     hello_box.append(&hint);
     hello_box.set_vexpand(true);
-    let stack_note = gtk4::Label::new(Some("rust · gtk4 · bootc"));
-    stack_note.add_css_class("oobe-mono");
-    stack_note.set_margin_bottom(32);
     let hello_page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     hello_page.append(&hello_box);
-    hello_page.append(&stack_note);
     root.add_named(&hello_page, Some("hello"));
 
     // ── closing: "hello <name>" ───────────────────────────────────────────

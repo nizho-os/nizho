@@ -1151,10 +1151,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
         dialog.set_title("Choose Wallpaper");
         let filter = gtk4::FileFilter::new();
         filter.set_name(Some("Images"));
-        filter.add_mime_type("image/png");
-        filter.add_mime_type("image/jpeg");
-        filter.add_mime_type("image/webp");
-        filter.add_mime_type("image/gif");
+        for kind in lock_row::PICTURES { filter.add_mime_type(kind); }
         let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
         filters.append(&filter);
         dialog.set_filters(Some(&filters));
@@ -2077,6 +2074,7 @@ fn page_developer() -> gtk4::Widget {
             if row.is_active() && !has_account {
                 // First use: the Hub needs an account before it starts.
                 row.set_active(false);
+                row.set_subtitle("Choose a password for it first, below.");
                 pass_row.set_visible(true);
                 pass_row.grab_focus();
                 return;
