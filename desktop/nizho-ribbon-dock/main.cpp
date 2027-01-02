@@ -7,7 +7,7 @@
 //   --theme dark|light
 //   --probe-file P   write reference points outside and inside the outline to P (JSON) for the click test, and log presses
 //   --reduced-motion   as if animations were off in KDE
-//   --position centre|left   override the config's dock position
+//   --position centre|left   "left" is the corner that the dock no longer offers
 //   --pins a;b;c     launchers (desktop ids) instead of the default list
 //   --fake-tasks state1|state4   a fixed task list (the approved still's states) instead of the real tasks
 //   --fake-count N   how many fake apps (the five icons repeat), default 5
@@ -125,7 +125,7 @@ class Host : public QObject
     Q_PROPERTY(bool trash READ trash CONSTANT)   // the Trash end of the dock (the still comparisons with fake tasks leave it out unless --trash)
     Q_PROPERTY(bool noCover MEMBER m_noCover CONSTANT)   // test builds: a covering window does not hide the dock
     Q_PROPERTY(bool reducedMotion MEMBER m_reduced NOTIFY reducedMotionChanged)   // KDE's animation speed is 0, or --reduced-motion
-    Q_PROPERTY(QString position MEMBER m_position CONSTANT)   // "centre" or "left"
+    Q_PROPERTY(QString position MEMBER m_position CONSTANT)   // "centre"; "left" only with --position
     Q_PROPERTY(QString fakeTasks MEMBER m_fake CONSTANT)
     Q_PROPERTY(int fakeCount MEMBER m_fakeCount CONSTANT)
     Q_PROPERTY(QString iconsDir MEMBER m_iconsDir CONSTANT)
@@ -667,11 +667,9 @@ int main(int argc, char **argv)
     Host host;
     QStringList pinIds;
     bool pinsGiven = false, pinsKept = false;
-    {   // ~/.config/nizho-ribbon-dockrc, [General] Position=Centre|Left (the Settings page writes it)
+    {   // ~/.config/nizho-ribbon-dockrc, [General] (the Settings page writes it too). The dock is always in the middle.
         host.m_autoHide = rcRead(QStringLiteral("AutoHide")) == QLatin1String("true");
         host.m_reduced = Host::readReduced();
-        host.m_position = rcRead(QStringLiteral("Position"), QStringLiteral("Centre")).toLower();
-        if (host.m_position != QLatin1String("left")) host.m_position = QStringLiteral("centre");
     }
     for (int i = 1; i < argc; ++i) {
         const QString a = argv[i];

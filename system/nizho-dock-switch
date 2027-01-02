@@ -1,6 +1,7 @@
 #!/bin/sh
 # nizho-dock-switch ribbon | classic | classic --fallback | status | should-run ribbon|classic
-#                   position ribbon [centre|left] | position classic [bottom|left|right]
+#                   position classic [bottom|left|right] | size classic [small|normal|large]
+#                   hide ribbon|classic [on|off]
 #                   restart [classic] [--wait]
 #
 # Chooses which dock runs: "ribbon" (the Ribbon Dock) or "classic" (Crystal Dock with our patches).
@@ -22,9 +23,11 @@
 # restart, with the last values. Such a wanted restart clears systemd's start count first, so only crashes add up
 # to the limit that brings Classic back.
 #
-# Positions: each dock keeps its own, in its own file, and a switch never touches either: the Ribbon's in
-# ~/.config/nizho-ribbon-dockrc (General/Position: Centre or Left), Classic's in Crystal Dock's panel_1.conf
-# (position: 1 bottom, 2 left, 3 right). Switching back brings that dock's own last choice back.
+# Settings of the docks: each dock keeps its own, in its own file, and a switch never touches them. Switching back brings
+# that dock's own last choices back. Classic: position (1 bottom, 2 left, 3 right) and hiding (visibility 1, and the older
+# autoHide beside it; 3 is the usual, out of the way of a window that covers it) in Crystal Dock's panel_1.conf, the size
+# of the icons in its appearance.conf. The Ribbon stands at the bottom, in the middle; its hiding is General/AutoHide in
+# ~/.config/nizho-ribbon-dockrc. Its corner on the left is gone, and an account that had it gets the middle.
 #
 # Pins: switching to Ribbon copies Crystal Dock's launchers into ~/.config/nizho-ribbon-dockrc, switching
 # to Classic writes the Ribbon's pins back into panel_1.conf. Only ids that resolve to an installed
@@ -208,6 +211,7 @@ should_run() {
     case ${1:-} in
         ribbon)
             [ "$(current)" = ribbon ] && ! fell_back || return 1
+            if grep -qs '^Position=Left' "$RC"; then kwriteconfig6 --file "$RC" --group General --key Position Centre; fi
             if no_ribbon; then sc --no-block start "$FALLBACK" >/dev/null 2>&1; return 1; fi ;;
         classic) [ "$(current)" = classic ] || fell_back ;;
         *) return 2 ;;
@@ -226,31 +230,49 @@ with_the_bar() {
     [ -e "$BAR_SHOWN" ] || : > "$BAR_SHOWN"
 }
 
-ribbon_position() { v=$(sed -n 's/^Position=//p' "$RC" 2>/dev/null | head -n 1); case $v in Left | left) echo left ;; *) echo centre ;; esac; }
-classic_position() {
+classic_value() {      # <file> <key>
     conf=$(crystal_conf | head -n 1)
-    v=$([ -n "$conf" ] && sed -n 's/^position=//p' "$conf" | head -n 1)
-    case $v in 2) echo left ;; 3) echo right ;; *) echo bottom ;; esac
+    [ -n "$conf" ] && sed -n "s/^$2=//p" "${conf%/*}/$1" 2>/dev/null | head -n 1
+}
+set_classic() {        # <file> <key> <value> [<key> <value>], in both of Crystal Dock's folders
+    crystal_conf | while IFS= read -r conf; do
+        kwriteconfig6 --file "${conf%/*}/$1" --group General --key "$2" "$3"
+        [ -z "${4:-}" ] || kwriteconfig6 --file "${conf%/*}/$1" --group General --key "$4" "$5"
+    done
 }
 
 position() {
-    which=${1:-}; val=${2:-}
-    case $which in
-        ribbon)
-            case $val in
-                "") ribbon_position ;;
-                centre | left) kwriteconfig6 --file "$RC" --group General --key Position "$([ "$val" = left ] && echo Left || echo Centre)" ;;
-                *) die "ribbon position: centre or left" ;;
-            esac ;;
-        classic)
-            case $val in
-                "") classic_position ;;
-                bottom | left | right)
-                    n=1; [ "$val" = left ] && n=2; [ "$val" = right ] && n=3
-                    crystal_conf | while IFS= read -r conf; do kwriteconfig6 --file "$conf" --group General --key position "$n"; done ;;
-                *) die "classic position: bottom, left or right" ;;
-            esac ;;
-        *) die "usage: nizho-dock-switch position ribbon [centre|left] | position classic [bottom|left|right]" ;;
+    [ "${1:-}" = classic ] || die "usage: nizho-dock-switch position classic [bottom|left|right]"
+    case ${2:-} in
+        "") case $(classic_value panel_1.conf position) in 2) echo left ;; 3) echo right ;; *) echo bottom ;; esac ;;
+        bottom) set_classic panel_1.conf position 1 ;;
+        left) set_classic panel_1.conf position 2 ;;
+        right) set_classic panel_1.conf position 3 ;;
+        *) die "classic position: bottom, left or right" ;;
+    esac
+}
+
+# The icons at rest and under the pointer. All three keep the proportions of Flat 2D; normal is what it was drawn with.
+size() {
+    [ "${1:-}" = classic ] || die "usage: nizho-dock-switch size classic [small|normal|large]"
+    case ${2:-} in
+        "") case $(classic_value appearance.conf minimumIconSize) in 36) echo small ;; 60) echo large ;; *) echo normal ;; esac ;;
+        small) set_classic appearance.conf minimumIconSize 36 maximumIconSize 60 ;;
+        normal) set_classic appearance.conf minimumIconSize 48 maximumIconSize 80 ;;
+        large) set_classic appearance.conf minimumIconSize 60 maximumIconSize 100 ;;
+        *) die "classic size: small, normal or large" ;;
+    esac
+}
+
+hide() {
+    case ${1:-}/${2:-} in
+        ribbon/) if grep -qs '^AutoHide=true' "$RC"; then echo on; else echo off; fi ;;
+        ribbon/on) kwriteconfig6 --file "$RC" --group General --key AutoHide true ;;
+        ribbon/off) kwriteconfig6 --file "$RC" --group General --key AutoHide false ;;
+        classic/) if [ "$(classic_value panel_1.conf visibility)" = 1 ]; then echo on; else echo off; fi ;;
+        classic/on) set_classic panel_1.conf visibility 1 autoHide true ;;
+        classic/off) set_classic panel_1.conf visibility 3 autoHide false ;;
+        *) die "usage: nizho-dock-switch hide ribbon|classic [on|off]" ;;
     esac
 }
 
@@ -285,8 +307,10 @@ restart_now() {
 
 status() {
     say "choice=$(current)"
-    say "ribbon_position=$(ribbon_position)"
-    say "classic_position=$(classic_position)"
+    say "classic_position=$(position classic)"
+    say "classic_size=$(size classic)"
+    say "ribbon_hide=$(hide ribbon)"
+    say "classic_hide=$(hide classic)"
     say "running=$(running)"
     if [ -f "$FALLBACK_MARK" ]; then say "fallback=yes"; else say "fallback=no"; fi
     if no_ribbon; then say "ribbon=missing"; fi
@@ -295,10 +319,10 @@ status() {
 case "${1:-}" in
     ribbon) lock; switch ribbon ;;
     classic) if [ "${2:-}" = --fallback ]; then lock; fallback; else lock; switch classic; fi ;;
-    position) shift; if [ -n "${2:-}" ]; then lock; fi; position "$@" ;;
+    position | size | hide) if [ -n "${3:-}" ]; then lock; fi; "$@" ;;
     restart) shift; restart "$@" ;;
     restart-now) restart_now ;;
     status) status ;;
     should-run) should_run "${2:-}" ;;
-    *) die "usage: nizho-dock-switch ribbon | classic [--fallback] | restart | position | status | should-run ribbon|classic" ;;
+    *) die "usage: nizho-dock-switch ribbon | classic [--fallback] | restart | position | size | hide | status | should-run ribbon|classic" ;;
 esac
