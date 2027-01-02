@@ -125,6 +125,9 @@ pub enum Act {
     Restart,
 }
 
+/// "Home network access": each line opens the page its switch is on.
+const HOME_ROWS: [(&str, &str, &str); 2] = [("k:phone", "Phone linking", "Devices/phone"), ("k:remote", "Remote login", "Advanced")];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Alert {
     pub icon: &'static str,
@@ -990,13 +993,13 @@ impl Overview {
         }
         if let Some([phone, remote]) = model.home.as_ref().filter(|_| !shape.folded && !alerting) {
             left.append(&group("Home network access", gap));
-            for (key, name, value) in [("k:phone", "Phone linking", phone), ("k:remote", "Remote login", remote)] {
+            for ((key, name, address), value) in HOME_ROWS.into_iter().zip([phone, remote]) {
                 let line = gtk4::Box::new(Orientation::Horizontal, 12);
                 let label = text(name, "ov-name");
                 label.set_hexpand(true);
                 line.append(&label);
                 line.append(&text(value, "ov-dim"));
-                left.append(&self.row(&line, height, key, &format!("{name}, {value}"), Act::Open("Privacy/firewall")));
+                left.append(&self.row(&line, height, key, &format!("{name}, {value}"), Act::Open(address)));
             }
             left.append(&rule());
         }
@@ -1657,6 +1660,18 @@ mod tests {
     }
 
     /// Off is said only after a check that was just made: the answers are those of the last check.
+    #[test]
+    fn home_access_opens_the_page_with_its_switch() {
+        // the page's code that makes the group with the switch
+        let main = include_str!("main.rs");
+        let body = |name: &str| main.split(&format!("\nfn {name}(")).nth(1).unwrap().split("\n}\n").next().unwrap();
+        for ((_, name, address), (page, group)) in HOME_ROWS.into_iter().zip([("page_devices", "phone_group("), ("page_advanced", "remote_login_group(")]) {
+            let (there, _) = crate::address::resolve(address);
+            assert_eq!(page, format!("page_{}", there.to_lowercase()), "{name}");
+            assert!(body(page).contains(group), "{name} is not on {there}");
+        }
+    }
+
     #[test]
     fn an_old_check_does_not_say_that_home_access_is_off() {
         let home = |age: i64, phone: bool| {
