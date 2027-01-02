@@ -114,7 +114,7 @@ fn fill(window: &adw::ApplicationWindow, done: bool) {
     let end = if done {
         let shut = close.clone();
         foot.append(&button("See all gestures", "tip-quiet", move || {
-            let _ = crate::start(Command::new("nizho-settings").args(["--page", "Devices/touchpad"]));
+            let _ = crate::start(Command::new("nizho-settings-gtk").args(["--page", "Devices/touchpad"]));
             shut();
         }));
         button("Done", "tip-done", close)
@@ -223,6 +223,12 @@ mod tests {
         }
     }
 
+    fn press(widget: &gtk4::Widget, name: &str) {
+        if let Some(b) = widget.downcast_ref::<gtk4::Button>().filter(|b| b.label().as_deref() == Some(name)) { return b.emit_clicked(); }
+        let children: Vec<gtk4::Widget> = std::iter::successors(widget.first_child(), |c| c.next_sibling()).collect();
+        for c in children { press(&c, name); }
+    }
+
     /// With a KWin on the bus the tip ticks when TIP_OPEN is run (it opens the overview).
     #[test]
     #[ignore = "requires a display; run alone: GTK allows one test thread"]
@@ -252,8 +258,17 @@ mod tests {
                     nizho_shell_common::theme::preview_shot(&window);
                     return;
                 }
-                window.close();
-                glib::timeout_future(Duration::from_millis(100)).await;
+                // The button opens the page and closes the tip: a stand-in writes down what it was started with.
+                let dir = std::env::temp_dir().join(format!("nizho-tip-{}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                let program = dir.join("nizho-settings-gtk");
+                std::fs::write(&program, "#!/bin/sh\necho \"$*\" > \"$0.said\"\n").unwrap();
+                std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+                std::env::set_var("PATH", format!("{}:/usr/bin", dir.display()));
+                press(window.upcast_ref(), "See all gestures");
+                glib::timeout_future(Duration::from_millis(400)).await;
+                assert_eq!(std::fs::read_to_string(dir.join("nizho-settings-gtk.said")).unwrap_or_default().trim(), "--page Devices/touchpad");
+                let _ = std::fs::remove_dir_all(&dir);
                 assert!(app.windows().is_empty());
                 app.quit();
             });
