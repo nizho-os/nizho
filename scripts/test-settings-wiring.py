@@ -39,6 +39,11 @@ FOREIGN_PROGRAMS = {
     "plasma-apply-wallpaperimage": "kde", "setsid": "base", "sh": "base", "systemctl": "base", "systemd-detect-virt": "base",
     "timeout": "base", "vara": "/usr/bin/vara", "xdg-open": "kde",
 }
+# What only the other programs of nizho-shell start.
+FOREIGN_ELSEWHERE = {"date": "base", "firewall-cmd": "base", "flatpak": "base", "journalctl": "base", "kscreen-doctor": "kde",
+                     "pw-dump": "base", "sudo": "base"}
+# In the image only when a build asks for it; the code that starts it looks for the file first.
+ONLY_ON_REQUEST = {"/usr/libexec/nizho-send-quick"}
 # Plasma's settings pages. Each was found among the modules of an installed Plasma 6.
 MODULES = {
     "kcm_access", "kcm_autostart", "kcm_clock", "kcm_componentchooser", "kcm_fonts", "kcm_keyboard", "kcm_keys", "kcm_kscreen",
@@ -202,6 +207,23 @@ class Programs(unittest.TestCase):
                     self.assertIn(name, FOREIGN_PROGRAMS, "a new program: who brings it?")
         self.assertIn("@kde-desktop-environment", CONTAINERFILE)
         self.assertRegex(CONTAINERFILE, r"(?m)^COPY --from=vara-builder \S+ /usr/bin/vara$")
+
+    def test_every_program_any_of_our_programs_starts_is_in_the_image(self):
+        # "nizho-settings" stood here twice while the image has it as nizho-settings-gtk: two buttons that did nothing.
+        code = {str(p.relative_to(ROOT)): without_tests(p.read_text()) for p in sorted(SHELL.glob("*/src/**/*.rs")) if p.stem != "tests"}
+        started = {(f, n) for f, text in code.items() for n in programs(text) | set(re.findall(r'"(/usr/(?:bin|libexec)/nizho-[\w-]+)"', text))}
+        entries = [p for d in ("desktop", "system", "convert", "apps") for end in ("*.desktop", "*.service") for p in (ROOT / d).rglob(end)]
+        started |= {(str(p.relative_to(ROOT)), n) for p in entries
+                    for n in re.findall(r"(?m)^(?:Try)?Exec(?:Start(?:Pre|Post)?|Stop|Reload)?=[-!+@:]*((?:/usr/(?:bin|libexec)/)?nizho-[\w-]+)", p.read_text())}
+        self.assertGreater(len(started), 100, "the reading still understands the code")
+        for file, name in sorted(started):
+            with self.subTest(file=file, program=name):
+                path = name if name.startswith("/") else f"/usr/bin/{name}"
+                if "nizho-" in name:
+                    made = re.search(r"(?m)(?:^COPY --from=\S+ \S+ |/out(?:/[\w-]+)?)" + re.escape(path) + r"(?=['\s])", CONTAINERFILE)
+                    self.assertTrue(installed(path) or made or path in ONLY_ON_REQUEST, f"nothing in the Containerfile brings {path}")
+                elif not name.startswith("/") and re.fullmatch(r"[a-z][\w-]+", name) and file != "nizho-shell/nizho-install-ui/src/backend.rs":
+                    self.assertIn(name, {**FOREIGN_PROGRAMS, **FOREIGN_ELSEWHERE}, "a new program: who brings it?")
 
     def test_every_path_of_a_program_of_ours_is_installed(self):
         for path in sorted(set(re.findall(r'"(/usr/(?:bin|libexec)/nizho-[\w-]+)"', ALL))):

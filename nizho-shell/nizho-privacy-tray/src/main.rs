@@ -198,7 +198,7 @@ async fn open_pages(ses: zbus::Connection, open: OpenPage) {
         let Ok(args) = signal.args() else { continue };
         let page = open.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|(id, _)| *id == args.id && args.action_key == ACTION_OPEN);
         if let Some((_, page)) = page {
-            let _ = tokio::process::Command::new("nizho-settings").args(["--page", &page]).spawn();
+            let _ = tokio::process::Command::new("nizho-settings-gtk").args(["--page", &page]).spawn();
         }
     }
 }
