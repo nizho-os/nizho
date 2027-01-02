@@ -1281,17 +1281,29 @@ fn motion_reduced() -> bool {
         .unwrap_or(false)
 }
 
+/// An animation speed the person chose in Plasma, which "Reduce motion" must give back. Normal speed needs no note.
+fn own_speed(now: &str) -> Option<&str> {
+    let now = now.trim();
+    now.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0 && *v != 1.0).map(|_| now)
+}
+
 fn set_motion_reduced(on: bool) -> bool {
+    let kept = glib::user_config_dir().join("nizho").join("animation-speed");
+    let now = kread("kdeglobals", "KDE", "AnimationDurationFactor");
+    let before = std::fs::read_to_string(&kept).unwrap_or_default();
+    if on {
+        if let Some(speed) = own_speed(&now) {
+            let _ = kept.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(&kept, speed);
+        }
+    }
     // --notify tells KWin and the shell; without it they keep the old speed.
     let mut args = vec!["--notify", "--file", "kdeglobals", "--group", "KDE", "--key", "AnimationDurationFactor"];
-    if on {
-        args.push("0");
-    } else {
-        args.push("--delete");
-    }
+    args.push(if on { "0" } else { own_speed(&before).unwrap_or("--delete") });
     if !run_ok("kwriteconfig6", &args) {
         return false;
     }
+    if !on { let _ = std::fs::remove_file(&kept); }
     // Windows and the shell pick the new value up when KWin is told to reread its settings.
     run_ok("dbus-send", &["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
 }
@@ -3128,6 +3140,13 @@ mod sidebar_tests {
         assert!(pages.iter().filter(|page| page_matches(page, "s")).count() > 1, "more than one page is left");
         assert_eq!(found("s"), pages.iter().find(|page| page_matches(page, "s")).map(|page| page.name));
         assert_eq!((found(""), found("zzzz")), (None, None));
+    }
+
+    #[test]
+    fn only_a_speed_of_the_persons_own_is_kept() {
+        for (now, kept) in [("0.5\n", Some("0.5")), ("2", Some("2")), ("1", None), ("0", None), ("", None), ("fast", None), ("--delete", None), ("inf", None)] {
+            assert_eq!(own_speed(now), kept, "{now}");
+        }
     }
 
     #[test]
