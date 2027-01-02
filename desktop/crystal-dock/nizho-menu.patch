@@ -1,0 +1,1347 @@
+A short right-click menu in the look of the Ribbon Dock, and one style. On an app: Open new window, Remove
+from dock (or Keep in dock) and Close; on the Trash: Open and Empty Trash, which asks first in the same
+menu; on both: Hide dock automatically and Dock settings, which opens our Settings. The other settings of
+Crystal Dock (panels, styles, second Wi-Fi, volume and clock icons, version checker) are no longer offered.
+Flat 2D stays as it was; kOfferedStyles in multi_dock_model.h is where another style is added.
+The menu no longer stops the rest of the dock while it is open, and Wayland is told where the icon is.
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -56,6 +56,7 @@ set(SRCS
+     view/color_button.cc
+     view/desktop_selector.cc
+     view/dock_item.cc
++    view/dock_menu.cc
+     view/dock_panel.cc
+     view/edit_keyboard_layouts_dialog.cc
+     view/edit_launchers_dialog.cc
+@@ -107,6 +108,7 @@ set(SRCS
+     view/color_button.h
+     view/desktop_selector.h
+     view/dock_item.h
++    view/dock_menu.h
+     view/dock_panel.h
+     view/edit_keyboard_layouts_dialog.h
+     view/edit_launchers_dialog.h
+diff --git a/src/model/multi_dock_model.h b/src/model/multi_dock_model.h
+--- a/src/model/multi_dock_model.h
++++ b/src/model/multi_dock_model.h
+@@ -19,6 +19,8 @@
+ #ifndef CRYSTALDOCK_MULTI_DOCK_MODEL_H_
+ #define CRYSTALDOCK_MULTI_DOCK_MODEL_H_
+ 
++#include <algorithm>
++#include <iterator>
+ #include <memory>
+ #include <unordered_map>
+ #include <utility>
+@@ -49,6 +51,10 @@ enum class PanelStyle {
+     Metal2D_Floating, Metal2D_NonFloating,
+     Glass2D_Floating, Glass2D_NonFloating };
+ 
++// The styles this dock offers, the first one for everybody who has another saved. To add one: name it here and give it
++// its drawing in DockPanel::paintEvent(). Settings shows no choice of style while there is one.
++constexpr PanelStyle kOfferedStyles[] = { PanelStyle::Flat2D_Floating };
++
+ constexpr int kDefaultMinSize = 48;
+ constexpr int kDefaultMaxSize = 128;
+ constexpr float kDefaultSpacingFactor = 0.5;
+@@ -77,18 +83,17 @@ constexpr float kSmallClockFontScaleFactor = 0.6;
+ 
+ constexpr PanelVisibility kDefaultVisibility = PanelVisibility::AlwaysVisible;
+ constexpr bool kDefaultAutoHide = false;
+-constexpr bool kDefaultShowApplicationMenu = true;
++constexpr bool kDefaultShowApplicationMenu = false;
+ constexpr bool kDefaultShowPager = false;
+ constexpr bool kDefaultShowTaskManager = true;
+ constexpr bool kDefaultShowTrash = true;
+-constexpr bool kDefaultShowWifiManager = true;
+-constexpr bool kDefaultShowVolumeControl = true;
++constexpr bool kDefaultShowWifiManager = false;
++constexpr bool kDefaultShowVolumeControl = false;
+ constexpr bool kDefaultShowBatteryIndicator = false;
+-constexpr bool kDefaultShowKeyboardLayout = true;
+-constexpr bool kDefaultShowVersionChecker = true;
+-constexpr bool kDefaultShowClock = true;
++constexpr bool kDefaultShowKeyboardLayout = false;
++constexpr bool kDefaultShowVersionChecker = false;
++constexpr bool kDefaultShowClock = false;
+ constexpr int kDefaultVolumeScrollStep = 2;
+-constexpr PanelStyle kDefaultPanelStyle = PanelStyle::Glass3D_Floating;
+ 
+ constexpr char kDefaultApplicationMenuName[] = "Applications";
+ constexpr int kDefaultApplicationMenuIconSize = 40;
+@@ -297,9 +302,9 @@ class MultiDockModel : public QObject {
+   }
+ 
+   PanelStyle panelStyle() {
+-    return static_cast<PanelStyle>(
+-        appearanceProperty(kGeneralCategory, kPanelStyle,
+-                           static_cast<int>(kDefaultPanelStyle)));
++    const auto saved = static_cast<PanelStyle>(
++        appearanceProperty(kGeneralCategory, kPanelStyle, static_cast<int>(kOfferedStyles[0])));
++    return std::ranges::find(kOfferedStyles, saved) != std::end(kOfferedStyles) ? saved : kOfferedStyles[0];
+   }
+ 
+   void setPanelStyle(PanelStyle value) {
+diff --git a/src/view/battery_indicator.cc b/src/view/battery_indicator.cc
+--- a/src/view/battery_indicator.cc
++++ b/src/view/battery_indicator.cc
+@@ -19,6 +19,7 @@
+ #include "battery_indicator.h"
+ 
+ #include <QMessageBox>
++#include <QRegularExpression>
+ 
+ #include "dock_panel.h"
+ 
+diff --git a/src/view/dock_item.cc b/src/view/dock_item.cc
+--- a/src/view/dock_item.cc
++++ b/src/view/dock_item.cc
+@@ -23,8 +23,7 @@
+ namespace crystaldock {
+ 
+ void DockItem::showPopupMenu(QMenu* menu) {
+-  parent_->setShowingPopup(true);
+-  menu->exec(parent_->mapToGlobal(QPoint(left_, top_)));
++  parent_->showMenu(menu, QRect(left_, top_, getWidth(), getHeight()));
+ }
+ 
+ }  // namespace crystaldock
+diff --git a/src/view/dock_menu.cc b/src/view/dock_menu.cc
+new file mode 100644
+--- /dev/null
++++ b/src/view/dock_menu.cc
+@@ -0,0 +1,257 @@
++/*
++ * This file is part of Crystal Dock.
++ * Copyright (C) 2026 Nizho contributors
++ *
++ * Crystal Dock is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Crystal Dock is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Crystal Dock.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "dock_menu.h"
++
++#include <QApplication>
++#include <QKeyEvent>
++#include <QMouseEvent>
++#include <QPainter>
++#include <QPainterPath>
++#include <QStyleFactory>
++#include <QStyleOptionMenuItem>
++
++namespace crystaldock {
++
++namespace {
++
++constexpr int kWidth = 240;
++constexpr int kPadding = 6;
++constexpr int kRow = 32;
++constexpr int kDivider = 9;
++constexpr int kRadius = 12;
++constexpr int kIcon = 16;
++constexpr int kIconLeft = 14;  // from the edge of the menu
++constexpr int kTextLeft = 40;  // from the edge of the menu
++constexpr int kFontPixels = 13;
++
++QFont menuFont() {
++  QFont font = QApplication::font();
++  font.setPixelSize(kFontPixels);
++  font.setWeight(QFont::Medium);
++  return font;
++}
++
++// The icon in one colour, sharp at the scale of the screen.
++QPixmap tinted(const QIcon& icon, const QColor& color, qreal dpr) {
++  QPixmap pixmap = icon.pixmap(QSize(kIcon, kIcon), dpr);
++  QPainter painter(&pixmap);
++  painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
++  painter.fillRect(pixmap.rect(), color);
++  return pixmap;
++}
++
++// Phosphor icons (MIT), "square" and "check-square-fill": the two states of the Ribbon Dock's check boxes, 16 x 16.
++QPainterPath checkBox(bool on) {
++  QPainterPath path;
++  path.setFillRule(Qt::OddEvenFill);
++  path.addRoundedRect(QRectF(2, 2, 12, 12), 1, 1);
++  if (!on) {
++    path.addRect(QRectF(3, 3, 10, 10));
++    return path;
++  }
++  QPainterPath tick;
++  tick.moveTo(5.5, 8.5);
++  tick.lineTo(7, 10);
++  tick.lineTo(10.5, 6.5);
++  QPainterPathStroker pen;
++  pen.setWidth(1);
++  pen.setCapStyle(Qt::RoundCap);
++  pen.setJoinStyle(Qt::RoundJoin);
++  return path.subtracted(pen.createStroke(tick));
++}
++
++}  // namespace
++
++DockMenuStyle::DockMenuStyle(const MultiDockModel* model)
++    : QProxyStyle(QStyleFactory::create("Fusion")), model_(model) {}
++
++DockMenuStyle::Colors DockMenuStyle::colors() const {
++  const QColor dock = model_->backgroundColor2D();
++  const bool light = dock.lightness() > 128;
++  if (dock.alpha() > 224) {  // The Dot style: the dock is solid, and its menu has the same colour.
++    const QColor ink = light ? QColor(0x14, 0x14, 0x14) : QColor(0xf2, 0xf2, 0xf2);
++    const auto over = [&ink, &dock](double part) {
++      return QColor::fromRgbF(dock.redF() + (ink.redF() - dock.redF()) * part,
++                              dock.greenF() + (ink.greenF() - dock.greenF()) * part,
++                              dock.blueF() + (ink.blueF() - dock.blueF()) * part);
++    };
++    return {over(0), over(0.24), over(0.14), ink, over(0.12)};
++  }
++  // The Ribbon Dock's menu (desktop/nizho-ribbon-dock/qml/looks/nizho/palette.js).
++  return light ? Colors{"#cfe0dd", "#9cb2ae", "#9cb2ae", "#10201d", "#a8c4bc"}
++               : Colors{"#0a2421", "#2a5a4f", "#1e5244", "#ecf3f3", "#0f3a32"};
++}
++
++int DockMenuStyle::pixelMetric(PixelMetric metric, const QStyleOption* option, const QWidget* widget) const {
++  switch (metric) {
++    case PM_MenuPanelWidth:
++      return 0;
++    case PM_MenuHMargin:
++    case PM_MenuVMargin:
++      return kPadding;
++    default:
++      return QProxyStyle::pixelMetric(metric, option, widget);
++  }
++}
++
++int DockMenuStyle::styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
++                             QStyleHintReturn* returnData) const {
++  switch (hint) {
++    case SH_Menu_Mask:  // The corners are cut by the picture, not by a mask with steps in it.
++      return 0;
++    case SH_Menu_MouseTracking:
++    case SH_Menu_KeyboardSearch:
++      return 1;
++    default:
++      return QProxyStyle::styleHint(hint, option, widget, returnData);
++  }
++}
++
++QSize DockMenuStyle::sizeFromContents(ContentsType type, const QStyleOption* option, const QSize& size,
++                                      const QWidget* widget) const {
++  const auto* item = qstyleoption_cast<const QStyleOptionMenuItem*>(option);
++  if (type != CT_MenuItem || !item) {
++    return QProxyStyle::sizeFromContents(type, option, size, widget);
++  }
++  if (item->menuItemType == QStyleOptionMenuItem::Separator) {
++    return {kWidth - 2 * kPadding, kDivider};
++  }
++  // As wide as the longest row needs: another language, or a larger font.
++  const int box = item->checkType == QStyleOptionMenuItem::NotCheckable ? 0 : kIcon + kPadding;
++  const int wanted = kTextLeft + QFontMetrics(menuFont()).horizontalAdvance(item->text) + box + kIconLeft;
++  return {std::max(kWidth, wanted) - 2 * kPadding, kRow};
++}
++
++void DockMenuStyle::drawPrimitive(PrimitiveElement element, const QStyleOption* option, QPainter* painter,
++                                  const QWidget* widget) const {
++  if (element == PE_FrameMenu) {
++    return;
++  }
++  if (element != PE_PanelMenu) {
++    QProxyStyle::drawPrimitive(element, option, painter, widget);
++    return;
++  }
++  const auto look = colors();
++  const qreal line = 1 / painter->device()->devicePixelRatioF();  // one pixel of the screen
++  painter->save();
++  painter->setRenderHint(QPainter::Antialiasing);
++  const QRectF whole(option->rect);
++  painter->setPen(Qt::NoPen);
++  painter->setBrush(look.edge);
++  painter->drawRoundedRect(whole, kRadius, kRadius);
++  painter->setCompositionMode(QPainter::CompositionMode_Source);
++  painter->setBrush(look.back);
++  painter->drawRoundedRect(whole.adjusted(line, line, -line, -line), kRadius - line, kRadius - line);
++  painter->restore();
++}
++
++void DockMenuStyle::drawControl(ControlElement element, const QStyleOption* option, QPainter* painter,
++                                const QWidget* widget) const {
++  if (element == CE_MenuEmptyArea) {
++    return;
++  }
++  const auto* item = qstyleoption_cast<const QStyleOptionMenuItem*>(option);
++  if (element != CE_MenuItem || !item) {
++    QProxyStyle::drawControl(element, option, painter, widget);
++    return;
++  }
++  const auto look = colors();
++  const qreal dpr = painter->device()->devicePixelRatioF();
++  const auto onPixel = [dpr](qreal v) { return qRound(v * dpr) / dpr; };
++  const QRect& row = item->rect;
++  painter->save();
++  if (item->menuItemType == QStyleOptionMenuItem::Separator) {
++    const qreal line = qMax(1, static_cast<int>(dpr)) / dpr;
++    painter->fillRect(QRectF(row.x() + kPadding, onPixel(row.y() + kDivider / 2.0 - line / 2),
++                             row.width() - 2 * kPadding, line), look.line);
++    painter->restore();
++    return;
++  }
++  const bool enabled = item->state & State_Enabled;
++  painter->setRenderHint(QPainter::Antialiasing);
++  if (enabled && (item->state & State_Selected)) {
++    painter->setPen(Qt::NoPen);
++    painter->setBrush(look.row);
++    painter->drawRoundedRect(row, 6, 6);
++  }
++  painter->setOpacity(enabled ? 1 : 0.4);
++  if (!item->icon.isNull()) {
++    painter->drawPixmap(QPointF(onPixel(row.x() + kIconLeft - kPadding), onPixel(row.y() + (kRow - kIcon) / 2)),
++                        tinted(item->icon, look.ink, dpr));
++  }
++  painter->setFont(menuFont());
++  painter->setPen(look.ink);
++  painter->drawText(row.adjusted(kTextLeft - kPadding, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, item->text);
++  if (item->checkType != QStyleOptionMenuItem::NotCheckable) {
++    painter->translate(onPixel(row.right() + 1 - (kIconLeft - kPadding) - kIcon), onPixel(row.y() + (kRow - kIcon) / 2));
++    painter->fillPath(checkBox(item->checked), look.ink);
++  }
++  painter->restore();
++}
++
++DockMenu::DockMenu(const MultiDockModel* model) : style_(model) {
++  setStyle(&style_);
++  setAttribute(Qt::WA_TranslucentBackground);
++  setWindowFlag(Qt::FramelessWindowHint);
++  setWindowFlag(Qt::NoDropShadowWindowHint);
++}
++
++QAction* DockMenu::addAskingAction(const QIcon& icon, const QString& text, const QString& question) {
++  asking_ = addAction(icon, text);
++  question_ = addAction(icon, question);
++  question_->setVisible(false);
++  // On opening, not on closing: a row that is out of sight does not emit triggered().
++  connect(this, &QMenu::aboutToShow, this, [this] {
++    question_->setVisible(false);
++    asking_->setVisible(true);
++  });
++  return question_;
++}
++
++bool DockMenu::ask(QAction* action) {
++  if (action && action == question_) {
++    // The second click of a double click is not an answer.
++    return asked_.elapsed() < QApplication::doubleClickInterval();
++  }
++  if (!action || action != asking_ || !action->isEnabled()) {
++    return false;
++  }
++  asking_->setVisible(false);
++  question_->setVisible(true);
++  setActiveAction(question_);
++  asked_.start();
++  return true;
++}
++
++void DockMenu::mouseReleaseEvent(QMouseEvent* e) {
++  if (e->button() == Qt::LeftButton && ask(actionAt(e->position().toPoint()))) {
++    return;
++  }
++  QMenu::mouseReleaseEvent(e);
++}
++
++void DockMenu::keyPressEvent(QKeyEvent* e) {
++  const bool picks = e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Space;
++  if (picks && ask(activeAction())) {
++    return;
++  }
++  QMenu::keyPressEvent(e);
++}
++
++}  // namespace crystaldock
+diff --git a/src/view/dock_menu.h b/src/view/dock_menu.h
+new file mode 100644
+--- /dev/null
++++ b/src/view/dock_menu.h
+@@ -0,0 +1,82 @@
++/*
++ * This file is part of Crystal Dock.
++ * Copyright (C) 2026 Nizho contributors
++ *
++ * Crystal Dock is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Crystal Dock is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Crystal Dock.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef CRYSTALDOCK_DOCK_MENU_H_
++#define CRYSTALDOCK_DOCK_MENU_H_
++
++#include <QElapsedTimer>
++#include <QMenu>
++#include <QProxyStyle>
++
++#include <model/multi_dock_model.h>
++
++namespace crystaldock {
++
++// Draws a dock menu as the Ribbon Dock draws its own: rows of 32, a check box at the end of the row, one
++// solid colour. The colours belong to the look the dock has now.
++class DockMenuStyle : public QProxyStyle {
++  Q_OBJECT
++
++ public:
++  explicit DockMenuStyle(const MultiDockModel* model);
++
++  int pixelMetric(PixelMetric metric, const QStyleOption* option, const QWidget* widget) const override;
++  int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
++                QStyleHintReturn* returnData) const override;
++  QSize sizeFromContents(ContentsType type, const QStyleOption* option, const QSize& size,
++                         const QWidget* widget) const override;
++  void drawPrimitive(PrimitiveElement element, const QStyleOption* option, QPainter* painter,
++                     const QWidget* widget) const override;
++  void drawControl(ControlElement element, const QStyleOption* option, QPainter* painter,
++                   const QWidget* widget) const override;
++
++ private:
++  struct Colors { QColor back, edge, line, ink, row; };
++  Colors colors() const;
++
++  const MultiDockModel* model_;  // No ownership.
++};
++
++// The right-click menu of a dock item.
++class DockMenu : public QMenu {
++  Q_OBJECT
++
++ public:
++  explicit DockMenu(const MultiDockModel* model);
++
++  // A row that asks before it does its work: the first click only puts "question" in its place, the
++  // second one emits triggered(). The next time the menu opens, it asks again.
++  QAction* addAskingAction(const QIcon& icon, const QString& text, const QString& question);
++  void setAsking(bool enabled) { asking_->setEnabled(enabled); }
++
++ protected:
++  void mouseReleaseEvent(QMouseEvent* e) override;
++  void keyPressEvent(QKeyEvent* e) override;
++
++ private:
++  bool ask(QAction* action);
++
++  DockMenuStyle style_;
++  QAction* asking_ = nullptr;
++  QAction* question_ = nullptr;
++  QElapsedTimer asked_;
++};
++
++}  // namespace crystaldock
++
++#endif  // CRYSTALDOCK_DOCK_MENU_H_
+diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
+--- a/src/view/dock_panel.cc
++++ b/src/view/dock_panel.cc
+@@ -48,7 +48,6 @@
+ #include <KWindowEffects>
+ #include <LayerShellQt/Window>
+ 
+-#include "add_panel_dialog.h"
+ #include "application_menu.h"
+ #include "battery_indicator.h"
+ #include "clock.h"
+@@ -76,19 +75,9 @@ DockPanel::DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId)
+       parent_(parent),
+       model_(model),
+       dockId_(dockId),
+-      aboutDialog_(QMessageBox::Information, "About Crystal Dock",
+-                   QString("<h3>Crystal Dock ") + kVersion + "</h3>"
+-                   + "<p>Copyright (C) 2025 Viet Dang (dangvd@gmail.com)"
+-                   + "<p><a href=\"https://github.com/dangvd/crystal-dock\">https://github.com/dangvd/crystal-dock</a>"
+-                   + "<p>License: GPLv3",
+-                   QMessageBox::Ok, this, Qt::Tool),
+-      addPanelDialog_(this, model, dockId),
+-      appearanceSettingsDialog_(this, model),
+       editKeyboardLayoutsDialog_(this, model),
+-      editLaunchersDialog_(this, model, dockId),
+       applicationMenuSettingsDialog_(this, model),
+       wallpaperSettingsDialog_(this, model),
+-      taskManagerSettingsDialog_(this, model),
+       isMinimized_(true),
+       isHidden_(false),
+       isEntering_(false),
+@@ -101,7 +90,6 @@ DockPanel::DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId)
+   setMouseTracking(true);
+   setAcceptDrops(true);
+ 
+-  createMenu();
+   loadDockConfig();
+   loadAppearanceConfig();
+   initUi();
+@@ -198,17 +186,8 @@ void DockPanel::setStrut() {
+   }
+ }
+ 
+-void DockPanel::togglePager() {
+-  showPager_ = !showPager_;
+-  reload();
+-  saveDockConfig();
+-}
+-
+ void DockPanel::setScreen(int screen) {
+   screen_ = screen;
+-  for (int i = 0; i < static_cast<int>(screenActions_.size()); ++i) {
+-    screenActions_[i]->setChecked(i == screen);
+-  }
+   WindowSystem::setScreen(this, screen);
+   updateScreenGeometry();
+   screenName_ = WindowSystem::getWindow(this)->screen()->name();
+@@ -279,30 +258,11 @@ void DockPanel::updateAnimation() {
+   repaint();
+ }
+ 
+-void DockPanel::showOnlineDocumentation() {
+-  Program::launch(
+-      "xdg-open https://github.com/dangvd/crystal-dock/wiki/Documentation");
+-}
+-
+-void DockPanel::about() {
+-  aboutDialog_.exec();
+-}
+-
+-void DockPanel::showAppearanceSettingsDialog() {
+-  appearanceSettingsDialog_.reload();
+-  appearanceSettingsDialog_.show();
+-}
+-
+ void DockPanel::showEditKeyboardLayoutsDialog() {
+   editKeyboardLayoutsDialog_.refreshData();
+   editKeyboardLayoutsDialog_.show();
+ }
+ 
+-void DockPanel::showEditLaunchersDialog() {
+-  editLaunchersDialog_.reload();
+-  editLaunchersDialog_.show();
+-}
+-
+ void DockPanel::showApplicationMenuSettingsDialog() {
+   applicationMenuSettingsDialog_.reload();
+   applicationMenuSettingsDialog_.show();
+@@ -313,39 +273,6 @@ void DockPanel::showWallpaperSettingsDialog(int desktop) {
+   wallpaperSettingsDialog_.show();
+ }
+ 
+-void DockPanel::showTaskManagerSettingsDialog() {
+-  taskManagerSettingsDialog_.reload();
+-  taskManagerSettingsDialog_.show();
+-}
+-
+-void DockPanel::addDock() {
+-  addPanelDialog_.setMode(AddPanelDialog::Mode::Add);
+-  addPanelDialog_.show();
+-}
+-
+-void DockPanel::cloneDock() {
+-  addPanelDialog_.setMode(AddPanelDialog::Mode::Clone);
+-  addPanelDialog_.show();
+-}
+-
+-void DockPanel::removeDock() {
+-  if (model_->dockCount() == 1) {
+-    QMessageBox message(QMessageBox::Information, "Remove Panel",
+-                        "The last panel cannot be removed.",
+-                        QMessageBox::Ok, this, Qt::Tool);
+-    message.exec();
+-    return;
+-  }
+-
+-  QMessageBox question(QMessageBox::Question, "Remove Panel",
+-                       "Do you really want to remove this panel?",
+-                       QMessageBox::Yes | QMessageBox::No, this, Qt::Tool);
+-  if (question.exec() == QMessageBox::Yes) {
+-    deleteLater();
+-    model_->removeDock(dockId_);
+-  }
+-}
+-
+ void DockPanel::onWindowAdded(const WindowInfo* info) {
+   intellihideHideUnhide();
+   if (autoHide() && !isHidden_) { setAutoHide(); }
+@@ -749,7 +676,7 @@ void DockPanel::draw2D(QPainter& painter) {
+ }
+ 
+ void DockPanel::drawTooltip(QPainter& painter) {
+-  if (model_->showTooltip() && !isAnimationActive_ && activeItem_ >= 0 &&
++  if (model_->showTooltip() && !isAnimationActive_ && !isShowingPopup_ && activeItem_ >= 0 &&
+       activeItem_ < static_cast<int>(items_.size())) {
+     if (isHorizontal() && isFlat2D()) {
+       drawTooltipBubble(painter);
+@@ -1064,161 +991,54 @@ void DockPanel::initUi() {
+ }
+ 
+ void DockPanel::addPanelSettings(QMenu* menu) {
+-  for (const auto& action : menu_.actions()) {
+-    menu->addAction(action);
+-  }
+-}
+-
+-void DockPanel::createMenu() {
+-  QMenu* panelMenu = menu_.addMenu("&Panel");
+-  panelMenu->addAction(QIcon::fromTheme("list-add"), QString("&Add Panel"),
+-      this, SLOT(addDock()));
+-  panelMenu->addAction(QIcon::fromTheme("edit-copy"), QString("&Clone Panel"),
+-      this, SLOT(cloneDock()));
+-  panelMenu->addAction(QIcon::fromTheme("edit-delete"), QString("&Remove Panel"),
+-      this, SLOT(removeDock()));
+-  panelMenu->addSeparator();
+-
+-  QMenu* extraComponents = panelMenu->addMenu(QString("&Optional Features"));
+-  applicationMenuAction_ = extraComponents->addAction(QString("Application Menu"), this,
+-      SLOT(toggleApplicationMenu()));
+-  applicationMenuAction_->setCheckable(true);
+-  pagerAction_ = extraComponents->addAction(QString("Pager"), this,
+-      SLOT(togglePager()));
+-  pagerAction_->setCheckable(true);
+-  taskManagerAction_ = extraComponents->addAction(QString("Task Manager"), this,
+-      SLOT(toggleTaskManager()));
+-  taskManagerAction_->setCheckable(true);
+-  trashAction_ = extraComponents->addAction(QString("Trash"), this,
+-      SLOT(toggleTrash()));
+-  trashAction_->setCheckable(true);
+-  wifiManagerAction_ = extraComponents->addAction(QString("Wi-Fi Manager"), this,
+-                                                  SLOT(toggleWifiManager()));
+-  wifiManagerAction_->setCheckable(true);
+-  volumeControlAction_ = extraComponents->addAction(QString("Volume Control"), this,
+-                                                    SLOT(toggleVolumeControl()));
+-  volumeControlAction_->setCheckable(true);
+-  batteryIndicatorAction_ = extraComponents->addAction(QString("Battery Indicator"), this,
+-                                                       SLOT(toggleBatteryIndicator()));
+-  batteryIndicatorAction_->setCheckable(true);
+-  keyboardLayoutAction_ = extraComponents->addAction(QString("Keyboard Layout"), this,
+-                                                     SLOT(toggleKeyboardLayout()));
+-  keyboardLayoutAction_->setCheckable(true);
+-  versionCheckerAction_ = extraComponents->addAction(QString("Version Checker"), this,
+-                                                     SLOT(toggleVersionChecker()));
+-  versionCheckerAction_->setCheckable(true);
+-  clockAction_ = extraComponents->addAction(QString("Clock"), this,
+-                                            SLOT(toggleClock()));
+-  clockAction_->setCheckable(true);
+-
+-  QMenu* position = panelMenu->addMenu(QString("&Position"));
+-  positionTop_ = position->addAction(QString("&Top"), this,
+-      [this]() { updatePosition(PanelPosition::Top); });
+-  positionTop_->setCheckable(true);
+-  positionBottom_ = position->addAction(QString("&Bottom"), this,
+-      [this]() { updatePosition(PanelPosition::Bottom); });
+-  positionBottom_->setCheckable(true);
+-  positionLeft_ = position->addAction(QString("&Left"), this,
+-      [this]() { updatePosition(PanelPosition::Left); });
+-  positionLeft_->setCheckable(true);
+-  positionRight_ = position->addAction(QString("&Right"), this,
+-      [this]() { updatePosition(PanelPosition::Right); });
+-  positionRight_->setCheckable(true);
+-
+-  const int numScreens = WindowSystem::screens().size();
+-  if (numScreens > 1) {
+-    QMenu* screen = panelMenu->addMenu(QString("Scr&een"));
+-    for (int i = 0; i < numScreens; ++i) {
+-      QAction* action = screen->addAction(
+-          "Screen " + QString::number(i + 1), this,
+-          [this, i]() {
+-            changeScreen(i);
+-          });
+-      action->setCheckable(true);
+-      screenActions_.push_back(action);
+-    }
+-  }
+-
+-  QMenu* visibility = panelMenu->addMenu(QString("&Visibility"));
+-  visibilityAlwaysVisibleAction_ = visibility->addAction(
+-      QString("Always &Visible"), this,
+-      [this]() { updateVisibility(PanelVisibility::AlwaysVisible); });
+-  visibilityAlwaysVisibleAction_->setCheckable(true);
+-  visibilityIntelligentAutoHideAction_ = visibility->addAction(
+-      QString("&Intelligent Auto Hide"), this,
+-      [this]() { updateVisibility(PanelVisibility::IntelligentAutoHide); });
+-  visibilityIntelligentAutoHideAction_->setCheckable(true);
+-  visibilityAutoHideAction_ = visibility->addAction(
+-      QString("Auto &Hide"), this,
+-      [this]() { updateVisibility(PanelVisibility::AutoHide); });
+-  visibilityAutoHideAction_->setCheckable(true);
+-  visibilityAlwaysOnTopAction_ = visibility->addAction(
+-      QString("Always On &Top"), this,
+-      [this]() { updateVisibility(PanelVisibility::AlwaysOnTop); });
+-  visibilityAlwaysOnTopAction_->setCheckable(true);
+-
+-  panelMenu->addSeparator();
+-  panelMenu->addAction(QIcon::fromTheme("application-exit"), "E&xit", parent_, SLOT(exit()));
+-
+-  QMenu* appearanceMenu = menu_.addMenu("&Appearance");
+-  appearanceMenu->addAction(
+-      QIcon::fromTheme("configure"), QString("Appearance &Settings"), this,
+-      [this] {
+-        minimize();
+-        QTimer::singleShot(DockPanel::kExecutionDelayMs, [this]{
+-          showAppearanceSettingsDialog();
+-        });
+-      });
+-  appearanceMenu->addSeparator();
+-
+-  floatingStyleAction_ = appearanceMenu->addAction(
+-      QString("Floating Panel"), this,
+-      [this] {
+-        changeFloatingStyle();
+-      });
+-  floatingStyleAction_->setCheckable(true);
+-  floatingStyleAction_->setChecked(isFloating());
+-
+-  glass3DStyleAction_ = appearanceMenu->addAction(
+-      QString("Style: Glass 3D"), this,
+-      [this] {
+-        changePanelStyle(isFloating() ? PanelStyle::Glass3D_Floating
+-                                      : PanelStyle::Glass3D_NonFloating);
+-      });
+-  glass3DStyleAction_->setCheckable(true);
+-  glass2DStyleAction_ = appearanceMenu->addAction(
+-      QString("Style: Glass 2D"), this,
+-      [this] {
+-        changePanelStyle(isFloating() ? PanelStyle::Glass2D_Floating
+-                                      : PanelStyle::Glass2D_NonFloating);
+-      });
+-  glass2DStyleAction_->setCheckable(true);
+-  flat2DStyleAction_ = appearanceMenu->addAction(
+-      QString("Style: Flat 2D"), this,
+-      [this] {
+-      changePanelStyle(isFloating() ? PanelStyle::Flat2D_Floating
+-                                    : PanelStyle::Flat2D_NonFloating);
+-      });
+-  flat2DStyleAction_->setCheckable(true);
+-  metal2DStyleAction_ = appearanceMenu->addAction(
+-      QString("Style: Metal 2D"), this,
+-      [this] {
+-      changePanelStyle(isFloating() ? PanelStyle::Metal2D_Floating
+-                                    : PanelStyle::Metal2D_NonFloating);
+-      });
+-  metal2DStyleAction_->setCheckable(true);
+-
+-  QMenu* helpMenu = menu_.addMenu(QIcon::fromTheme("help-contents"), "&Help");
+-  helpMenu->addAction(QIcon::fromTheme("help-contents"),
+-                  QString("Online &Documentation"),
+-                  this, SLOT(showOnlineDocumentation()));
+-  helpMenu->addAction(QIcon::fromTheme("help-about"), QString("A&bout Crystal Dock"), this,
+-      [this] {
+-        minimize();
+-        QTimer::singleShot(DockPanel::kExecutionDelayMs, [this]{
+-          about();
+-        });
+-      });
++  auto* hide = menu->addAction("Hide dock automatically", this, [this](bool on) {
++    // Later, not now: it builds the icons again, and with them the menu that this comes from.
++    QTimer::singleShot(0, this, [this, on] {
++      updateVisibility(on ? PanelVisibility::AutoHide : PanelVisibility::IntelligentAutoHide);
++    });
++  });
++  hide->setCheckable(true);
++  connect(menu, &QMenu::aboutToShow, hide, [this, hide] { hide->setChecked(autoHide()); });
++  menu->addAction(QIcon::fromTheme("configure"), "Dock settings", this, [] {
++    Program::launch("nizho-settings-gtk --page Appearance/dock", "org.nizho.settings");
++  });
++}
++
++void DockPanel::showMenu(QMenu* menu, const QRect& item) {
++  // The menu stands beside the icon, away from the edge of the screen that the dock is at. Wayland places it, so it is
++  // told where the icon is; along that edge it moves as far as it needs to stay on the screen.
++  constexpr int kGap = 8;
++  constexpr uint kSlide = 3;  // xdg_positioner: slide_x | slide_y
++  Qt::Edge away = Qt::TopEdge;
++  QRect anchor = item;
++  switch (position_) {
++    case PanelPosition::Top:
++      away = Qt::BottomEdge;
++      anchor.adjust(0, 0, 0, kGap);
++      break;
++    case PanelPosition::Bottom:
++      anchor.adjust(0, -kGap, 0, 0);
++      break;
++    case PanelPosition::Left:
++      away = Qt::RightEdge;
++      anchor.adjust(0, 0, kGap, 0);
++      break;
++    case PanelPosition::Right:
++      away = Qt::LeftEdge;
++      anchor.adjust(-kGap, 0, 0, 0);
++      break;
++  }
++  menu->winId();  // makes the window that is told
++  auto* window = menu->windowHandle();
++  window->setTransientParent(windowHandle());
++  window->setProperty("_q_waylandPopupAnchorRect", anchor);
++  window->setProperty("_q_waylandPopupAnchor", QVariant::fromValue(Qt::Edges(away)));
++  window->setProperty("_q_waylandPopupGravity", QVariant::fromValue(Qt::Edges(away)));
++  window->setProperty("_q_waylandPopupConstraintAdjustment", kSlide);
++  setShowingPopup(true);
++  update();
++  // Not exec(): the dock goes on while the menu is open, and may drop this icon or, with its screen, itself.
++  menu->popup(mapToGlobal(item.topLeft()));
+ }
+ 
+ void DockPanel::setPosition(PanelPosition position) {
+@@ -1226,31 +1046,14 @@ void DockPanel::setPosition(PanelPosition position) {
+   orientation_ = (position_ == PanelPosition::Top ||
+       position_ == PanelPosition::Bottom)
+       ? Qt::Horizontal : Qt::Vertical;
+-  positionTop_->setChecked(position == PanelPosition::Top);
+-  positionBottom_->setChecked(position == PanelPosition::Bottom);
+-  positionLeft_->setChecked(position == PanelPosition::Left);
+-  positionRight_->setChecked(position == PanelPosition::Right);
+ }
+ 
+ void DockPanel::setVisibility(PanelVisibility visibility) {
+   visibility_ = visibility;
+-  visibilityAlwaysVisibleAction_->setChecked(
+-      visibility_ == PanelVisibility::AlwaysVisible);
+-  visibilityIntelligentAutoHideAction_->setChecked(
+-      visibility_ == PanelVisibility::IntelligentAutoHide);
+-  visibilityAutoHideAction_->setChecked(
+-      visibility_ == PanelVisibility::AutoHide);
+-  visibilityAlwaysOnTopAction_->setChecked(
+-      visibility_ == PanelVisibility::AlwaysOnTop);
+ }
+ 
+ void DockPanel::setPanelStyle(PanelStyle panelStyle) {
+   panelStyle_ = panelStyle;
+-  floatingStyleAction_->setChecked(isFloating());
+-  glass3DStyleAction_->setChecked(is3D());
+-  glass2DStyleAction_->setChecked(isGlass2D());
+-  flat2DStyleAction_->setChecked(isFlat2D());
+-  metal2DStyleAction_->setChecked(isMetal2D());
+ }
+ 
+ void DockPanel::loadDockConfig() {
+@@ -1259,34 +1062,22 @@ void DockPanel::loadDockConfig() {
+   setVisibility(model_->visibility(dockId_));
+ 
+   showApplicationMenu_ = model_->showApplicationMenu(dockId_);
+-  applicationMenuAction_->setChecked(showApplicationMenu_);
+ 
+   showPager_ = model_->showPager(dockId_) && WindowSystem::hasVirtualDesktopManager();
+-  pagerAction_->setVisible(WindowSystem::hasVirtualDesktopManager());
+-  pagerAction_->setChecked(showPager_);
+-
+-  taskManagerAction_->setChecked(model_->showTaskManager(dockId_));
+ 
+   showTrash_ = model_->showTrash(dockId_);
+-  trashAction_->setChecked(showTrash_);
+ 
+   showWifiManager_ = model_->showWifiManager(dockId_);
+-  wifiManagerAction_->setChecked(showWifiManager_);
+ 
+   showVolumeControl_ = model_->showVolumeControl(dockId_);
+-  volumeControlAction_->setChecked(showVolumeControl_);
+ 
+   showBatteryIndicator_ = model_->showBatteryIndicator(dockId_);
+-  batteryIndicatorAction_->setChecked(showBatteryIndicator_);
+ 
+   showKeyboardLayout_ = model_->showKeyboardLayout(dockId_);
+-  keyboardLayoutAction_->setChecked(showKeyboardLayout_);
+ 
+   showVersionChecker_ = model_->showVersionChecker(dockId_);
+-  versionCheckerAction_->setChecked(showVersionChecker_);
+ 
+   showClock_ = model_->showClock(dockId_);
+-  clockAction_->setChecked(showClock_);
+ }
+ 
+ void DockPanel::saveDockConfig() {
+@@ -1295,7 +1086,6 @@ void DockPanel::saveDockConfig() {
+   model_->setVisibility(dockId_, visibility_);
+   model_->setShowApplicationMenu(dockId_, showApplicationMenu_);
+   model_->setShowPager(dockId_, showPager_);
+-  model_->setShowTaskManager(dockId_, taskManagerAction_->isChecked());
+   model_->setShowTrash(dockId_, showTrash_);
+   model_->setShowWifiManager(dockId_, showWifiManager_);
+   model_->setShowVolumeControl(dockId_, showVolumeControl_);
+@@ -1731,7 +1521,7 @@ void DockPanel::updateLayout() {
+     if (intellihide()) { isHidden_ = intellihideShouldHide(); }
+     update();
+     // Here we have to wait a bit before setMask() to avoid visual artifacts.
+-    QTimer::singleShot(500, [this]{ setMask(); });
++    QTimer::singleShot(500, this, [this]{ setMask(); });
+   }
+ }
+ 
+@@ -1952,7 +1742,7 @@ void DockPanel::updatePosition(PanelPosition position) {
+     // correctly.
+     setAutoHide(false);
+     update();
+-    QTimer::singleShot(1000, [this]{ setAutoHide(); });
++    QTimer::singleShot(1000, this, [this]{ setAutoHide(); });
+   }
+   saveDockConfig();
+ }
+diff --git a/src/view/dock_panel.h b/src/view/dock_panel.h
+--- a/src/view/dock_panel.h
++++ b/src/view/dock_panel.h
+@@ -27,7 +27,6 @@
+ #include <QDragMoveEvent>
+ #include <QDropEvent>
+ #include <QMenu>
+-#include <QMessageBox>
+ #include <QMouseEvent>
+ #include <QPaintEvent>
+ #include <QPoint>
+@@ -42,13 +41,9 @@
+ #include <display/window_system.h>
+ #include <model/multi_dock_model.h>
+ 
+-#include "add_panel_dialog.h"
+ #include "application_menu_settings_dialog.h"
+-#include "appearance_settings_dialog.h"
+ #include "dock_item.h"
+ #include "edit_keyboard_layouts_dialog.h"
+-#include "edit_launchers_dialog.h"
+-#include "task_manager_settings_dialog.h"
+ #include "wallpaper_settings_dialog.h"
+ 
+ namespace crystaldock {
+@@ -84,8 +79,12 @@ class DockPanel : public QWidget {
+ 
+   QRect screenGeometry() { return screenGeometry_; }
+ 
++  // The rows that every item's menu ends with: hide the dock, and its settings.
+   void addPanelSettings(QMenu* menu);
+ 
++  // Opens an item's menu beside the item, away from the edge of the screen.
++  void showMenu(QMenu* menu, const QRect& item);
++
+   int itemSpacing() { return itemSpacing_; }
+ 
+   bool isHorizontal() { return orientation_ == Qt::Horizontal; }
+@@ -150,79 +149,12 @@ class DockPanel : public QWidget {
+ 
+   void setAutoHide(bool on = true);
+ 
+-  void changeFloatingStyle() {
+-    panelStyle_ = static_cast<PanelStyle>(static_cast<int>(panelStyle_) ^ 1);
+-    model_->setPanelStyle(panelStyle_);
+-    model_->saveAppearanceConfig();
+-  }
+-
+-  void changePanelStyle(PanelStyle style) {
+-    model_->setPanelStyle(style);
+-    model_->saveAppearanceConfig();
+-  }
+-
+-  void toggleApplicationMenu() {
+-    showApplicationMenu_ = !showApplicationMenu_;
+-    reload();
+-    saveDockConfig();
+-  }
+-
+-  void togglePager();
+-
+   void updatePager() {
+     if (showPager_) {
+       reload();
+     }
+   }
+ 
+-  void toggleTaskManager() {
+-    model_->setShowTaskManager(dockId_, taskManagerAction_->isChecked());
+-    reload();
+-    saveDockConfig();
+-  }
+-
+-  void toggleTrash() {
+-    showTrash_ = !showTrash_;
+-    reload();
+-    saveDockConfig();
+-  }
+-
+-  void toggleWifiManager() {
+-    showWifiManager_ = !showWifiManager_;
+-    reload();
+-    saveDockConfig();
+-  }
+-
+-  void toggleVolumeControl() {
+-    showVolumeControl_ = !showVolumeControl_;
+-    reload();
+-    saveDockConfig();
+-  }
+-
+-  void toggleBatteryIndicator() {
+-    showBatteryIndicator_ = !showBatteryIndicator_;
+-    reload();
+-    saveDockConfig();
+-  }
+-
+-  void toggleKeyboardLayout() {
+-    showKeyboardLayout_ = !showKeyboardLayout_;
+-    reload();
+-    saveDockConfig();
+-  }
+-
+-  void toggleVersionChecker() {
+-    showVersionChecker_ = !showVersionChecker_;
+-    reload();
+-    saveDockConfig();
+-  }
+-
+-  void toggleClock() {
+-    showClock_ = !showClock_;
+-    reload();
+-    saveDockConfig();
+-  }
+-
+   // Sets the dock on a specific screen given screen index.
+   // Thus 0 is screen 1 and so on.
+   // This doesn't refresh the dock.
+@@ -235,23 +167,10 @@ class DockPanel : public QWidget {
+   // Slot to update zoom animation.
+   void updateAnimation();
+ 
+-  void showOnlineDocumentation();
+-
+-  void about();
+-
+-  // These are for global appearance settings.
+-  // Dock-specific settings are activated from menu items on the context menu
+-  // directly.
+-  void showAppearanceSettingsDialog();
++  // These are for settings that all docks share.
+   void showEditKeyboardLayoutsDialog();
+-  void showEditLaunchersDialog();
+   void showApplicationMenuSettingsDialog();
+   void showWallpaperSettingsDialog(int desktop);
+-  void showTaskManagerSettingsDialog();
+-
+-  void addDock();
+-  void cloneDock();
+-  void removeDock();
+ 
+   void onWindowAdded(const WindowInfo* info);
+   void onWindowRemoved(void* window);
+@@ -317,8 +236,6 @@ class DockPanel : public QWidget {
+ 
+   void initUi();
+ 
+-  void createMenu();
+-
+   void loadDockConfig();
+   void saveDockConfig();
+   void loadAppearanceConfig();
+@@ -453,44 +370,9 @@ class DockPanel : public QWidget {
+   std::vector<std::unique_ptr<DockItem>> items_;
+   int activeItem_ = -1;
+ 
+-  // Context (right-click) menu.
+-  QMenu menu_;
+-  QAction* positionTop_;
+-  QAction* positionBottom_;
+-  QAction* positionLeft_;
+-  QAction* positionRight_;
+-  QAction* visibilityAlwaysVisibleAction_;
+-  QAction* visibilityIntelligentAutoHideAction_;
+-  QAction* visibilityAutoHideAction_;
+-  QAction* visibilityAlwaysOnTopAction_;
+-
+-  QAction* applicationMenuAction_;
+-  QAction* pagerAction_;
+-  QAction* taskManagerAction_;
+-  QAction* trashAction_;
+-  QAction* wifiManagerAction_;
+-  QAction* volumeControlAction_;
+-  QAction* batteryIndicatorAction_;
+-  QAction* keyboardLayoutAction_;
+-  QAction* versionCheckerAction_;
+-  QAction* clockAction_;
+-
+-  QAction* floatingStyleAction_;
+-  QAction* glass3DStyleAction_;
+-  QAction* glass2DStyleAction_;
+-  QAction* flat2DStyleAction_;
+-  QAction* metal2DStyleAction_;
+-  // Actions to set the dock on a specific screen.
+-  std::vector<QAction*> screenActions_;
+-
+-  QMessageBox aboutDialog_;
+-  AddPanelDialog addPanelDialog_;
+-  AppearanceSettingsDialog appearanceSettingsDialog_;
+   EditKeyboardLayoutsDialog editKeyboardLayoutsDialog_;
+-  EditLaunchersDialog editLaunchersDialog_;
+   ApplicationMenuSettingsDialog applicationMenuSettingsDialog_;
+   WallpaperSettingsDialog wallpaperSettingsDialog_;
+-  TaskManagerSettingsDialog taskManagerSettingsDialog_;
+ 
+   bool isMinimized_;
+   // This is needed for Intelligent Auto Hide mode because it could be either be visible
+diff --git a/src/view/keyboard_layout.cc b/src/view/keyboard_layout.cc
+--- a/src/view/keyboard_layout.cc
++++ b/src/view/keyboard_layout.cc
+@@ -23,6 +23,7 @@
+ #include <QMessageBox>
+ #include <QProcess>
+ #include <QTimer>
++#include <QRegularExpression>
+ 
+ #include "dock_panel.h"
+ 
+diff --git a/src/view/program.cc b/src/view/program.cc
+--- a/src/view/program.cc
++++ b/src/view/program.cc
+@@ -50,6 +50,7 @@ Program::Program(DockPanel* parent, MultiDockModel* model, const QString& appId,
+       command_(command),
+       isAppMenuEntry_(isAppMenuEntry),
+       pinned_(pinned),
++      menu_(model),
+       demandsAttention_(false),
+       attentionStrong_(false),
+       launching_(false) {
+@@ -65,6 +66,7 @@ Program::Program(DockPanel* parent, MultiDockModel* model, const QString& appId,
+       command_(""),
+       isAppMenuEntry_(false),
+       pinned_(false),
++      menu_(model),
+       demandsAttention_(false),
+       attentionStrong_(false),
+       launching_(false) {
+@@ -177,7 +179,7 @@ void Program::mousePressEvent(QMouseEvent* e) {
+   if (e->button() == Qt::LeftButton) { // Run the application.
+     if (appId_ == kLockScreenId) {
+       parent_->leaveEvent(nullptr);
+-      QTimer::singleShot(DockPanel::kExecutionDelayMs, [this]() {
++      QTimer::singleShot(DockPanel::kExecutionDelayMs, this, [this]() {
+         launch();
+       });
+     } else if (appId_ == kShowDesktopId) {
+@@ -348,7 +350,8 @@ void Program::launch() {
+   launching_ = true;
+   parent_->update();
+   launch(command_, appId_);
+-  QTimer::singleShot(kLaunchingAcknowledgementDurationMs,
++  // Bound to this icon: a change of desktop within these 3 seconds makes the icons anew.
++  QTimer::singleShot(kLaunchingAcknowledgementDurationMs, this,
+                      [this] {
+                        launching_ = false; parent_->update();
+                      });
+@@ -394,52 +397,23 @@ void Program::closeAllWindows() {
+ }
+ 
+ void Program::createMenu() {
+-  menu_.addSection(QIcon::fromTheme(iconName_), label_);
+-
+-  if (isAppMenuEntry_ || pinned_) {
+-    pinAction_ = menu_.addAction(
+-        QString("Pinned"), this,
+-        [this] {
+-          pinUnpin();
+-        });
+-    pinAction_->setCheckable(true);
+-    pinAction_->setChecked(pinned_);
++  menu_.setTitle(appLabel_);
++  if (isAppMenuEntry_) {
++    menu_.addAction(QIcon::fromTheme("window-new"), "Open new window", this, [this] { launch(); });
+   }
+ 
+-  if (isAppMenuEntry_) {
+-    menu_.addAction(QIcon::fromTheme("list-add"), QString("&New Window"), this,
+-                    [this] { launch(); });
++  if (isAppMenuEntry_ || pinned_) {
++    pinAction_ = menu_.addAction(QString(), this, [this] { pinUnpin(); });
+   }
+ 
+-  closeAction_ = menu_.addAction(QIcon::fromTheme("window-close"), QString("&Close Window"), this,
++  closeAction_ = menu_.addAction(QIcon::fromTheme("window-close"), "Close", this,
+                                  [this] {
+                                    parent_->minimize();
+-                                   QTimer::singleShot(DockPanel::kExecutionDelayMs, [this]{
++                                   QTimer::singleShot(DockPanel::kExecutionDelayMs, this, [this]{
+                                      closeAllWindows();
+                                    });
+                                  });
+ 
+-  menu_.addSeparator();
+-  menu_.addAction(QIcon::fromTheme("configure"), QString("Edit &Launchers"), parent_,
+-                  [this] {
+-                    parent_->minimize();
+-                    QTimer::singleShot(DockPanel::kExecutionDelayMs, [this]{
+-                      parent_->showEditLaunchersDialog();
+-                    });
+-                  });
+-
+-  if (model_->showTaskManager(parent_->dockId())) {
+-    menu_.addAction(QIcon::fromTheme("configure"),
+-                    QString("Task Manager &Settings"),
+-                    parent_,
+-                    [this] {
+-                      parent_->minimize();
+-                      QTimer::singleShot(DockPanel::kExecutionDelayMs, [this]{
+-                        parent_->showTaskManagerSettingsDialog();
+-                      });
+-                    });
+-  }
+-
+   menu_.addSeparator();
+   parent_->addPanelSettings(&menu_);
+ 
+@@ -472,8 +446,12 @@ void Program::updateDemandsAttention() {
+ }
+ 
+ void Program::updateMenu() {
++  if (pinAction_) {
++    pinAction_->setIcon(QIcon::fromTheme(pinned_ ? "window-unpin" : "window-pin"));
++    pinAction_->setText(pinned_ ? "Remove from dock" : "Keep in dock");
++  }
+   closeAction_->setVisible(!tasks_.empty());
+-  closeAction_->setText(tasks_.size() > 1 ? "&Close All Windows" : "&Close Window");
++  closeAction_->setText(tasks_.size() > 1 ? "Close all windows" : "Close");
+ }
+ 
+ void Program::startBounceAnimation() {
+diff --git a/src/view/program.h b/src/view/program.h
+--- a/src/view/program.h
++++ b/src/view/program.h
+@@ -22,12 +22,12 @@
+ #include <vector>
+ 
+ #include <QAction>
+-#include <QMenu>
+ #include <QPixmap>
+ #include <QTimer>
+ 
+ #include "display/window_system.h"
+ 
++#include "dock_menu.h"
+ #include "icon_based_dock_item.h"
+ 
+ namespace crystaldock {
+@@ -70,7 +70,7 @@ class Program : public QObject, public IconBasedDockItem {
+ 
+   void updatePinnedStatus(bool pinned) override {
+     pinned_ = pinned;
+-    pinAction_->setChecked(pinned_);
++    updateMenu();
+   }
+ 
+   bool addTask(const WindowInfo* task) override;
+@@ -143,8 +143,8 @@ class Program : public QObject, public IconBasedDockItem {
+   std::vector<ProgramTask> tasks_;
+ 
+   // Context (right-click) menu.
+-  QMenu menu_;
+-  QAction* pinAction_;
++  DockMenu menu_;
++  QAction* pinAction_ = nullptr;
+   QAction* closeAction_;
+ 
+   // Demands attention logic.
+diff --git a/src/view/trash.cc b/src/view/trash.cc
+--- a/src/view/trash.cc
++++ b/src/view/trash.cc
+@@ -42,6 +42,7 @@ Trash::Trash(DockPanel* parent, MultiDockModel* model, Qt::Orientation orientati
+     : IconBasedDockItem(parent, model, "Trash", orientation, kEmptyTrashIconName, 
+                         minSize, maxSize),
+       trashWatcher_(nullptr),
++      menu_(model),
+       isEmpty_(true),
+       acceptingDrop_(false) {
+   
+@@ -97,7 +98,12 @@ void Trash::emptyTrash() {
+   if (isEmpty_) {
+     return;
+   }
+-  
++
++  // KDE's own way, as the Ribbon Dock: the other drives have a Trash too, and Files shows them all as one.
++  if (QProcess::startDetached("ktrash6", {"--empty"})) {
++    return;  // The icon changes when the folder does.
++  }
++
+   QDir trashFilesDir(trashFilesPath_);
+   QDir trashInfoDir(trashInfoPath_);
+   
+@@ -173,9 +179,12 @@ void Trash::dropEvent(QDropEvent* event) {
+ }
+ 
+ void Trash::createMenu() {
+-  menu_.addSection(label_);
+-  emptyTrashAction_ = menu_.addAction(QIcon::fromTheme("trash-empty"), "Empty Trash");
+-  connect(emptyTrashAction_, &QAction::triggered, this, &Trash::emptyTrash);
++  menu_.setTitle(label_);
++  menu_.addAction(QIcon::fromTheme("folder-open"), "Open", this, &Trash::openTrash);
++  // The words of the Ribbon Dock. The dots mean it asks first: emptying deletes the files for good.
++  auto* empty = menu_.addAskingAction(QIcon::fromTheme("trash-empty"), "Empty Trash\u2026", "Delete files for good");
++  connect(empty, &QAction::triggered, this, &Trash::emptyTrash);
++  menu_.setAsking(!isEmpty_);
+ 
+   menu_.addSeparator();
+   parent_->addPanelSettings(&menu_);
+@@ -223,7 +232,7 @@ void Trash::moveToTrash(const QStringList& filePaths) {
+ 
+ bool Trash::isTrashEmpty() const {
+   QDir trashDir(trashFilesPath_);
+-  return trashDir.isEmpty();
++  return trashDir.isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+ }
+ 
+ QString Trash::getTrashPath() const {
+@@ -241,8 +250,8 @@ QString Trash::getTrashFilesPath() const {
+ 
+ void Trash::updateIcon() {
+   setIconName(isEmpty_ ? kEmptyTrashIconName : kFullTrashIconName);
+-  
+-  emptyTrashAction_->setEnabled(!isEmpty_);
++
++  menu_.setAsking(!isEmpty_);
+ }
+ 
+ void Trash::setupTrashWatcher() {
+diff --git a/src/view/trash.h b/src/view/trash.h
+--- a/src/view/trash.h
++++ b/src/view/trash.h
+@@ -23,13 +23,13 @@
+ #include <QDragEnterEvent>
+ #include <QDropEvent>
+ #include <QFileSystemWatcher>
+-#include <QMenu>
+ #include <QMimeData>
+ #include <QObject>
+ #include <QString>
+ #include <QTimer>
+ #include <QUrl>
+ 
++#include "dock_menu.h"
+ #include "icon_based_dock_item.h"
+ 
+ namespace crystaldock {
+@@ -76,10 +76,7 @@ class Trash : public QObject, public IconBasedDockItem {
+   
+   QFileSystemWatcher* trashWatcher_;
+   
+-  QMenu menu_;
+-  QAction* emptyTrashAction_;
+-  QAction* openTrashAction_;
+-  QAction* restoreAction_;
++  DockMenu menu_;
+ 
+   bool isEmpty_;
+   bool acceptingDrop_;
