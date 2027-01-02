@@ -26,7 +26,7 @@ CGROUP = os.environ.get("NIZHO_TEST_CGROUP")
 RIBBON, CLASSIC = "nizho-ribbon-dock.service", "nizho-crystal-dock.service"
 ACCENTS = ["green", "teal", "blue", "indigo", "purple", "pink", "red", "orange", "green", "teal"]
 
-# A dock: takes the Ribbon's bus name when it is the Ribbon, writes "<kind> <pid> <place> <colour>" and waits.
+# A dock: takes the Ribbon's bus name when it is the Ribbon, writes "<kind> <pid> <place, or hidden> <colour>" and waits.
 DOCK = r'''#!/usr/bin/python3 -I
 import ctypes, os, re, signal, sys
 ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)      # not dumpable: the crashes made here leave no core files
@@ -37,7 +37,7 @@ def val(path, key):
 if os.path.exists(f"{run}/broken-{kind}"):
     open(f"{run}/docks", "a").write(f"{kind} broken - -\n"); sys.exit(1)
 cd = f"{home}/.config/crystal-dock/KDE/"
-place = val(f"{home}/.config/nizho-ribbon-dockrc", "Position") if kind == "ribbon" else val(cd + "panel_1.conf", "position")
+place = val(f"{home}/.config/nizho-ribbon-dockrc", "AutoHide") if kind == "ribbon" else val(cd + "panel_1.conf", "position")
 open(f"{run}/docks", "a").write(f"{kind} {os.getpid()} {place} {val(cd + 'appearance.conf', 'backgroundColor2D')}\n")
 if kind == "ribbon":
     sd = ctypes.CDLL("libsystemd.so.0"); bus = ctypes.c_void_p()
@@ -142,8 +142,8 @@ class Live(unittest.TestCase):
             self.failed.append((args, done.stderr))
 
     def move(self, dock, place):
-        """What Settings does (dock.rs, set_position)."""
-        self.switch("position", dock, place)
+        """What Settings does (dock.rs, change). The Ribbon has no place to choose; it hides or not."""
+        self.switch("position" if dock == "classic" else "hide", dock, place)
         return self.switch("restart", "--wait")
 
     def until(self, what, name, wait=20):
@@ -327,10 +327,10 @@ class Live(unittest.TestCase):
         self.spread([lambda i=i: self.move("classic", ("bottom", "left", "right")[i % 3]) for i in range(9)] + [lambda: self.move("classic", "left")], 10)
         self.assertDock("classic", place="2")
 
-    def test_ten_places_in_ten_seconds_with_the_ribbon(self):
+    def test_hiding_ten_times_in_ten_seconds_with_the_ribbon(self):
         self.switch("ribbon")
-        self.spread([lambda i=i: self.move("ribbon", ("centre", "left")[i % 2]) for i in range(10)], 10)
-        self.assertDock("ribbon", place="Left")
+        self.spread([lambda i=i: self.move("ribbon", ("off", "on")[i % 2]) for i in range(10)], 10)
+        self.assertDock("ribbon", place="true")
 
     def test_ten_accents_and_looks_leave_the_ribbon_alone(self):
         self.switch("ribbon")
@@ -371,7 +371,7 @@ class Live(unittest.TestCase):
 
     def test_crashes_after_quick_changes_still_count(self):
         self.switch("ribbon")
-        self.spread([lambda i=i: self.move("ribbon", ("centre", "left")[i % 2]) for i in range(4)], 2)
+        self.spread([lambda i=i: self.move("ribbon", ("off", "on")[i % 2]) for i in range(4)], 2)
         self.five_crashes()
 
     def test_a_ribbon_that_no_longer_starts_leaves_classic_on(self):
@@ -409,6 +409,28 @@ class Live(unittest.TestCase):
             self.sign_out()
             self.sign_in()
         self.assertDock("ribbon")
+
+    def end(self, unit, sig):
+        os.kill(int(self.sc("show", unit, "-p", "MainPID", "--value")), sig)
+
+    def test_classic_comes_back_when_it_crashes_or_is_closed(self):
+        n = len(self.starts())
+        for sig in (signal.SIGSEGV, signal.SIGTERM, signal.SIGKILL):      # SIGTERM: it ended without a fault, as when it is closed
+            self.end(CLASSIC, sig)
+            n += 1
+            self.until(lambda: len(self.starts()) == n, f"Classic after {sig}", 6)
+            self.quiet()
+            self.assertDock("classic")
+
+    def test_a_classic_that_is_switched_off_or_signed_out_stays_away(self):
+        self.switch("ribbon")
+        time.sleep(3)
+        self.assertDock("ribbon")
+        self.switch("classic")
+        self.sign_out()
+        n = len(self.starts())
+        time.sleep(3)
+        self.assertEqual((self.running(), len(self.starts())), ("none", n))
 
     def test_a_classic_that_keeps_ending_stops_and_settings_can_start_it(self):
         (self.r / "broken-classic").touch()

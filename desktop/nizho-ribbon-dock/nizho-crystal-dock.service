@@ -11,7 +11,8 @@ StartLimitBurst=5
 [Service]
 ExecCondition=/usr/libexec/nizho-dock-switch should-run classic
 ExecStart=/usr/libexec/nizho-dock-start
-Restart=on-failure
+# always: it also comes back when it ended without a fault. A stop by systemd (a switch, signing out) stays a stop.
+Restart=always
 RestartSec=2
 
 [Install]
