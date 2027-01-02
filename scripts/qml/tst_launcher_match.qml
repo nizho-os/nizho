@@ -81,8 +81,10 @@ TestCase {
         const rows = Object.keys(full).map(typed => ({ tag: typed, typed, want: full[typed] + ",2" }))
         // The names KDE gives these pages, which the search leaves out, still lead to ours.
         for (const typed of ["Wi-Fi & Networking", "Display Configuration", "Global Theme", "Colors", "Day-Night Cycle", "Animations", "Application Permissions",
-            "Software Update", "Power Management", "Region & Language", "Date & Time", "Default Applications", "Autostart", "Screen Locking", "Login Screen", "About this System"])
+            "Software Update", "Power Management", "Region & Language", "Date & Time", "Default Applications", "Autostart", "Screen Locking", "About this System"])
             rows.push({ tag: "KDE's name, " + typed, typed, some: true })
+        // KDE's page for the sign-in screen can take Nizho's away, and we have none.
+        rows.push({ tag: "none, the sign-in screen", typed: "Login Screen", want: ",0" })
         const started = { "batt": "Battery", "wallp": "Wallpaper", "blueto": "Bluetooth", "firew": "Firewall", "touch": "Touchpad", "text si": "Fonts and text size" }
         for (const typed of Object.keys(started)) rows.push({ tag: "beginning, " + typed, typed, want: started[typed] + ",1" })
         for (const typed of ["", " ", "settings", "the", "konsole", "xyz", "firefox", "calculator", "=12*8", "battery konsole", "தமிழ்"])

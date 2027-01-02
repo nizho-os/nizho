@@ -52,7 +52,6 @@ const PAGES = [
     { name: "Startup apps", page: "General", words: "startup, startup apps, autostart" },
     { name: "Sleep and lid", page: "General", words: "sleep, lid, suspend, power, power button, power management, screen timeout" },
     { name: "Screen locking", page: "General", words: "lock screen, screen lock, screen locking" },
-    { name: "Sign-in screen", page: "General", words: "sign in, sign-in screen, login screen, login" },
     { name: "This computer", page: "General", words: "about, about this computer, this computer, computer name, about this system" },
     { name: "Developer tools", page: "Developer tools", words: "developer, developer tools" },
     { name: "Remote login", page: "Advanced", words: "remote login, ssh" }
@@ -60,6 +59,7 @@ const PAGES = [
 
 // KDE's own pages for the same things, and Nizho's programs that only open one of the pages above. The search leaves
 // them out, so that each setting is there once. They still start from a terminal, from Settings and from All apps.
+// kcm_sddm and kcm_plasmalogin have no page of ours: they can take Nizho's sign-in screen away.
 const TWINS = [
     "kcm_networkmanagement", "kcm_mobile_wifi", "kcm_mobile_wired", "org.nizho.wifi",
     "kcm_bluetooth", "org.nizho.bluetooth",
