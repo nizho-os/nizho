@@ -11,7 +11,7 @@ var RELEASE = { k: 247, c: 27.6 };    // only after a flick with real momentum
 var REDUCED_MS = 150;                 // the cross-fade that stands in for any move with reduced motion
 
 var LABEL_DELAY_MS = 300;             // hover to the name label
-var LABEL_GAP = 10;                   // label bottom to the dock's top, px at size 1.0
+var LABEL_GAP = 10;                   // label bottom to the dock's top, px on every screen
 var SCROLL_MS = 200;                  // the app strip moving along when it overflows
 var CROSSFADE_MS = 200;               // workspace cells (a cross-fade, not a spring)
 

@@ -9,8 +9,12 @@ var edge = 16
 var gap = 16
 var pitch = 176
 
-// How far the Ribbon Dock reaches up at its usual size, at the mark, its highest part. It is smaller on a low screen.
-function dockTop(screenHeight) { return screenHeight <= 800 ? 79 : 99 }
+// How far the Ribbon Dock reaches up, to its straight top edge. Its size follows the screen: the rule of Ribbon.sizeFor
+// (nizho-ribbon-dock), 99 px high with icons of 42 px.
+function dockTop(screenHeight) {
+    var icon = Math.max(32, Math.min(42, 2 * Math.round(0.028 * screenHeight / 2)))
+    return Math.round(99 * icon / 42)
+}
 
 function dims(size) { return { width: size === "S" ? 160 : 336, height: size === "L" ? 336 : 160 } }
 

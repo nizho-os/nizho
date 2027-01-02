@@ -14,8 +14,11 @@ var S = 1440 / 866;          // screen px per reference px at size factor 1.0
 var RCX = 861.5;             // reference screen centre x
 var RBOT = 473.5;            // reference screen bottom edge y
 
-// Size factors: Small, Default, Large (dock height 79, 99 and 114 px at 900 px screen height).
-var SIZES = [0.8, 1.0, 1.15];
+// The dock's size follows the screen: an app icon is this share of the screen's logical height, a whole even number of px
+// between these two. The rest of the dock keeps its proportion to the icon (Ribbon.sizeFor);
+// the name label and the menu do not change.
+var ICON_SHARE = 0.028;
+var ICON_RANGE = [32, 42];
 
 // Outline, reference px. Left: the foot flattening into the screen's bottom edge, the sloped rise,
 // the round crown, the long shoulder easing into the top edge. Right: corner, wall, foot.

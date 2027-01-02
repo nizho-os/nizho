@@ -19,6 +19,8 @@ TestCase {
     id: tc
     name: "ribbon"
     readonly property real tol: 0.01 + 1e-9
+    // the sizes the dock can have (icons of 32 to 42 px), and the two other sizes of the stills
+    readonly property var sizes: [0.8, 1.15].concat([32, 34, 36, 38, 40, 42].map(function (i) { return i / Geo.ICON_DRAWN }))
     readonly property var shapes: ["outline", "lobe", "fold", "pillShape", "pillRim"]
 
     function near(a, b) { return Math.abs(a - b) <= tol }
@@ -110,12 +112,39 @@ TestCase {
 
     // Size factor changes the size and nothing else: the dock stays centred and on the bottom edge.
     function test_sizes_are_79_99_114() {
-        var h = Geo.SIZES.map(function (z) {
+        var h = [0.8, 1.0, 1.15].map(function (z) {
             var c = Ribbon.context(z, 1, 1440, 900, 0)
             return 900 - c.top
         })
         compare(h.join(), "79,99,114")
-        compare(Geo.SIZES.join(), "0.8,1,1.15")
+    }
+
+    // The size follows the screen: icons of 2.8 % of the logical height, even, 32 to 42 px. The heights are what a window
+    // sees at that scale; the wanted icons are worked out by hand (1200 x 0.028 = 33.6 -> 34).
+    function test_the_size_follows_the_screen_data() {
+        return [
+            { tag: "1366x768", h: 768, icon: 32, top: 75 },               { tag: "1920x1080", h: 1080, icon: 32, top: 75 },
+            { tag: "1920x1200", h: 1200, icon: 34, top: 80 },             { tag: "1920x1200 at 150 %", h: 800, icon: 32, top: 75 },
+            { tag: "2880x1800 at 150 %", h: 1200, icon: 34, top: 80 },    { tag: "2880x1800 at 175 %", h: 1029, icon: 32, top: 75 },
+            { tag: "2560x1600 at 125 %", h: 1280, icon: 36, top: 85 },    { tag: "3840x2160 at 200 %", h: 1080, icon: 32, top: 75 },
+            { tag: "2560x1440", h: 1440, icon: 40, top: 94 },             { tag: "3840x2160", h: 2160, icon: 42, top: 99 },
+        ]
+    }
+    function test_the_size_follows_the_screen(d) {
+        compare(Ribbon.iconFor(d.h), d.icon)
+        var z = Ribbon.sizeFor(d.h), l = Ribbon.build(z, 1, 1440, 900, 0).layout
+        verify(near(l.drawn, d.icon), "drawn " + l.drawn)
+        verify(Math.abs(900 - l.top - d.top) <= 1, "reaches up " + (900 - l.top))
+    }
+    function test_the_size_never_jumps_or_leaves_its_range() {
+        var last = 32
+        for (var h = 400; h <= 4400; h++) {
+            var i = Ribbon.iconFor(h)
+            verify(i % 2 === 0 && i >= 32 && i <= 42, "icon " + i + " at " + h)
+            verify(i === last || i === last + 2, "from " + last + " to " + i + " at " + h)
+            last = i
+        }
+        compare(last, 42)
     }
 
     function test_dock_follows_width_and_bottom() {
@@ -132,7 +161,7 @@ TestCase {
     // Whole device pixels on a scaled screen: straight edges and sizes land on the device grid.
     function test_whole_device_pixels_at_125_and_150() {
         [1.25, 1.5, 2].forEach(function (dpr) {
-            Geo.SIZES.forEach(function (z) {
+            tc.sizes.forEach(function (z) {
                 var c = Ribbon.context(z, dpr, 1440, 900, 0)
                 function whole(v, what) {
                     verify(Math.abs(v * dpr - Math.round(v * dpr)) < 1e-6, what + " " + v + " at dpr " + dpr + ", size " + z)
@@ -215,7 +244,7 @@ TestCase {
 
     // The window height holds the crown plus its edge and is whole in device pixels at every scale Wayland can give (n/120).
     function test_dock_height() {
-        Geo.SIZES.forEach(function (z) {
+        tc.sizes.forEach(function (z) {
             var h = Ribbon.dockHeight(z)
             verify(h >= (473.5 - 404.2) * (1440 / 866) * z + 2, "height " + h + " holds the crown at " + z)
             for (var n = 60; n <= 360; n++) compare((h * n) % 120, 0, "whole at scale " + n / 120)
@@ -251,7 +280,7 @@ TestCase {
     // At any count, on any screen, in both positions: the dock keeps 24 px free at each side and the icons their floor.
     function test_plan_keeps_the_side_gap() {
         ;[683, 720, 960, 1152, 1280, 1366, 1440, 1920].forEach(function (w) {
-            Geo.SIZES.forEach(function (want) {
+            tc.sizes.forEach(function (want) {
                 ;[false, true].forEach(function (left) {
                     ;[false, true].forEach(function (trash) {
                         ;[0, 2, 5, 7, 10, 14, 25, 60].forEach(function (n) {

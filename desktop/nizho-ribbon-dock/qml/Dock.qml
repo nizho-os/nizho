@@ -13,8 +13,8 @@ Window {
     property string screenName: ""
     // The window's own pixel ratio (fractional scales included), set by the host; QScreen only knows whole scales.
     property real dpr: 1
-    // Default size 1.0; 0.8 on screens 800 px tall or less (Host.zOverride is a test hook).
-    readonly property real wantedSize: Host.zOverride > 0 ? Host.zOverride : (screen && screen.height <= 800 ? 0.8 : 1.0)
+    // The size for this window's own screen (Host.zOverride is a test hook).
+    readonly property real wantedSize: Host.zOverride > 0 ? Host.zOverride : Ribbon.sizeFor(screen ? screen.height : 800)
     // Position: Centre or Left (the mark end at a 24 px side gap), from the dock's config
     readonly property bool leftPosition: Host.position === "left"
     readonly property bool trashOn: Host.trash

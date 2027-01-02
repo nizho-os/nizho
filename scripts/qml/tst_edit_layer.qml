@@ -201,10 +201,11 @@ Item {
         }
         function test_the_margin_is_the_gap_and_ends_above_the_dock() {
             compare(Grid.edge, Grid.gap)
-            ;[[900, 1.0], [800, 0.8]].forEach(function (s) {
-                var top = Ribbon.context(s[1], 1, 1440, s[0], 0, 8, false, true, 0, null).top
-                verify(Math.abs((s[0] - top) - Grid.dockTop(s[0])) <= 1, "the dock is " + (s[0] - top) + " high on a screen of " + s[0])
-            })
+            // the grid knows the dock's own rule for its size, on every screen
+            for (var h = 600; h <= 2400; h++) {
+                var top = Ribbon.context(Ribbon.sizeFor(h), 1, 1440, h, 0, 8, false, true, 0, null).top
+                verify(Math.abs((h - top) - Grid.dockTop(h)) <= 1, "the dock is " + (h - top) + " high on a screen of " + h)
+            }
         }
         function test_the_keys_make_way_for_a_widget_below() {
             verify(chip("keys").visible)

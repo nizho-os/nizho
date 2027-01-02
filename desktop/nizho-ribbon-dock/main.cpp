@@ -3,7 +3,7 @@
 //   --trace          write the JSON event log to stderr (errors and Qt warnings are always written)
 // Harness builds (-DRIBBON_TEST_HOOKS=ON) also take:
 //   --grab PATH      save the first window's pixels to PATH after the idle check, then quit
-//   --z N            size factor (0.8, 1.0, 1.15) instead of the screen-height rule
+//   --z N            size factor (1 = 42 px icons) instead of the screen-height rule
 //   --theme dark|light
 //   --probe-file P   write reference points outside and inside the outline to P (JSON) for the click test, and log presses
 //   --reduced-motion   as if animations were off in KDE

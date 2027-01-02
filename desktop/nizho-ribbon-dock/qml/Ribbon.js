@@ -12,6 +12,12 @@
 .pragma library
 .import "looks/nizho/geometry.js" as Geo
 
+// The size of the dock on a screen `height` logical px high: the icon's drawn width, and the factor for everything else.
+function iconFor(height) {
+    return Math.max(Geo.ICON_RANGE[0], Math.min(Geo.ICON_RANGE[1], 2 * Math.round(Geo.ICON_SHARE * height / 2)));
+}
+function sizeFor(height) { return iconFor(height) / Geo.ICON_DRAWN; }
+
 // Slot growth (approved 19 Dec, slots still): each app adds one pitch (46.5 reference px, 77.3 px at size 1.0).
 // The apps pill's right end, the straight top run, the cells, grid, corner, wall and foot move right by
 // (N - 5) pitches; the whole dock is re-centred, so everything on the left moves left by half of that.
